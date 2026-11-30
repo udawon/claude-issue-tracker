@@ -698,6 +698,141 @@ class TerminalCommand(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
 
 
+def mcp_server_env(root, base):
+    """Claude Code 가 장터 설치본의 도구 서버에 주는 환경을 흉내 낸다(실측 s8 E1-A·E1-B · v2.1.332):
+    세션 환경(+ Claude Code 가 넣는 CLAUDE_PLUGIN_DATA·ROOT) 위에 .mcp.json 의 env 칸을 덮어쓰되,
+    그 칸의 ${CLAUDE_PLUGIN_ROOT} 는 풀고 ${CLAUDE_PLUGIN_DATA} 는 글자 그대로 둔다."""
+    env = dict(base)
+    srv = json.load(open(os.path.join(root, ".mcp.json"), encoding="utf-8"))["mcpServers"]["tracker"]
+    for k, v in (srv.get("env") or {}).items():
+        env[k] = str(v).replace("${CLAUDE_PLUGIN_ROOT}", root)
+    return env
+
+
+class InstalledLayout(unittest.TestCase):
+    """팀원 배포 준비 크리티컬: 실제 GitHub 장터 설치본에서 훅과 도구 서버가 다른 기록 폴더를 써 잊힘 알림이 안 떴다.
+    지난 시험은 이 폴더(=--plugin-dir 꼴)에서만 돌아 기본 이름이 우연히 같았다. 여기서는 플러그인을 장터 설치 자리
+    (<설정>/plugins/cache/<장터>/<플러그인>/<판>/)에 복사해, Claude Code 가 주는 환경 그대로 훅·도구 서버·터미널 명령을 돌린다."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="it-inst-")
+        self.cfg = os.path.join(self.tmp, "cfg")
+        self.work = os.path.join(self.tmp, "분기보고서")
+        os.makedirs(self.work)
+
+    def install(self, root):
+        shutil.copytree(PLUGIN, root, ignore=shutil.ignore_patterns("__pycache__"))
+        return root
+
+    def env(self, root, data=None, now=NOW, **kw):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
+        env.update({"CLAUDE_CONFIG_DIR": self.cfg, "CLAUDE_PLUGIN_ROOT": root, "ISSUE_TRACKER_NOW": now,
+                    "CLAUDE_PROJECT_DIR": self.work})
+        if data:
+            env["CLAUDE_PLUGIN_DATA"] = data
+        env.update(kw)
+        return env
+
+    def session_start(self, root, env):
+        p = subprocess.run([PY, os.path.join(root, "hooks", "hook.py"), "SessionStart"], capture_output=True, text=True,
+                           input=json.dumps({"session_id": "s1", "cwd": self.work, "source": "startup"}), env=env,
+                           cwd=self.work, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout).get("systemMessage", "") if p.stdout.strip() else ""
+
+    def server_call(self, root, env, name, args):
+        msgs = [{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18",
+                 "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}},
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}]
+        p = subprocess.run([PY, os.path.join(root, "mcp", "server.py")], capture_output=True, text=True, env=env,
+                           input="\n".join(json.dumps(m, ensure_ascii=False) for m in msgs) + "\n", cwd=self.work, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return [json.loads(l) for l in p.stdout.splitlines() if l.strip()][1]["result"]["content"][0]["text"]
+
+    def terminal(self, root, args, env):
+        """Bash 로 부르는 꼴 — Claude Code 는 Bash 명령에 CLAUDE_PLUGIN_DATA 를 넘기지 않는다."""
+        env = {k: v for k, v in env.items() if k not in ("CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT")}
+        return subprocess.run([PY, os.path.join(root, "bin", "issue-tracker")] + args, capture_output=True, text=True,
+                              env=env, cwd=self.work, timeout=30)
+
+    def data_dirs(self):
+        base = os.path.join(self.cfg, "plugins", "data")
+        return sorted(d for d in os.listdir(base) if os.path.exists(os.path.join(base, d, "issues.json"))) if os.path.isdir(base) else []
+
+    def test_marketplace_install_hook_server_and_terminal_share_one_folder(self):
+        root = self.install(os.path.join(self.cfg, "plugins", "cache", "claude-issue-tracker", "issue-tracker", "b151e7e"))
+        data = os.path.join(self.cfg, "plugins", "data", "issue-tracker-claude-issue-tracker")
+        base = self.env(root, data)
+        # 도구 서버는 세션이 열릴 때 훅과 함께 뜨고 그때 기록 자리를 정한다 — 훅이 파일을 만들기 전이다(옛 판은 여기서 갈렸다)
+        out = self.server_call(root, mcp_server_env(root, base), "issue_new", {"title": "분기 보고서 작성"})
+        self.assertIn("만들었습니다", out)
+        self.session_start(root, base)
+        self.assertEqual(self.data_dirs(), ["issue-tracker-claude-issue-tracker"])          # 한 곳만
+        db = json.load(open(os.path.join(data, "issues.json"), encoding="utf-8"))
+        self.assertEqual([i["title"] for i in db["issues"].values()], ["분기 보고서 작성"])
+        self.assertIn("분기 보고서 작성", self.terminal(root, ["view"], base).stdout)
+        later = self.env(root, data, now="2026-12-06T03:00:00+00:00")                        # 16일 뒤 새 세션 첫 줄
+        self.assertIn("잊혀진 1", self.session_start(root, later))
+        # Claude Code 가 값을 안 줘도(또는 풀리지 않은 글자로 줘도) 같은 곳
+        for given in (None, "${CLAUDE_PLUGIN_DATA}"):
+            out = self.server_call(root, self.env(root, given), "issue_list", {"all": True})
+            self.assertIn("분기 보고서 작성", out, given)
+        self.assertEqual(self.data_dirs(), ["issue-tracker-claude-issue-tracker"])
+
+    def test_plugin_dir_layout_also_shares_one_folder(self):
+        root = self.install(os.path.join(self.tmp, "dev", "issue-tracker"))
+        data = os.path.join(self.cfg, "plugins", "data", "issue-tracker-inline")
+        base = self.env(root, data)
+        self.server_call(root, mcp_server_env(root, base), "issue_new", {"title": "개발판 일"})
+        self.session_start(root, base)
+        self.assertEqual(self.data_dirs(), ["issue-tracker-inline"])
+        self.assertIn("개발판 일", self.terminal(root, ["view"], base).stdout)
+
+    def seed(self, name, titles, now="2026-11-10T03:00:00+00:00"):
+        d = os.path.join(self.cfg, "plugins", "data", name)
+        for t in titles:
+            p = subprocess.run([PY, CLI, "new", t], capture_output=True, text=True, cwd=self.work, timeout=30,
+                               env=base_env(d, ISSUE_TRACKER_NOW=now))
+            self.assertEqual(p.returncode, 0, p.stderr)
+        return d
+
+    def test_records_split_by_the_old_bug_are_moved_once(self):
+        """옛 판으로 갈려 쓰인 기록(이슈는 inline · 처음 안내 표시는 장터 이름 쪽)을 잃지 않게 — 세션 시작에 한 번 옮겨 온다."""
+        root = self.install(os.path.join(self.cfg, "plugins", "cache", "claude-issue-tracker", "issue-tracker", "b151e7e"))
+        data = os.path.join(self.cfg, "plugins", "data", "issue-tracker-claude-issue-tracker")
+        inline = self.seed("issue-tracker-inline", ["분기 보고서 작성", "거래처 표 정리"])
+        before = open(os.path.join(inline, "issues.json"), "rb").read()
+        os.makedirs(data)                                                                   # 옛 판 훅이 남긴 것: 처음 안내 표시뿐
+        with open(os.path.join(data, "issues.json"), "w") as fh:
+            json.dump({"v": 1, "seq": 0, "roots": 0, "issues": {}, "welcomed": "2026-11-10T03:00:00+00:00"}, fh)
+        msg = self.session_start(root, self.env(root, data))                                  # 10일 뒤
+        self.assertIn("옮겨 왔습니다", msg)
+        self.assertIn("issue-tracker-inline", msg)
+        self.assertIn("잊혀져가는 2", msg)
+        self.assertLess(msg.index("잊혀져가는"), msg.index("옮겨 왔습니다"))                    # 첫 줄은 잊힘 알림
+        self.assertEqual(len(json.load(open(os.path.join(data, "issues.json"), encoding="utf-8"))["issues"]), 2)
+        self.assertEqual(open(os.path.join(inline, "issues.json"), "rb").read(), before)
+        self.assertNotIn("옮겨 왔습니다", self.session_start(root, self.env(root, data)))       # 한 번만
+
+    def test_two_other_records_are_not_guessed(self):
+        root = self.install(os.path.join(self.cfg, "plugins", "cache", "claude-issue-tracker", "issue-tracker", "b151e7e"))
+        data = os.path.join(self.cfg, "plugins", "data", "issue-tracker-claude-issue-tracker")
+        a = self.seed("issue-tracker-inline", ["가 일"])
+        self.seed("issue-tracker-pmcc-team", ["나 일", "다 일"])
+        msg = self.session_start(root, self.env(root, data))
+        self.assertNotIn("옮겨 왔습니다", msg)
+        self.assertIn("issue-tracker-inline(1개)", msg)
+        self.assertIn("issue-tracker-pmcc-team(2개)", msg)
+        self.assertIn(" adopt ", msg)
+        env = self.env(root, data)
+        p = self.terminal(root, ["adopt", a], env)                                          # 사람이 고른다
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("옮겨 왔습니다", p.stdout)
+        self.assertIn("가 일", self.terminal(root, ["view"], env).stdout)
+        p = self.terminal(root, ["adopt", a], env)                                          # 이미 이슈가 있으면 거절
+        self.assertEqual(p.returncode, 2)
+
+
 class PluginFiles(unittest.TestCase):
     def test_manifest_and_mcp_config(self):
         man = json.load(open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"), encoding="utf-8"))
@@ -705,6 +840,12 @@ class PluginFiles(unittest.TestCase):
         mcp = json.load(open(os.path.join(PLUGIN, ".mcp.json"), encoding="utf-8"))
         srv = mcp["mcpServers"]["tracker"]
         self.assertIn("${CLAUDE_PLUGIN_ROOT}", " ".join([srv["command"]] + srv.get("args", [])))
+
+    def test_mcp_config_does_not_overwrite_the_plugin_data_claude_code_gives(self):
+        """장터 설치에서 Claude Code 는 env 칸의 ${CLAUDE_PLUGIN_DATA} 를 풀지 않고 글자 그대로 넘겨, 스스로 넣어 준
+        올바른 값을 덮었다(실측 s8: env 칸 있음 → 서버가 '${CLAUDE_PLUGIN_DATA}' 를 받음 · 없음 → 훅과 같은 폴더)."""
+        raw = open(os.path.join(PLUGIN, ".mcp.json"), encoding="utf-8").read()
+        self.assertNotIn("CLAUDE_PLUGIN_DATA", raw)
 
     def test_commands_open_no_shell_and_are_user_only(self):
         """5단계: 머리말 allowed-tools: Bash(python3:*) 는 명령이 도는 동안 python3 로 시작하는 Bash 를 모두 열었다(검증 미확인 2·3).

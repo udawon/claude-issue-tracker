@@ -13,6 +13,7 @@ claude plugin install issue-tracker@claude-issue-tracker --scope user
 ```
 
 이 저장소는 비공개입니다. 관리자에게 내 GitHub 아이디를 알려 초대를 받고, GitHub 에서 온 초대 메일을 수락한 뒤 설치합니다.
+설치 뒤 처음 여는 폴더에서는 「이 폴더를 믿는지」 묻는 창이 뜹니다. 기본 선택이 `No, exit` 라서 엔터만 누르면 꺼집니다. 아래 화살표(↓)로 `Yes, I trust this folder` 를 고른 뒤 엔터를 누릅니다.
 처음 설치하는 분은 [docs/install.md](docs/install.md) 를 따라 합니다. 준비물, 비공개 저장소 로그인, 설치가 됐는지 확인하는 법이 있습니다.
 
 ## 들어 있는 것

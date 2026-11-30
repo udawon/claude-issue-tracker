@@ -13,7 +13,7 @@
                       평소 승인 창. 자동 허용 끄기 설정과 상관없다(검증 r5 · PMCC 이슈 만들기의 우회로가 되지 않게)
 훅은 「마지막 손댐」을 옮기지 않는다 — 옮기는 것은 도구 서버가 이슈를 실제로 다룰 때뿐이다(5단계).
 pmcc-core 의 PM 폴더(.pmcc/config.json)에서는 세션 시작·매 턴에 아무 말도 하지 않는다(팀원 배포 준비 — 「이슈」 체계가 둘이 되지 않게).
-남기는 것 없음: 훅이 쓰는 것은 처음 안내 시각(welcomed)과 깨진 파일 옮기기뿐. 프롬프트·세션 번호·경로는 남기지 않는다.
+남기는 것 없음: 훅이 쓰는 것은 처음 안내 시각(welcomed) · 깨진 파일 옮기기 · 지금 기록이 비었을 때 다른 자리 기록 한 곳을 옮겨 오기(원본은 그대로)뿐. 프롬프트·세션 번호·경로는 남기지 않는다.
 """
 import json
 import os
@@ -89,6 +89,20 @@ def main():
             return
         lines, welcomed = [], False
         snap, broken = store.load_checked()
+        moved_in = ""                     # 다른 자리에 갈려 쓰인 기록(옛 판 · 설치 방식 바뀜) — 지금 자리가 비었을 때만 한 번 옮겨 온다
+        if not broken and not snap["issues"] and not snap.get("skipped"):
+            others = ic.other_stores(store.dir)
+            if len(others) == 1:
+                try:
+                    with store.tx() as db:
+                        if not db["issues"] and not db.get("skipped"):
+                            moved_in = ic.adopted_text(ic.adopt_records(db, others[0][0], at), others[0][0])
+                            db["welcomed"] = db.get("welcomed") or ic.iso(at)
+                        snap = json.loads(json.dumps(db))
+                except Exception:
+                    moved_in = ""
+            elif others:                  # 여러 곳이면 고르지 않는다 — 사람이 터미널 명령으로 고른다
+                moved_in = ic.stores_choice_text(others, os.path.join(os.path.dirname(HERE), "bin", "issue-tracker"))
         if broken:                        # 깨진 파일 — 옆에 옮겨 두고 빈 목록으로. 새 설치 안내로 덮지 않는다(5단계)
             where = store.path
             try:
@@ -116,9 +130,13 @@ def main():
                 n = ic.notice(snap, at)
                 if n:
                     lines.append(n)
+            if moved_in:                  # 잊힘 알림 다음 — 첫 줄은 잊힌 이슈 알림 자리
+                lines.append(moved_in)
             why = autoallow_block() if ic.autoallow_on(env) else None
             if why:                       # 자동 허용 이야기는 맨 끝 — 첫 줄은 잊힌 이슈 알림 자리
                 lines.append(why)
+        elif moved_in:
+            lines.append(moved_in)
         res = {}
         if lines:
             res["systemMessage"] = "\n".join(lines)

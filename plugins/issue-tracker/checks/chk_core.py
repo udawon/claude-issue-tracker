@@ -686,6 +686,101 @@ class SameNameServers(unittest.TestCase):
         self.assertEqual(len(self.hits(argv=["claude", "--plugin-url", "https://example.invalid/p.zip"], own_root=mine)), 1)
 
 
+class DataFolder(unittest.TestCase):
+    """팀원 배포 준비 크리티컬(실제 GitHub 장터 설치): 훅은 Claude Code 가 준 CLAUDE_PLUGIN_DATA
+    (<설정>/plugins/data/issue-tracker-claude-issue-tracker)에, 도구 서버는 .mcp.json env 칸이 풀리지 않은
+    ${CLAUDE_PLUGIN_DATA} 로 덮어써 기본 이름(issue-tracker-inline)에 써서 잊힘 알림이 안 떴다(실측 s8 E1-A).
+    --plugin-dir 시험만 해서 기본 이름이 우연히 같아 못 잡았다. 값이 없거나 풀리지 않았으면 설치본 자리에서
+    Claude Code 와 같은 이름을 계산한다."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="it-data-")
+        self.cfg = os.path.join(self.tmp, "cfg")
+        self.root = os.path.join(self.cfg, "plugins", "cache", "claude-issue-tracker", "issue-tracker", "b151e7e")
+        os.makedirs(self.root)
+        self.want = os.path.realpath(os.path.join(self.cfg, "plugins", "data", "issue-tracker-claude-issue-tracker"))
+
+    def store(self, name, n_issues, **kw):
+        d = os.path.join(self.cfg, "plugins", "data", name)
+        st = ic.Store(d)
+        with st.tx() as db:
+            for i in range(n_issues):
+                ic.new_issue(db, "%s 일 %d" % (name, i), dt.datetime(2026, 11, 1, 3, tzinfo=UTC), proj="work")
+            db.update(kw)
+        return d
+
+    def test_installed_copy_computes_the_name_claude_code_uses(self):
+        self.assertEqual(ic.plugin_data_from_root(self.root), self.want)
+        odd = os.path.join(self.cfg, "plugins", "cache", "my.team mkt", "issue-tracker", "1.0.0")
+        os.makedirs(odd)
+        self.assertEqual(os.path.basename(ic.plugin_data_from_root(odd)), "issue-tracker-my-team-mkt")
+        for not_installed in (os.path.join(self.tmp, "dev", "issue-tracker"), os.path.join(self.cfg, "plugins", "cache"),
+                              os.path.join(self.cfg, "plugins", "cache", "claude-issue-tracker"), None, ""):
+            self.assertIsNone(ic.plugin_data_from_root(not_installed), not_installed)
+
+    def test_installed_copy_wins_over_the_most_recent_guess(self):
+        """풀리지 않은 ${…} · 값 없음(터미널 명령)이면 설치본 자리 계산 → 더 최근에 바뀐 다른 기록(inline)이 있어도 그쪽으로 안 간다."""
+        self.store("issue-tracker-inline", 2)
+        for env in ({"CLAUDE_PLUGIN_DATA": "${CLAUDE_PLUGIN_DATA}", "CLAUDE_CONFIG_DIR": self.cfg},
+                    {"CLAUDE_CONFIG_DIR": self.cfg}, {"CLAUDE_PLUGIN_DATA": "  ", "CLAUDE_CONFIG_DIR": self.cfg}):
+            self.assertEqual(os.path.realpath(ic.resolve_data_dir(env, root=self.root)), self.want, env)
+        self.assertEqual(ic.resolve_data_dir({"CLAUDE_PLUGIN_DATA": "/x/given"}, root=self.root), "/x/given")   # Claude Code 값이 먼저
+        self.assertEqual(ic.resolve_data_dir({"ISSUE_TRACKER_DATA": "/x/mine", "CLAUDE_PLUGIN_DATA": "/x/given"}, root=self.root), "/x/mine")
+        dev = os.path.join(self.tmp, "dev", "issue-tracker")                      # 설치본이 아니면 예전대로(가장 최근 기록)
+        self.assertEqual(ic.resolve_data_dir({"CLAUDE_CONFIG_DIR": self.cfg}, root=dev),
+                         os.path.join(self.cfg, "plugins", "data", "issue-tracker-inline"))
+
+    def test_other_records_and_moving_them_in(self):
+        """갈려 쓰인 기록을 잃지 않게: 지금 기록에 이슈가 없을 때만 다른 자리의 이슈를 옮겨 온다(원본 파일은 안 건드림)."""
+        here = self.store("issue-tracker-claude-issue-tracker", 0, welcomed="2026-11-30T06:30:21+00:00")
+        other = self.store("issue-tracker-inline", 2)
+        self.store("issue-tracker-empty", 0)
+        bad = os.path.join(self.cfg, "plugins", "data", "issue-tracker-broken")
+        os.makedirs(bad)
+        open(os.path.join(bad, "issues.json"), "w").write("{깨짐")
+        self.assertEqual([(os.path.basename(d), n) for d, n in ic.other_stores(here)], [("issue-tracker-inline", 2)])
+        self.assertEqual(ic.other_stores(other), [])                                       # 자기 자신은 「다른 기록」이 아니다
+        src = open(os.path.join(other, "issues.json"), "rb").read()
+        st = ic.Store(here)
+        with st.tx() as db:
+            self.assertEqual(ic.adopt_records(db, other, dt.datetime(2026, 11, 30, 3, tzinfo=UTC)), 2)
+        db = st.load()
+        self.assertEqual(sorted(i["code"] for i in db["issues"].values()), ["A", "B"])
+        self.assertEqual(db["adopted"]["from"], "issue-tracker-inline")
+        self.assertEqual(db["welcomed"], "2026-11-30T06:30:21+00:00")
+        self.assertEqual(open(os.path.join(other, "issues.json"), "rb").read(), src)       # 원본 그대로
+        with st.tx() as db:                                                                 # 번호는 이어진다
+            it, _ = ic.new_issue(db, "옮긴 뒤 새 일", dt.datetime(2026, 11, 30, 4, tzinfo=UTC), proj="work")
+        self.assertEqual(it["code"], "C")
+        with self.assertRaises(ic.TrackerError):                                            # 이미 이슈가 있으면 안 옮긴다
+            with st.tx() as db:
+                ic.adopt_records(db, other, dt.datetime(2026, 11, 30, 5, tzinfo=UTC))
+        self.assertEqual(len(st.load()["issues"]), 3)
+        empty = ic.Store(self.store("issue-tracker-new", 0))
+        for src_dir in (bad, os.path.join(self.tmp, "nowhere")):                            # 못 읽는 원본은 거절
+            with self.assertRaises(ic.TrackerError):
+                with empty.tx() as db:
+                    ic.adopt_records(db, src_dir, dt.datetime(2026, 11, 30, 5, tzinfo=UTC))
+
+    def test_moving_in_keeps_odd_issues_and_numbering(self):
+        """번호 칸(seq·roots)이 없는 옛 꼴 원본이어도 새 번호가 겹치지 않고, 칸이 틀린 이슈도 버리지 않는다."""
+        src = os.path.join(self.cfg, "plugins", "data", "issue-tracker-old")
+        os.makedirs(src)
+        good = {"n": 1, "code": "A", "title": "옛 일", "st": "진행", "pa": None, "proj": "work",
+                "t0": "2026-11-01T03:00:00+00:00", "t1": "2026-11-01T03:00:00+00:00", "kids": 0}
+        with open(os.path.join(src, "issues.json"), "w", encoding="utf-8") as fh:
+            json.dump({"v": 1, "issues": {"1": good, "2": {"code": "B"}}}, fh, ensure_ascii=False)
+        st = ic.Store(os.path.join(self.cfg, "plugins", "data", "issue-tracker-claude-issue-tracker"))
+        with st.tx() as db:                    # 같은 묶음 안에서 바로 새 이슈를 만들어도(파일을 다시 읽지 않아도) 번호가 이어진다
+            self.assertEqual(ic.adopt_records(db, src, dt.datetime(2026, 11, 30, 3, tzinfo=UTC)), 2)
+            it, _ = ic.new_issue(db, "새 일", dt.datetime(2026, 11, 30, 4, tzinfo=UTC), proj="work")
+        self.assertNotIn(it["code"], ("A", "B"))
+        self.assertNotIn(it["n"], (1, 2))
+        self.assertEqual(st.load()["issues"]["1"]["title"], "옛 일")                       # 멀쩡한 이슈는 그대로 쓰임
+        raw = json.load(open(st.path, encoding="utf-8"))
+        self.assertEqual(raw["issues"]["2"], {"code": "B"})                                 # 틀린 이슈도 파일에 남음
+
+
 class PmFolder(unittest.TestCase):
     """팀원 배포 준비: 팀 공유본에는 PM 작업 방식 플러그인(pmcc-core)도 있다. 둘 다 「이슈」를 다루므로
     pmcc-core 의 PM 폴더에서는 이 추적기가 조용히 있는다. PM 폴더를 알아보는 규칙은 pmcc-core 와 같다

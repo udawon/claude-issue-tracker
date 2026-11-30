@@ -48,6 +48,7 @@ claude plugin install issue-tracker@claude-issue-tracker --scope user
 ```
 
 모든 폴더에서 쓰는 도구라 사용자 범위(`--scope user`)로 설치합니다. 다시 열면 첫 화면에 「이슈 추적기가 켜졌습니다」가 한 번 뜹니다(PM 폴더가 아닌 폴더에서 · 아래 절).
+처음 여는 폴더의 「이 폴더를 믿는지」 창은 기본 선택이 `No, exit` 입니다. 아래 화살표로 `Yes, I trust this folder` 를 고른 뒤 엔터(실측 2026-11-30 · v2.1.332).
 확인한 것: 격리한 설정 폴더(`CLAUDE_CONFIG_DIR`)에서 폴더 경로 장터로 위 두 줄이 성공하고, 설치된 사본이 이 폴더와 같음.
 미검증인 점: GitHub 주소로 받는 설치 · 설치 뒤 기록 자리 이름(`~/.claude/plugins/data/issue-tracker-claude-issue-tracker/` 로 짐작) ·
 pmcc-core 팀 설치 스크립트가 사용자 설정을 덮어쓸 때 이 설치 기록이 지워지는지.
@@ -104,9 +105,12 @@ claude 는 위로 세 단계까지만 찾습니다(실제로는 「claude → �
 
 ## 무엇을 남기나
 
-- 자리: `${CLAUDE_PLUGIN_DATA}/issues.json` 한 파일(이 컴퓨터 안). 폴더 권한 700 · 파일 권한 600
+- 자리: Claude Code 가 주는 `${CLAUDE_PLUGIN_DATA}/issues.json` 한 파일(이 컴퓨터 안). 장터 설치면 `~/.claude/plugins/data/issue-tracker-<장터 이름>/`, `--plugin-dir` 이면 `issue-tracker-inline/` 입니다. 폴더 권한 700 · 파일 권한 600
+- **훅·도구 서버·터미널 명령은 같은 자리를 씁니다.** 도구 서버 설정(`.mcp.json`)에는 이 값을 다시 적지 않습니다. 장터 설치에서 Claude Code 가 그 칸의 `${CLAUDE_PLUGIN_DATA}` 를 풀지 않고 글자 그대로 넘겨, 처음 올린 판은 도구 서버가 다른 폴더(`issue-tracker-inline`)에 쓰는 바람에 잊힘 알림이 뜨지 않았습니다(2026-11-30 실측 · v2.1.332).
+  터미널 명령은 이 값을 받지 못합니다. GitHub 장터 설치본이면 설치 자리(`…/plugins/cache/<장터>/<플러그인>/<판>/`)에서 같은 이름을 계산하고, 그 밖에는 가장 최근에 바뀐 기록을 찾습니다.
+- **기록이 두 곳으로 갈린 경우**(처음 올린 판을 썼거나 설치 방식을 바꿈): 세션을 열 때 지금 기록에 이슈가 하나도 없고 다른 `issue-tracker*` 기록 한 곳에 이슈가 있으면, 그 이슈를 옮겨 오고 첫 화면에 알립니다(원래 파일은 그대로 둠 · 한 번만). 여러 곳이면 고르지 않고 터미널 명령 `issue-tracker adopt <자리>` 를 알려 줍니다.
 - 이슈마다: 번호(일련번호 · 자리 번호 A-1) · 시각(만든 · 마지막 손댄 · 끝낸 · 떼어 낸) · 제목(200자까지) · 상태(보류면 무엇을 기다리는지) · 부모 · **작업 폴더 이름(경로 아님)**
-- 그 밖: 처음 안내를 띄운 시각뿐. **세션 번호는 남기지 않습니다**(4단계까지 있던 「세션 → 다룬 이슈」 기록은 5단계에서 없앴고, 옛 파일에 있으면 다음에 쓸 때 지워집니다)
+- 그 밖: 처음 안내를 띄운 시각 · 기록을 옮겨 왔으면 어느 자리에서 언제 옮겼는지(자리 이름·시각)뿐. **세션 번호는 남기지 않습니다**(4단계까지 있던 「세션 → 다룬 이슈」 기록은 5단계에서 없앴고, 옛 파일에 있으면 다음에 쓸 때 지워집니다)
 - 남기지 않는 것: 프롬프트 원문 · 도구 출력 · 대화 본문 · 경로 · 세션 번호
 - **「마지막 손댄 날」은 이슈를 실제로 다룰 때만 옮깁니다** — 만들기 · 상태·제목 바꾸기 · 같은 일을 다시 꺼내기(Claude 가 이슈 도구로 그 이슈를 짚을 때).
   **서브·엑스트라를 만들거나 바꾸면 그 위의 열린 메인도 다룬 것으로 셉니다** — 날마다 서브를 만들고 끝내며 일하는 메인이 8일째 잊혀져가는으로 뜨던 것을 고쳤습니다(팀원 배포 준비 검증).
@@ -140,6 +144,8 @@ claude 는 위로 세 단계까지만 찾습니다(실제로는 「claude → �
 | 서브를 다루면 위 열린 메인도 다룬 것 · 목록 보기는 아님 | chk_core `test_handling_a_sub_counts_for_the_open_mains_above` · `test_listing_is_not_handling` · chk_entry `test_sub_work_keeps_the_main_alive_but_listing_does_not` |
 | pmcc-core 의 PM 폴더에서는 조용히(알아보는 규칙은 pmcc-core 와 같음) | chk_core `PmFolder` · chk_entry `test_quiet_in_a_pmcc_pm_folder` |
 | PM 폴더에서는 만들기·바꾸기 거절(훅 deny · 도구 서버 · 터미널 명령 · 자동 허용을 꺼도 · 폴더 자리 둘 중 하나라도) · 보기는 됨(승인 창) | chk_core `test_pm_folder_refusal_looks_at_every_place_given` · chk_entry `test_pm_folder_tool_calls_are_never_allowed_and_writes_are_denied` · `test_pm_folder_tool_server_refuses_to_write_but_shows` · `test_terminal_does_not_write_in_a_pm_folder` · `test_commands_open_no_shell_and_are_user_only` |
+| 훅·도구 서버·터미널 명령이 같은 기록 폴더(GitHub 장터 설치 꼴 · `--plugin-dir` 꼴) · 도구 서버 설정이 Claude Code 값을 덮지 않음 · 값이 없거나 풀리지 않으면 설치 자리에서 계산 | chk_core `DataFolder` · chk_entry `InstalledLayout`(`test_marketplace_install_hook_server_and_terminal_share_one_folder` · `test_plugin_dir_layout_also_shares_one_folder`) · `test_mcp_config_does_not_overwrite_the_plugin_data_claude_code_gives` · 실제 claude 로 도는 `chk_live_install`(기본 건너뜀) |
+| 갈려 쓰인 기록을 잃지 않고 한 번 옮겨 옴(원본 그대로) · 여러 곳이면 고르지 않음 | chk_core `test_other_records_and_moving_them_in` · chk_entry `test_records_split_by_the_old_bug_are_moved_once` · `test_two_other_records_are_not_guessed` |
 | 깨진 파일을 알림 · 칸 빠진 이슈만 건너뜀 | chk_core `test_broken_file_reports_where_the_original_went` · `test_one_malformed_issue_is_skipped_and_kept` · chk_entry `test_broken_store_is_told_with_where_the_original_went` · `test_one_malformed_issue_does_not_stop_hooks_tools_or_view` |
 | 명령은 셸을 안 열고 사용자만 부름 | chk_entry `test_commands_open_no_shell_and_are_user_only` |
 
@@ -176,6 +182,8 @@ python3 <이 폴더>/bin/issue-tracker export --json 나무.json --js trees.js -
 - 모델이 명령을 Skill 로 부르려 하면 Claude Code 가 막고 「사용자에게 직접 치라고 하라」고 알립니다 — 그때 Claude 가 도구로 대신 만들지 않고 사용자에게 명령을 치라고 할 수 있습니다(5단계 실측 1회 · 사용자가 Skill 로 부르라고 시킨 경우).
 - 떼어 낸 서브는 자리 번호(A-1)를 그대로 지닙니다 — 번호는 한 번 붙으면 안 바뀝니다. 대신 「(A 에서 떼어 냄)」을 붙여 보여 줍니다.
 - 폴더 이름이 같은 두 프로젝트(예: 둘 다 `app`)는 같은 폴더로 봅니다.
+- 폴더 장터(내 맥의 폴더를 장터로 등록)는 Claude Code 가 원본 폴더에서 돌립니다. 그래서 터미널 명령은 설치 자리로 기록 자리를 계산하지 못하고 가장 최근 기록을 찾습니다(훅·도구 서버는 Claude Code 값으로 맞음 · 실측).
+- 기록을 옮겨 올 때 원본을 남기므로, 두 설치(개발판·장터)를 번갈아 쓰면 두 기록이 따로 늘어납니다.
 - 조건이 채워진 보류는 그날부터 7일 동안 「진행」으로 보입니다(3판 규칙과 같음).
 - 윈도우에서는 파일 잠금 없이 돕니다(시험 안 함).
 - 긴 대화·대화 요약(compact) 뒤에도 규칙을 계속 지키는지는 시험하지 않았습니다(대본은 2~8마디).
@@ -187,6 +195,7 @@ python3 -m unittest discover -s <이 폴더>/checks -p "chk_*.py"
 ```
 
 이 폴더만 떼어 내도 돕니다(이웃 폴더를 읽지 않음). 파이썬 3.9 · 3.11 둘 다 확인했습니다.
+`chk_live_install` 은 실제 Claude Code 로 폴더 장터 설치를 해 보는 시험이라 기본으로 건너뜁니다. 켜려면 `ISSUE_TRACKER_LIVE=1` 을 앞에 붙입니다(claude 로그인 필요 · claude -p 1회 · 설정 폴더는 임시 폴더 · 자동 업데이트 끔).
 시험은 운영체제 임시 폴더(`$TMPDIR`)에 시험용 폴더를 만들고 지우지 않습니다.
 
 훅 시간(맥 · 실제와 같은 「claude → 셸 → 훅」 사슬 · 20번 가운데값 · 팀원 배포 준비 회차): 세션 시작 0.044초 · 도구 호출 전 0.047초(같은 방법으로 잰 4단계 판은 0.041초 · 0.044초).

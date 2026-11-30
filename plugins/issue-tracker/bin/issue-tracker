@@ -7,7 +7,8 @@
   issue-tracker view [--all] [--here]             # 사람이 보는 한 화면(모든 폴더 · --here 면 이 폴더만)
   issue-tracker export [--json 파일] [--js 파일] [--key 이름]   # 4판 창이 읽는 자료
   issue-tracker notice                            # 잊혀진·잊혀져가는 한 줄
-기록 자리: ISSUE_TRACKER_DATA → CLAUDE_PLUGIN_DATA → <설정 폴더>/plugins/data/issue-tracker*/ (lib/issues_core.resolve_data_dir)
+  issue-tracker adopt <다른 기록 폴더>              # 그 폴더의 이슈를 지금 자리로(지금 자리가 비었을 때만 · 원본은 그대로)
+기록 자리: ISSUE_TRACKER_DATA → CLAUDE_PLUGIN_DATA → 장터 설치본 자리에서 계산 → <설정 폴더>/plugins/data/issue-tracker*/ (lib/issues_core.resolve_data_dir)
 종료 코드: 0 성공 · 2 잘못된 입력 또는 PM 폴더(pmcc-core)에서 new·set · 3 고를 것이 있음(살아 있는 서브)
 """
 import argparse
@@ -46,6 +47,8 @@ def main(argv=None):
     e.add_argument("--key", default="plugin")
     e.add_argument("--here", action="store_true")
     sub.add_parser("notice")
+    ad = sub.add_parser("adopt")
+    ad.add_argument("src")
     ns = ap.parse_args(argv)
     if not ns.cmd:
         ns = ap.parse_args(["view"])
@@ -109,6 +112,10 @@ def main(argv=None):
                 print(json.dumps(tj, ensure_ascii=False, indent=1))
             else:
                 print("내보냄: 진행 중인 나무 %d · 끝난 나무 %d" % (len(tj["trees"]), len(tj["finished_trees"])))
+        elif ns.cmd == "adopt":           # 다른 기록 자리의 이슈를 지금 자리로(지금 자리가 비었을 때만 · 원본은 그대로)
+            with store.tx() as db:
+                n = ic.adopt_records(db, ns.src, at)
+            print(ic.adopted_text(n, ns.src))
         elif ns.cmd == "notice":
             db, broken = store.load_checked()
             for line in health(db, broken):

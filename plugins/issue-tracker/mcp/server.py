@@ -5,7 +5,7 @@
 pmcc-core 의 PM 폴더에서는 issue_new·issue_update 를 거절한다(isError · 까닭 글) — 사람이 /issue-tracker:new 로 불러도
 같은 도구라 서버는 모델 호출과 가를 수 없으므로 똑같이 거절한다. issue_list(보기)는 된다.
 ISSUE_TRACKER_GUIDE 에 mcp 가 있으면 initialize 답의 instructions 에 「파생 제안」 지시문을 싣는다.
-ISSUE_TRACKER_DEBUG_DIR 가 있으면(시험 때만) 그 폴더에 쓰는 자리·폴더 이름·환경 변수 이름(값 아님)을 한 줄 적는다.
+ISSUE_TRACKER_DEBUG_DIR 가 있으면(시험 때만) 그 폴더에 쓰는 자리·플러그인 자리·폴더 이름·CLAUDE_PLUGIN_DATA 를 받았는지·환경 변수 이름(값 아님)을 한 줄 적는다.
 """
 import json
 import os
@@ -57,7 +57,9 @@ def debug_note(store):
     try:
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, "mcp-server.jsonl"), "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"data_dir": store.dir, "proj": proj(), "pid": os.getpid(),
+            given = (os.environ.get("CLAUDE_PLUGIN_DATA") or "").strip()
+            fh.write(json.dumps({"data_dir": store.dir, "proj": proj(), "pid": os.getpid(), "root": ic.PLUGIN_ROOT,
+                                 "plugin_data_given": bool(given) and "${" not in given,
                                  "env_names": sorted(k for k in os.environ if k.startswith(("CLAUDE", "ISSUE_TRACKER")))},
                                 ensure_ascii=False) + "\n")
     except OSError:

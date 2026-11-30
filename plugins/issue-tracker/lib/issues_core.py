@@ -117,20 +117,97 @@ def days_between(a, b):
 
 
 # ─── 저장 ─────────────────────────────────────────────────────
-def resolve_data_dir(env=None):
-    """ISSUE_TRACKER_DATA → CLAUDE_PLUGIN_DATA(훅·도구 서버) → <설정 폴더>/plugins/data/issue-tracker*/ 중
-    issues.json 이 가장 최근에 바뀐 곳(Bash 명령에는 CLAUDE_PLUGIN_DATA 가 안 넘어온다) → 기본 자리."""
+#: 이 플러그인이 놓인 자리(lib 의 위). GitHub 장터 설치본이면 <설정>/plugins/cache/<장터>/<플러그인>/<판>/ ·
+#: 폴더 장터·--plugin-dir 이면 그 원본 폴더(실측 s8: 폴더 장터도 캐시가 아니라 원본 폴더에서 돈다)
+PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def plugin_data_from_root(root):
+    """장터 설치본 자리에서 Claude Code 가 주는 기록 자리(CLAUDE_PLUGIN_DATA)와 같은 곳을 계산한다.
+    <설정>/plugins/cache/<장터>/<플러그인>/<판>/ → <설정>/plugins/data/<플러그인>-<장터>(영문·숫자·_·- 밖은 -).
+    실측(2026-11-30 · v2.1.332): issue-tracker@claude-issue-tracker → issue-tracker-claude-issue-tracker. 설치본이 아니면 None.
+    폴더 장터는 원본 폴더에서 돌아 이 계산이 안 된다 — 거기서는 Claude Code 가 주는 CLAUDE_PLUGIN_DATA 가 훅·도구 서버를 맞추고,
+    터미널 명령만 「가장 최근 기록」으로 찾는다."""
+    if not root:
+        return None
+    try:
+        ver = os.path.realpath(str(root))
+    except (TypeError, ValueError, OSError):
+        return None
+    plugin_dir = os.path.dirname(ver)
+    mkt_dir = os.path.dirname(plugin_dir)
+    cache = os.path.dirname(mkt_dir)
+    if os.path.basename(cache) != "cache" or os.path.basename(os.path.dirname(cache)) != "plugins":
+        return None
+    plugin, mkt = os.path.basename(plugin_dir), os.path.basename(mkt_dir)
+    if not plugin or not mkt or not os.path.basename(ver):
+        return None
+    name = re.sub(r"[^A-Za-z0-9_-]", "-", "%s@%s" % (plugin, mkt))
+    return os.path.join(os.path.dirname(cache), "data", name)
+
+
+def resolve_data_dir(env=None, root=None):
+    """ISSUE_TRACKER_DATA → CLAUDE_PLUGIN_DATA(훅·도구 서버 · 풀리지 않은 ${…} 는 버림) → 장터 설치본 자리에서 계산
+    (Bash 로 부르는 터미널 명령에는 CLAUDE_PLUGIN_DATA 가 안 넘어온다) → <설정 폴더>/plugins/data/issue-tracker*/ 중
+    issues.json 이 가장 최근에 바뀐 곳(--plugin-dir 등 설치본이 아닐 때) → 기본 자리.
+    팀원 배포 준비 크리티컬: 도구 서버가 풀리지 않은 값을 받아 기본 자리로 가면서 훅과 기록이 갈렸다(실측 s8 E1-A)."""
     env = os.environ if env is None else env
     for k in ("ISSUE_TRACKER_DATA", "CLAUDE_PLUGIN_DATA"):
         v = (env.get(k) or "").strip()
         if v and "${" not in v:
             return v
+    derived = plugin_data_from_root(PLUGIN_ROOT if root is None else root)
+    if derived:
+        return derived
     cfg = (env.get("CLAUDE_CONFIG_DIR") or "").strip() or os.path.join(os.path.expanduser("~"), ".claude")
     base = os.path.join(cfg, "plugins", "data")
     cands = [p for p in glob.glob(os.path.join(base, "issue-tracker*", "issues.json")) if os.path.isfile(p)]
     if cands:
         return os.path.dirname(max(cands, key=os.path.getmtime))
     return os.path.join(base, DEFAULT_DIR_NAME)
+
+
+def other_stores(data_dir):
+    """같은 plugins/data 아래 다른 issue-tracker* 기록 가운데 이슈가 하나라도 든 곳 [(폴더, 이슈 수)].
+    설치 방식이 바뀌었거나(개발판 → 장터) 옛 판이 기록을 갈라 쓴 경우를 찾는다. 읽지 못하는 기록은 뺀다."""
+    try:
+        me = os.path.realpath(data_dir)
+        base = os.path.dirname(me)
+    except (TypeError, ValueError, OSError):
+        return []
+    out = []
+    for p in sorted(glob.glob(os.path.join(base, "issue-tracker*", "issues.json"))):
+        d = os.path.dirname(p)
+        if os.path.realpath(d) == me:
+            continue
+        raw = _read_json(p)
+        if isinstance(raw, dict) and isinstance(raw.get("issues"), dict) and raw["issues"]:
+            out.append((d, len(raw["issues"])))
+    return out
+
+
+def adopt_records(db, src_dir, at):
+    """지금 기록(db · Store.tx 안)에 이슈가 하나도 없을 때만 src_dir 의 이슈를 그대로 옮겨 온다. 원본 파일은 건드리지 않는다
+    (옮긴 뒤에도 원본이 남아 잃는 것이 없다). 옮긴 이슈 수를 돌려준다."""
+    if db.get("issues") or db.get("skipped"):
+        raise TrackerError("이미 이슈가 있는 기록에는 옮겨 오지 않습니다(섞이면 번호가 겹칩니다). 지금 자리: 이슈 %d개"
+                           % len(db.get("issues") or {}))
+    raw = _read_json(os.path.join(str(src_dir), "issues.json"))
+    if not isinstance(raw, dict) or not isinstance(raw.get("issues"), dict):
+        raise TrackerError("옮겨 올 기록을 읽지 못했습니다: %s" % os.path.join(str(src_dir), "issues.json"))
+    raw = json.loads(json.dumps(raw))
+    good, bad = {}, {}
+    for k, it in raw["issues"].items():          # 칸이 틀린 이슈는 읽을 때처럼 건너뛰되 버리지 않는다(쓸 때 되돌려 씀)
+        (good if usable_issue(k, it) else bad)[k] = it
+    db["issues"] = good
+    if bad:
+        db["skipped"] = bad
+    for k in ("seq", "roots"):
+        if isinstance(raw.get(k), int):
+            db[k] = raw[k]
+    _rebuild_counters(db, raw["issues"])
+    db["adopted"] = {"from": os.path.basename(os.path.normpath(str(src_dir))), "at": iso(at)}
+    return len(raw["issues"])
 
 
 def empty_db():
@@ -1184,6 +1261,17 @@ def broken_text(where, moved):
         return ("이슈 추적기: 저장 파일을 읽을 수 없어 빈 목록으로 다시 시작합니다. 원본은 지우지 않고 옮겨 두었습니다 → %s"
                 % where)
     return "이슈 추적기: 저장 파일을 읽을 수 없습니다(옮기지도 못했습니다) → %s" % where
+
+
+def adopted_text(n, src_dir):
+    return ("이슈 추적기: 다른 기록 자리(%s)에 있던 이슈 %d개를 이 자리로 옮겨 왔습니다(원래 파일은 그대로 둠)."
+            % (os.path.basename(os.path.normpath(str(src_dir))), n))
+
+
+def stores_choice_text(stores, cli):
+    names = " · ".join("%s(%d개)" % (os.path.basename(os.path.normpath(d)), n) for d, n in stores)
+    return ("이슈 추적기: 다른 기록 자리 %d곳에 이슈가 있어 어느 것을 옮길지 정하지 않았습니다 — %s. "
+            "옮기려면 터미널에서: python3 \"%s\" adopt \"<자리>\"" % (len(stores), names, cli))
 
 
 def backups_text(paths):
