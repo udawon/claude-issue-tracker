@@ -1,0 +1,36 @@
+# claude-issue-tracker
+
+Claude Code 에서 「이 일 이슈로 만들어 줘」라고 하면 할 일을 적어 두고, 오래 손대지 않은 일을 알려 주는 플러그인입니다.
+기록은 내 맥 안의 파일 하나에만 남고, 밖으로 보내지 않습니다.
+
+## 설치 (두 줄)
+
+```
+claude plugin marketplace add udawon/claude-issue-tracker
+```
+```
+claude plugin install issue-tracker@claude-issue-tracker --scope user
+```
+
+이 저장소는 비공개입니다. 관리자에게 내 GitHub 아이디를 알려 초대를 받고, GitHub 에서 온 초대 메일을 수락한 뒤 설치합니다.
+처음 설치하는 분은 [docs/install.md](docs/install.md) 를 따라 합니다. 준비물, 비공개 저장소 로그인, 설치가 됐는지 확인하는 법이 있습니다.
+
+## 들어 있는 것
+
+| 자리 | 무엇 |
+|---|---|
+| `plugins/issue-tracker/` | 플러그인 본체. 동작·알려진 한계·시험은 그 폴더의 README 에 있습니다 |
+| `.claude-plugin/marketplace.json` | 장터 목록(이 플러그인 하나) |
+| `docs/install.md` | 팀원용 설치 안내 |
+
+## 원본
+
+이 저장소의 `plugins/issue-tracker/` 가 원본입니다. 다른 자리에 있는 같은 폴더는 사본이고, 원본을 고친 뒤 `diff -rq` 로 맞춥니다(따라 맞추는 도구는 없습니다).
+
+## 시험
+
+```
+python3 -m unittest discover -s plugins/issue-tracker/checks -p "chk_*.py"
+```
+
+파이썬 3.9 과 3.11 에서 돌려 봤습니다. 바깥 설치는 필요 없습니다.

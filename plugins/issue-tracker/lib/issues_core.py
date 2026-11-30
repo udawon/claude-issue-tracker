@@ -1,0 +1,1302 @@
+"""issues_core — 이슈 추적기(명시형 ㉯)의 저장·규칙·보기. 표준 라이브러리만 · 네트워크 0 · python3.9 호환.
+
+ISS-2026-11-30-issue-tracker-plugin 4단계 시제품(운영 코드 아님).
+이슈는 사용자가 「이슈로 만들어」라고 하거나 Claude 의 「서브 이슈로 남길까요」에 답할 때만 생긴다.
+
+저장(이 컴퓨터 안 한 파일 · ${CLAUDE_PLUGIN_DATA}/issues.json · 600):
+  이슈마다 = 번호(n · 자리 번호 code) · 시각(t0 만든 · t1 마지막 손댐 · end 끝낸 · det 떼어 낸) · 제목(200자) ·
+             상태(st · 보류면 hold = 무엇을 기다리나: until=parent|날짜|없음 · sat=조건이 채워진 시각) ·
+             부모(pa) · 폴더 이름(proj — 경로 아님) · 자식 번호를 매긴 수(kids)
+  그 밖 = welcomed(처음 안내를 띄운 시각) — 세션 번호는 남기지 않는다(5단계에서 focus 를 없앴다)
+  저장하지 않는 것 = 프롬프트 원문 · 도구 출력 · 대화 본문 · 경로 · 세션 번호
+  「마지막 손댐」(t1)은 도구로 그 이슈를 실제로 다룰 때만 옮긴다 — 만들기 · 상태·제목 바꾸기 · 같은 일 다시 꺼내기.
+  서브·엑스트라를 다루면 그 위 열린 이슈도 다룬 것으로 센다(목록 보기는 아님 · 팀원 배포 준비 검증).
+  끝난 이슈는 옮기지 않는다. 대화만 이어 가는 것으로는 옮기지 않는다(5단계 검증: 같은 세션 잡담이 잊힘을 가렸다).
+  칸이 빠지거나 모양이 틀린 이슈는 건너뛰되 파일에서 지우지 않는다(다시 쓸 때 그대로 되돌려 쓴다).
+
+상태 이름·날 수 = 부모 이슈 「사용자 의도 확정」 4·8번:
+  진행(0~7일) · 잊혀져가는(8~14일) · 잊혀진(15일부터) — 마지막으로 손댄 날부터
+  보류 = 기다리는 조건이 아직 안 채워짐(조용히). 조건이 채워지면 채워진 날부터 같은 날 수 규칙
+  끝남 · 취소 → 창에서는 「끝남」(3판 tree_build 가 cancelled 를 끝남으로 보는 것과 같다)
+"""
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import glob
+import json
+import os
+import re
+import sys
+import tempfile
+import unicodedata
+
+try:
+    import fcntl
+except ImportError:          # 윈도우 — 잠금 없이 돈다(시제품 범위 밖)
+    fcntl = None
+
+VERSION = "0.2.0"
+ST_RUN, ST_HOLD, ST_DONE, ST_CANCEL = "진행", "보류", "끝남", "취소"
+STATUSES = (ST_RUN, ST_HOLD, ST_DONE, ST_CANCEL)
+CLOSED = (ST_DONE, ST_CANCEL)
+V_DONE, V_RUN, V_HOLD, V_FADING, V_GONE = "끝남", "진행", "보류", "잊혀져가는", "잊혀진"
+FORGOTTEN = (V_FADING, V_GONE)
+VIEW_ORDER = (V_DONE, V_RUN, V_HOLD, V_FADING, V_GONE)
+RUN_MAX_DAYS, FADING_MAX_DAYS = 7, 14
+TITLE_MAX = 200
+DEFAULT_DIR_NAME = "issue-tracker-inline"
+LINE_PX, HEADER_PX = 24, 48          # 3판 tree_build 와 같은 가정값
+TOOL_PREFIX = "mcp__plugin_issue-tracker_tracker__"
+TOOL_NAMES = ("issue_new", "issue_update", "issue_list")
+WRITE_TOOLS = ("issue_new", "issue_update")        # 기록을 바꾸는 도구 — PM 폴더에서는 거절한다(issue_list 는 보기만)
+NOT_HUMAN_PREFIX = ("<task-notification", "<scheduled-task", "<cron", "<peer-message", "<teammate-message",
+                    "<agent-message", "<local-command", "<command-")
+AUTOALLOW_OFF = ("0", "false", "off", "no")
+PLUGIN_NAME = "issue-tracker"
+SERVER_KEY = "plugin_issue-tracker_tracker"          # 도구 이름 mcp__<이것>__issue_new 의 가운데 — 다른 서버도 이 이름이면 도구 이름이 같아진다
+MANAGED_MCP = ("/Library/Application Support/ClaudeCode/managed-mcp.json", "/etc/claude-code/managed-mcp.json")
+BROKEN_TAG = "issues.json.broken-"
+
+_ALIASES = {
+    "진행": ST_RUN, "open": ST_RUN, "todo": ST_RUN, "in_progress": ST_RUN, "doing": ST_RUN, "재개": ST_RUN,
+    "보류": ST_HOLD, "hold": ST_HOLD, "later": ST_HOLD, "나중에": ST_HOLD, "blocked": ST_HOLD,
+    "끝남": ST_DONE, "done": ST_DONE, "완료": ST_DONE, "끝": ST_DONE, "closed": ST_DONE, "completed": ST_DONE,
+    "취소": ST_CANCEL, "cancel": ST_CANCEL, "cancelled": ST_CANCEL, "canceled": ST_CANCEL, "drop": ST_CANCEL,
+}
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_CODE_RE = re.compile(r"^[A-Za-z]+(?:-\d+)*$")
+
+
+class TrackerError(Exception):
+    """사용자·Claude 에게 그대로 보여 줄 수 있는 짧은 글을 담는다."""
+
+
+class NeedsDecision(TrackerError):
+    def __init__(self, issue, live):
+        self.issue, self.live = issue, live
+        names = " · ".join("%s 「%s」(%s)" % (i["code"], i["title"], i["st"]) for i in live)
+        super().__init__(
+            "%s 밑에 아직 살아 있는 서브가 %d개 있습니다: %s. 사용자에게 고르게 하세요 — "
+            "① 같이 끝냄(subs=close) ② 따로 떼어 냄(subs=detach · 홑 이슈로 올림) ③ 메인을 끝내지 않음."
+            % (issue["code"], len(live), names))
+
+
+# ─── 시각 ─────────────────────────────────────────────────────
+def parse_t(s):
+    if not s:
+        return None
+    if isinstance(s, dt.datetime):
+        d = s
+    else:
+        s = str(s).replace("Z", "+00:00")
+        try:
+            d = dt.datetime.fromisoformat(s)
+        except ValueError:
+            return None
+    return d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)
+
+
+def now(env=None):
+    """지금 시각. ISSUE_TRACKER_NOW 가 있으면 그 값(날짜를 옮겨 잊힘을 재는 시험용)."""
+    env = os.environ if env is None else env
+    fake = parse_t(env.get("ISSUE_TRACKER_NOW"))
+    return fake or dt.datetime.now(dt.timezone.utc)
+
+
+def iso(d):
+    return d.astimezone(dt.timezone.utc).isoformat() if d else None
+
+
+def local_date(d):
+    return d.astimezone().date() if d else None
+
+
+def days_between(a, b):
+    return (local_date(b) - local_date(a)).days
+
+
+# ─── 저장 ─────────────────────────────────────────────────────
+def resolve_data_dir(env=None):
+    """ISSUE_TRACKER_DATA → CLAUDE_PLUGIN_DATA(훅·도구 서버) → <설정 폴더>/plugins/data/issue-tracker*/ 중
+    issues.json 이 가장 최근에 바뀐 곳(Bash 명령에는 CLAUDE_PLUGIN_DATA 가 안 넘어온다) → 기본 자리."""
+    env = os.environ if env is None else env
+    for k in ("ISSUE_TRACKER_DATA", "CLAUDE_PLUGIN_DATA"):
+        v = (env.get(k) or "").strip()
+        if v and "${" not in v:
+            return v
+    cfg = (env.get("CLAUDE_CONFIG_DIR") or "").strip() or os.path.join(os.path.expanduser("~"), ".claude")
+    base = os.path.join(cfg, "plugins", "data")
+    cands = [p for p in glob.glob(os.path.join(base, "issue-tracker*", "issues.json")) if os.path.isfile(p)]
+    if cands:
+        return os.path.dirname(max(cands, key=os.path.getmtime))
+    return os.path.join(base, DEFAULT_DIR_NAME)
+
+
+def empty_db():
+    return {"v": 1, "seq": 0, "roots": 0, "issues": {}, "welcomed": None}
+
+
+def autoallow_on(env=None):
+    """ISSUE_TRACKER_AUTOALLOW — 0 · false · off · no(앞뒤 공백·대소문자 무시)면 끈다. 없거나 그 밖의 값이면 켠다."""
+    env = os.environ if env is None else env
+    return str(env.get("ISSUE_TRACKER_AUTOALLOW", "1")).strip().lower() not in AUTOALLOW_OFF
+
+
+def norm_server(name):
+    """서버 이름 → 도구 이름에 들어가는 꼴(영문·숫자·_·- 밖의 글자는 _). plugin:issue-tracker:tracker → plugin_issue-tracker_tracker"""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", str(name))
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError, RecursionError, TypeError):
+        return None
+
+
+def _option_values(argv, name, many):
+    """argv 에서 name 옵션의 값들. many = 여러 값을 받는 옵션(--mcp-config <configs...>: 다음 '-' 낱말 전까지 전부).
+    claude 도 이렇게 읽는다 — `--mcp-config 파일 "프롬프트"` 는 프롬프트까지 설정으로 읽어 시작하지 않는다(실측)."""
+    vals, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a == name:
+            i += 1
+            while i < len(argv) and not argv[i].startswith("-"):
+                vals.append(argv[i])
+                i += 1
+                if not many:
+                    break
+            continue
+        if a.startswith(name + "="):
+            vals.append(a.split("=", 1)[1])
+        i += 1
+    return vals
+
+
+def _resolve(value, cwd):
+    """claude 가 읽는 자리 — 상대 경로는 claude 가 선 폴더 기준(실측: 「…/parse/Reply with…」 로 찾았다). 폴더를 모르면 None."""
+    if os.path.isabs(value):
+        return value
+    return os.path.join(cwd, value) if cwd else None
+
+
+def _ancestors(start):
+    """start 와 그 위 폴더 전부(맨 위까지)."""
+    out = []
+    try:
+        d = os.path.abspath(str(start))
+    except (TypeError, ValueError):
+        return out
+    for _ in range(256):
+        out.append(d)
+        up = os.path.dirname(d)
+        if up == d:
+            break
+        d = up
+    return out
+
+
+def _plugin_name(path):
+    m = _read_json(os.path.join(path, ".claude-plugin", "plugin.json"))
+    if isinstance(m, dict) and isinstance(m.get("name"), str):
+        return m["name"]
+    return os.path.basename(os.path.normpath(path))
+
+
+def _zip_plugin_name(path):
+    try:
+        import zipfile
+        with zipfile.ZipFile(path) as z:
+            names = sorted((n for n in z.namelist() if n.endswith(".claude-plugin/plugin.json")), key=len)
+            if not names:
+                return os.path.basename(path)[:-4]
+            m = json.loads(z.read(names[0]).decode("utf-8"))
+            return m["name"] if isinstance(m, dict) and isinstance(m.get("name"), str) else os.path.basename(path)[:-4]
+    except Exception:  # noqa: BLE001 — 못 읽은 묶음은 None(부르는 쪽이 막는 쪽으로)
+        return None
+
+
+def same_name_servers(argv=(), project_dir=None, user_config=None, managed=MANAGED_MCP, cwd=None, own_root=None):
+    """이 플러그인과 같은 도구 이름을 낼 수 있는 다른 서버 설정의 출처들(5단계 실측: 그런 서버의 호출까지 자동 허용됐다).
+    보는 곳 = 띄울 때 준 --mcp-config · 이 폴더와 그 위 폴더 전부의 .mcp.json(팀원 배포 준비 검증 R-x10: 위 폴더 것도 실렸다)
+    · 사용자 설정(사용자 범위 · 이 폴더와 위 폴더 범위) · 관리자 설정 · 띄울 때 준 --plugin-dir 중 이름이 issue-tracker 인 다른 플러그인.
+    cwd = claude 가 선 폴더(상대 경로의 기준). own_root = 이 플러그인 폴더(--plugin-dir 로 실린 자기 자신은 안 센다).
+    있는데 못 읽은 설정은 있다고 본다(승인 창으로 돌아가는 쪽이 싸다)."""
+    hits = []
+
+    def check(obj, where):
+        if isinstance(obj, dict) and isinstance(obj.get("mcpServers"), dict) and \
+                any(norm_server(n) == SERVER_KEY for n in obj["mcpServers"]):
+            hits.append(where)
+
+    def check_file(path, where):
+        if path and os.path.lexists(path):
+            obj = _read_json(path)
+            if obj is None:
+                hits.append(where + "(읽지 못함)")
+            else:
+                check(obj, where)
+
+    argv = [str(a) for a in argv]
+    for v in _option_values(argv, "--mcp-config", True):
+        if v.lstrip().startswith("{"):
+            try:
+                obj = json.loads(v)
+            except (ValueError, RecursionError):
+                obj = None
+        else:
+            path = _resolve(v, cwd)
+            obj = _read_json(path) if path else None
+        if obj is None:
+            hits.append("--mcp-config(읽지 못함)")
+        else:
+            check(obj, "--mcp-config")
+    dirs = []
+    for start in (project_dir, cwd):
+        if start:
+            dirs += [d for d in _ancestors(start) if d not in dirs]
+    for d in dirs:
+        f = os.path.join(d, ".mcp.json")
+        check_file(f, f)
+    if user_config and os.path.lexists(user_config):
+        cfg = _read_json(user_config)
+        if cfg is None:
+            hits.append("%s(읽지 못함)" % user_config)
+        elif isinstance(cfg, dict):
+            check(cfg, "%s(사용자 범위)" % user_config)
+            projs = cfg.get("projects")
+            if isinstance(projs, dict):
+                wanted = {os.path.normpath(d) for d in dirs}
+                for k, v in projs.items():
+                    if isinstance(k, str) and k and os.path.normpath(k) in wanted:
+                        check(v, "%s(폴더 범위 %s)" % (user_config, k))
+    for m in managed:
+        check_file(m, m)
+    own = os.path.realpath(own_root) if own_root else None
+    for v in _option_values(argv, "--plugin-dir", False):
+        path = _resolve(v, cwd)
+        if not path or not os.path.exists(path):
+            hits.append("--plugin-dir(읽지 못함)")
+            continue
+        if os.path.isfile(path):
+            name = _zip_plugin_name(path) if path.lower().endswith(".zip") else None
+            if name is None or name == PLUGIN_NAME:
+                hits.append("--plugin-dir %s" % path + ("" if name else "(읽지 못함)"))
+            continue
+        cands = [path]
+        if not os.path.isfile(os.path.join(path, ".claude-plugin", "plugin.json")):     # 플러그인 여러 개 든 폴더일 수 있다
+            try:
+                cands += [os.path.join(path, c) for c in sorted(os.listdir(path)) if os.path.isdir(os.path.join(path, c))]
+            except OSError:
+                hits.append("--plugin-dir(읽지 못함)")
+                continue
+        for c in cands:
+            if own and os.path.realpath(c) == own:
+                continue
+            if _plugin_name(c) == PLUGIN_NAME:
+                hits.append("--plugin-dir %s" % c)
+                break
+    if _option_values(argv, "--plugin-url", False):
+        hits.append("--plugin-url(받은 플러그인 이름을 확인 못 함)")
+    return list(dict.fromkeys(hits))
+
+
+# ─── 훅을 띄운 claude 프로세스 읽기 ─────────────────────────────
+# 낱말 경계 그대로 읽는다. ps 는 낱말을 공백으로 이어 붙여 경계를 잃는다(검증 ax4: 공백 든 경로·JSON·프롬프트를 잘못 막음).
+# macOS = sysctl(KERN_PROCARGS2) + proc_pidinfo · 리눅스 = /proc. 그 밖(윈도우 등)은 못 읽음 → None → 부르는 쪽이 막는다.
+_LIB = None
+
+
+def _lib():
+    global _LIB
+    if _LIB is None:
+        _LIB = False
+        if sys.platform == "darwin":
+            try:
+                import ctypes
+                lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+                lib.sysctl.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p,
+                                       ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
+                lib.sysctl.restype = ctypes.c_int
+                lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+                lib.proc_pidinfo.restype = ctypes.c_int
+                _LIB = (ctypes, lib)
+            except Exception:  # noqa: BLE001
+                _LIB = False
+    return _LIB or None
+
+
+def _proc_args(pid):
+    """→ (실행 파일 자리, 명령줄 낱말들) 또는 None(못 읽음)."""
+    try:
+        pid = int(pid)
+        if pid <= 0:
+            return None
+        if sys.platform.startswith("linux"):
+            with open("/proc/%d/cmdline" % pid, "rb") as fh:
+                raw = fh.read()
+            words = [w.decode("utf-8", "replace") for w in raw.split(b"\0")]
+            if words and words[-1] == "":
+                words.pop()
+            try:
+                exe = os.readlink("/proc/%d/exe" % pid)
+            except OSError:
+                exe = ""
+            return (exe, words) if words else None
+        got = _lib()
+        if not got:
+            return None
+        ctypes, lib = got
+        argmax = ctypes.c_int(0)
+        size = ctypes.c_size_t(ctypes.sizeof(argmax))
+        if lib.sysctl((ctypes.c_int * 2)(1, 8), 2, ctypes.byref(argmax), ctypes.byref(size), None, 0) != 0:   # KERN_ARGMAX
+            return None
+        buf = ctypes.create_string_buffer(argmax.value)
+        size = ctypes.c_size_t(argmax.value)
+        if lib.sysctl((ctypes.c_int * 3)(1, 49, pid), 3, buf, ctypes.byref(size), None, 0) != 0:              # KERN_PROCARGS2
+            return None
+        raw = buf.raw[:size.value]
+        if len(raw) < 4:
+            return None
+        argc = int.from_bytes(raw[:4], sys.byteorder)
+        rest = raw[4:]
+        end = rest.find(b"\0")
+        if end < 0:
+            return None
+        exe = rest[:end].decode("utf-8", "replace")
+        parts = rest[end:].lstrip(b"\0").split(b"\0")
+        if argc <= 0 or len(parts) < argc:
+            return None
+        return exe, [p.decode("utf-8", "replace") for p in parts[:argc]]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def proc_words(pid):
+    a = _proc_args(pid)
+    return a[1] if a else None
+
+
+def proc_parent(pid):
+    try:
+        pid = int(pid)
+        if sys.platform.startswith("linux"):
+            with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as fh:
+                return int(fh.read().rsplit(")", 1)[1].split()[1])
+        got = _lib()
+        if not got or pid <= 0:
+            return None
+        ctypes, lib = got
+        buf = ctypes.create_string_buffer(136)                         # struct proc_bsdinfo — pbi_ppid 는 5번째 uint32
+        if lib.proc_pidinfo(pid, 3, 0, buf, 136) != 136:                # PROC_PIDTBSDINFO
+            return None
+        return int.from_bytes(buf.raw[16:20], sys.byteorder)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def proc_cwd(pid):
+    try:
+        pid = int(pid)
+        if sys.platform.startswith("linux"):
+            return os.readlink("/proc/%d/cwd" % pid)
+        got = _lib()
+        if not got or pid <= 0:
+            return None
+        ctypes, lib = got
+        buf = ctypes.create_string_buffer(2352)                        # struct proc_vnodepathinfo — 작업 폴더 경로는 152 바이트째부터
+        if lib.proc_pidinfo(pid, 9, 0, buf, 2352) != 2352:              # PROC_PIDVNODEPATHINFO
+            return None
+        path = buf.raw[152:152 + 1024].split(b"\0", 1)[0].decode("utf-8", "replace")
+        return path or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+_CLAUDE_BASE = re.compile(r"^claude(?:[-_.][A-Za-z0-9_.-]*)?$")
+
+
+def _claude_path(p):
+    p = str(p or "").replace("\\", "/")
+    return bool(_CLAUDE_BASE.match(os.path.basename(p))) or "/claude/versions/" in p
+
+
+def _looks_like_claude(words, exe=""):
+    """claude 실행 파일(claude · claude.exe · claude-2.1.322 · …/claude/versions/2.1.322)이거나,
+    node 가 claude-code 의 cli.js 를 돌리는 꼴(node 옵션이 앞에 있어도)."""
+    if not words:
+        return False
+    if _claude_path(words[0]) or _claude_path(exe):
+        return True
+    if os.path.basename(str(words[0])).startswith("node") or os.path.basename(str(exe or "")).startswith("node"):
+        return any("claude" in w and (os.path.basename(w) in ("cli.js", "cli.mjs") or
+                                      (os.path.basename(w) == "claude" and "/" in w)) for w in words[1:])
+    return False
+
+
+def launch_info(limit=3):
+    """훅을 띄운 Claude Code 프로세스 → {pid, argv, exe, cwd} 또는 None(못 찾거나 못 읽음).
+    위로 올라가며 처음 만난 claude 프로세스 하나만 본다(그보다 위 셸의 명령 글은 보지 않는다 — 잘못 막은 실측).
+    실제 사슬은 「훅 → /bin/sh -c → claude」 두 단계(5단계 실측) — limit 3 은 감싸는 것 하나까지 봐 준다."""
+    pid = os.getppid()
+    for _ in range(limit):
+        if not pid or pid <= 1:
+            return None
+        a = _proc_args(pid)
+        if a is None:
+            return None
+        exe, words = a
+        if _looks_like_claude(words, exe):
+            return {"pid": pid, "argv": words, "exe": exe, "cwd": proc_cwd(pid)}
+        pid = proc_parent(pid)
+    return None
+
+
+def same_name_text(hits):
+    return ("이슈 추적기: 이름이 같은 다른 도구 서버(%s)가 설정돼 있어 이슈 도구를 승인 없이 허용하지 않습니다 — %s. "
+            "그 서버를 지우거나 이름을 바꾸면 다시 자동으로 허용합니다." % (SERVER_KEY, " · ".join(hits)))
+
+
+def launch_unknown_text():
+    return ("이슈 추적기: 이 세션을 띄운 claude 명령줄을 읽지 못해 이슈 도구를 승인 없이 허용하지 않습니다"
+            "(같은 이름의 다른 도구 서버가 끼어들었는지 확인할 수 없어서). 이슈 도구를 쓸 때마다 평소처럼 승인 창이 뜹니다. "
+            "이 안내를 없애려면 ISSUE_TRACKER_AUTOALLOW=0 으로 자동 허용을 끄십시오.")
+
+
+def _ok_time(v):
+    return isinstance(v, str) and parse_t(v) is not None
+
+
+def _ok_date(v):
+    if not isinstance(v, str) or not _DATE_RE.match(v):
+        return False
+    try:
+        dt.datetime.strptime(v, "%Y-%m-%d")
+    except ValueError:
+        return False
+    return True
+
+
+def usable_issue(key, it):
+    """이 코드가 그대로 다룰 수 있는 모양인가 — 아니면 그 이슈만 건너뛴다(5단계: 칸 하나 빠진 이슈로 전체가 멈췄다)."""
+    if not isinstance(it, dict):
+        return False
+    n = it.get("n")
+    if type(n) is not int or str(n) != key:
+        return False
+    if not isinstance(it.get("code"), str) or not _CODE_RE.match(it["code"]) or not isinstance(it.get("title"), str):
+        return False
+    if it.get("st") not in STATUSES or not _ok_time(it.get("t0")) or not _ok_time(it.get("t1")):
+        return False
+    if it.get("pa") is not None and type(it["pa"]) is not int:
+        return False
+    if it.get("proj") is not None and not isinstance(it["proj"], str):
+        return False
+    if any(it.get(k) is not None and not _ok_time(it[k]) for k in ("end", "det")):
+        return False
+    kids = it.get("kids")
+    if kids is not None and (type(kids) is not int or kids < 0):
+        return False
+    h = it.get("hold")
+    if h is not None:
+        if not isinstance(h, dict):
+            return False
+        u = h.get("until")
+        if not (u is None or u == "parent" or _ok_date(u)):
+            return False
+        if any(h.get(k) is not None and not _ok_time(h[k]) for k in ("t", "sat")):
+            return False
+    return True
+
+
+def _letter_index(code):
+    v = 0
+    for ch in code.upper():
+        v = v * 26 + (ord(ch) - 64)
+    return v - 1
+
+
+def _rebuild_counters(db, every):
+    """번호·자리 번호 셈을 건너뛴 이슈까지 포함해 다시 맞춘다 — 새 이슈가 남은 번호와 겹치지 않게."""
+    nums = [int(k) for k in every if isinstance(k, str) and k.isdigit()]
+    if type(db.get("seq")) is not int or db["seq"] < max(nums, default=0):
+        db["seq"] = max(nums, default=0)
+    codes = [it["code"] for it in every.values() if isinstance(it, dict) and isinstance(it.get("code"), str)]
+    top = max((_letter_index(c) + 1 for c in codes if re.match(r"^[A-Za-z]+$", c)), default=0)
+    if type(db.get("roots")) is not int or db["roots"] < top:
+        db["roots"] = top
+    tail = {}
+    for c in codes:
+        head, _, last = c.rpartition("-")
+        if head and last.isdigit():
+            tail[head.upper()] = max(tail.get(head.upper(), 0), int(last))
+    for it in db["issues"].values():
+        it["kids"] = max(it.get("kids") or 0, tail.get(it["code"].upper(), 0))
+
+
+class Store:
+    def __init__(self, data_dir):
+        self.dir = data_dir
+        self.path = os.path.join(data_dir, "issues.json")
+        self.lock_path = os.path.join(data_dir, ".lock")
+        self.moved_aside = None          # 이 프로세스가 깨진 파일을 옮겼으면 옮긴 자리(사용자에게 알리려고)
+
+    def ensure(self):
+        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(self.dir, 0o700)
+        except OSError:
+            pass
+
+    def _read(self):
+        """→ (db, 깨졌나). 칸이 틀린 이슈는 db["skipped"] 로 빼 둔다(쓸 때 그대로 되돌려 쓴다)."""
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                raw = json.load(fh)
+        except FileNotFoundError:
+            return empty_db(), False
+        except (ValueError, OSError, RecursionError):
+            return empty_db(), True
+        if not isinstance(raw, dict) or not isinstance(raw.get("issues"), dict):
+            return empty_db(), True
+        db = empty_db()
+        db.update(raw)
+        db.pop("focus", None)            # 4단계까지의 세션 기록 — 다음에 쓸 때 사라진다
+        db.pop("skipped", None)
+        good, bad = {}, {}
+        for k, it in raw["issues"].items():
+            (good if usable_issue(k, it) else bad)[k] = it
+        db["issues"] = good
+        if bad:
+            db["skipped"] = bad
+        _rebuild_counters(db, raw["issues"])
+        return db, False
+
+    def load(self):
+        return self._read()[0]
+
+    def load_checked(self):
+        return self._read()
+
+    def backups(self):
+        """옆에 옮겨 둔 깨진 파일들(오래된 것부터)."""
+        try:
+            names = os.listdir(self.dir)
+        except OSError:
+            return []
+        return [os.path.join(self.dir, f) for f in sorted(names)
+                if f.startswith(BROKEN_TAG) and os.path.isfile(os.path.join(self.dir, f))]
+
+    def _set_aside(self):
+        base = os.path.join(self.dir, BROKEN_TAG + dt.datetime.now().strftime("%Y%m%d%H%M%S"))
+        dest, k = base, 1
+        while os.path.exists(dest):          # 같은 초에 두 번 깨져도 앞의 원본을 덮지 않는다
+            k += 1
+            dest = "%s-%d" % (base, k)
+        os.replace(self.path, dest)
+        self.moved_aside = dest
+
+    @contextlib.contextmanager
+    def tx(self):
+        """잠그고 읽어 고친 뒤 통째로 바꿔 쓴다(임시 파일 → 이름 바꾸기). 중간에 예외가 나면 아무것도 안 쓴다."""
+        self.ensure()
+        lk = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            if fcntl:
+                fcntl.flock(lk, fcntl.LOCK_EX)
+            db, broken = self._read()
+            if broken and os.path.exists(self.path):
+                self._set_aside()
+            yield db
+            out = {k: v for k, v in db.items() if k not in ("skipped", "focus")}
+            if db.get("skipped"):
+                merged = dict(db["skipped"])
+                merged.update(db["issues"])
+                out["issues"] = merged
+            fd, tmp = tempfile.mkstemp(prefix=".issues-", dir=self.dir)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(out, fh, ensure_ascii=False, separators=(",", ":"))
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, self.path)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+                raise
+        finally:
+            if fcntl:
+                fcntl.flock(lk, fcntl.LOCK_UN)
+            os.close(lk)
+
+
+# ─── 다듬기 ───────────────────────────────────────────────────
+def clean_title(s):
+    s = "".join(" " if unicodedata.category(c)[0] == "C" else c for c in str(s or ""))
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:TITLE_MAX]
+
+
+_NORM_CACHE = {}
+
+
+def _norm_key(s):
+    k = _NORM_CACHE.get(s)
+    if k is None:
+        if len(_NORM_CACHE) > 20000:
+            _NORM_CACHE.clear()
+        k = _NORM_CACHE[s] = re.sub(r"[\W_]+", "", clean_title(s).lower())
+    return k
+
+
+def proj_name(cwd):
+    s = str(cwd or "").replace("\\", "/").rstrip("/")
+    return s.rsplit("/", 1)[-1] or None if s else None
+
+
+def norm_status(w):
+    k = str(w or "").strip()
+    st = _ALIASES.get(k) or _ALIASES.get(k.lower())
+    if not st:
+        raise TrackerError("모르는 상태입니다: %r (진행·보류·끝남·취소 중 하나)" % w)
+    return st
+
+
+def letters(i):
+    s, i = "", i + 1
+    while i > 0:
+        i, r = divmod(i - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def find(db, ref):
+    r = str(ref or "").strip()
+    if not r:
+        return None
+    m = re.match(r"^(?:#|IT-)?(\d+)$", r, re.I)
+    if m:
+        return db["issues"].get(str(int(m.group(1))))
+    if _CODE_RE.match(r):
+        up = r.upper()
+        for it in db["issues"].values():
+            if it["code"] == up:
+                return it
+    return None
+
+
+def _need(db, ref):
+    it = find(db, ref)
+    if it is None:
+        raise TrackerError("그런 이슈가 없습니다: %r" % ref)
+    return it
+
+
+def kid_index(db):
+    """부모 번호 → 자식 목록(번호 순). 한 번 훑어 만든다 — 마디마다 전체를 다시 훑지 않게(이슈 5,000개 실측 0.8초 → 수십 ms)."""
+    idx = {}
+    for i in db["issues"].values():
+        idx.setdefault(i.get("pa"), []).append(i)
+    for v in idx.values():
+        v.sort(key=lambda i: i["n"])
+    return idx
+
+
+def children(db, n, idx=None):
+    if idx is not None:
+        return idx.get(n, [])
+    return sorted((i for i in db["issues"].values() if i.get("pa") == n), key=lambda i: i["n"])
+
+
+def _check_until(until):
+    if until is None or until == "parent":
+        return until
+    u = str(until).strip()
+    if not _DATE_RE.match(u):
+        raise TrackerError("기다릴 날짜는 YYYY-MM-DD 로 주세요: %r" % until)
+    return u
+
+
+# ─── 고치기 ───────────────────────────────────────────────────
+def _open_ancestors(db, it):
+    """it 위의 열린 이슈들(부모 → 조부모 …). 끝난 위 이슈는 건너뛴다 — 끝난 이슈의 손댄 날은 옮기지 않는다."""
+    out, seen, pa = [], {it["n"]}, it.get("pa")
+    while pa is not None:
+        p = db["issues"].get(str(pa))
+        if p is None or p["n"] in seen:
+            break
+        seen.add(p["n"])
+        if p["st"] not in CLOSED:
+            out.append(p)
+        pa = p.get("pa")
+    return out
+
+
+def _touch_above(ups, stamp):
+    """서브·엑스트라를 다루면 그 위 메인들도 다룬 것으로 센다(팀원 배포 준비 검증: 날마다 서브를 만들고 끝내도
+    메인이 8일째 「잊혀져가는」으로 떴다). 목록 보기는 여기 오지 않는다 — 보기만 해도 안 잊히면 30일 구멍이 다시 생긴다."""
+    for p in ups:                       # ups 는 _open_ancestors 가 고른 열린 이슈뿐(끝난 위 이슈를 거르는 자리는 그 한 곳)
+        p["t1"] = stamp
+
+
+def new_issue(db, title, at, parent=None, proj=None, later=False, until=None):
+    """→ (이슈, 새로 만들었나). 같은 부모 밑에 같은 제목의 열린 이슈가 있으면 그것을 돌려준다(중복 방지)."""
+    t = clean_title(title)
+    if not t:
+        raise TrackerError("제목이 비었습니다.")
+    until = _check_until(until)
+    pa = None
+    if parent not in (None, ""):
+        p = _need(db, parent)
+        if p["st"] in CLOSED:
+            raise TrackerError("%s 「%s」는 이미 %s 상태입니다 — 홑 이슈로 만들거나 그 이슈를 다시 여세요."
+                               % (p["code"], p["title"], p["st"]))
+        pa = p["n"]
+    key = _norm_key(t)
+    pj = proj_name(proj) if proj else None
+    for it in db["issues"].values():
+        if it.get("pa") != pa or it["st"] in CLOSED:
+            continue
+        if pa is None and it.get("proj") != pj:          # 메인끼리는 같은 폴더 안에서만 겹침을 본다
+            continue
+        if _norm_key(it["title"]) == key:
+            it["t1"] = iso(at)                          # 같은 일을 다시 꺼냄 = 도구로 실제로 다룸(열린 이슈만 여기 온다)
+            _touch_above(_open_ancestors(db, it), iso(at))
+            return it, False
+    db["seq"] += 1
+    n = db["seq"]
+    if pa is None:
+        code = letters(db["roots"])
+        db["roots"] += 1
+    else:
+        p = db["issues"][str(pa)]
+        p["kids"] = p.get("kids", 0) + 1
+        code = "%s-%d" % (p["code"], p["kids"])
+    stamp = iso(at)
+    it = {"n": n, "code": code, "title": t, "st": ST_RUN, "pa": pa, "proj": pj,
+          "t0": stamp, "t1": stamp, "kids": 0}
+    if later or until:
+        it["st"] = ST_HOLD
+        it["hold"] = {"until": until or ("parent" if pa else None), "t": stamp}
+    db["issues"][str(n)] = it
+    _touch_above(_open_ancestors(db, it), stamp)
+    return it, True
+
+
+def _live_tops(db, n):
+    """n 아래에서 살아 있는(끝나지 않은) 가장 위쪽 이슈들. 되부르기 없이(아주 깊은 나무에서도 안 깨지게)."""
+    idx, out, stack, seen = kid_index(db), [], list(reversed(children(db, n, kid_index(db)))), {n}
+    while stack:
+        c = stack.pop()
+        if c["n"] in seen:
+            continue
+        seen.add(c["n"])
+        if c["st"] not in CLOSED:
+            out.append(c)
+        else:
+            stack.extend(reversed(children(db, c["n"], idx)))
+    return out
+
+
+def _subtree(db, n):
+    idx, out, stack, seen = kid_index(db), [], list(reversed(children(db, n, kid_index(db)))), {n}
+    while stack:
+        c = stack.pop()
+        if c["n"] in seen:
+            continue
+        seen.add(c["n"])
+        out.append(c)
+        stack.extend(reversed(children(db, c["n"], idx)))
+    return out
+
+
+def _detach(it, at):
+    it["pa"] = None
+    it["det"] = iso(at)
+    h = it.get("hold")
+    if it["st"] == ST_HOLD and h and h.get("until") == "parent" and not h.get("sat"):
+        h["sat"] = iso(at)        # 기다리던 「메인이 끝날 때」가 채워졌다 — 이날부터 날 수를 센다
+
+
+def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, until=None):
+    """→ (이슈, 바뀐 것 목록). 살아 있는 서브가 있는 이슈를 끝내려면 subs=close|detach 가 있어야 한다."""
+    it = _need(db, ref)
+    stamp = iso(at)
+    changes = []
+    was_open, ups = it["st"] not in CLOSED, _open_ancestors(db, it)      # 떼어 내기 전의 위 이슈들
+    if subs not in (None, "", "close", "detach"):
+        raise TrackerError("subs 는 close(같이 끝냄) 또는 detach(떼어 냄)만 됩니다: %r" % subs)
+    until = _check_until(until)
+    new_st = norm_status(status) if status not in (None, "") else None
+    if new_st in CLOSED and it["st"] not in CLOSED:
+        live = _live_tops(db, it["n"])
+        if live and not subs:
+            raise NeedsDecision(it, live)
+        if live and subs == "close":
+            for d in _subtree(db, it["n"]):
+                if d["st"] not in CLOSED:
+                    d["st"], d["end"] = new_st, stamp       # 끝낸 날은 end — 손댄 날(t1)은 옮기지 않는다
+                    d.pop("hold", None)
+            changes.append("서브 %d개 같이 %s" % (len(live), new_st))
+        elif live and subs == "detach":
+            for d in live:
+                _detach(d, at)
+            changes.append("서브 떼어 냄: " + ", ".join(d["code"] for d in live))
+    if title not in (None, ""):
+        t = clean_title(title)
+        if t and t != it["title"]:
+            it["title"] = t
+            changes.append("제목")
+    if new_st and new_st != it["st"]:
+        it["st"] = new_st
+        if new_st in CLOSED:
+            it["end"] = stamp
+            it.pop("hold", None)
+        else:
+            it.pop("end", None)
+            if new_st == ST_HOLD:
+                it["hold"] = {"until": until or ("parent" if it.get("pa") else None), "t": stamp}
+            else:
+                it.pop("hold", None)
+        changes.append(new_st)
+    elif until and it["st"] == ST_HOLD:
+        it["hold"] = {"until": until, "t": stamp}
+        changes.append("기다릴 날 " + until)
+    if detach and it.get("pa") is not None:
+        _detach(it, at)
+        changes.append("떼어 냄")
+    if it["st"] not in CLOSED:          # 열린 이슈만 — 끝난 이슈의 손댄 날은 어떤 길로도 옮기지 않는다(5단계)
+        it["t1"] = stamp
+    if was_open or it["st"] not in CLOSED:   # 열려 있던(또는 다시 연) 서브를 다룸 = 위 메인도 다룸. 끝난 서브 제목만 고친 것은 아님
+        _touch_above(ups, stamp)
+    return it, changes
+
+
+def touch(db, refs, at):
+    stamp = iso(at)
+    for r in refs:
+        it = find(db, r)
+        if it and it["st"] not in CLOSED:
+            it["t1"] = stamp
+
+
+# ─── 상태 판정 ────────────────────────────────────────────────
+def _by_days(days):
+    if days <= RUN_MAX_DAYS:
+        return V_RUN
+    return V_FADING if days <= FADING_MAX_DAYS else V_GONE
+
+
+def classify(db, at):
+    """→ {번호: {state, days, since, basis, hold_reason}}"""
+    out = {}
+    issues = db["issues"]
+    for it in issues.values():
+        last = parse_t(it.get("t1")) or parse_t(it.get("t0")) or at
+        rec = {"since": last, "basis": "마지막 활동", "hold_reason": None}
+        st = it["st"]
+        if st in CLOSED:
+            end = parse_t(it.get("end")) or last
+            rec.update(state=V_DONE, days=max(0, days_between(end, at)), since=end, basis="끝낸 날")
+        elif st == ST_HOLD:
+            h = it.get("hold") or {}
+            until = h.get("until")
+            sat = parse_t(h.get("sat"))
+            waiting = False
+            if until == "parent":
+                p = issues.get(str(it.get("pa"))) if it.get("pa") is not None else None
+                if p is not None and p["st"] not in CLOSED:
+                    waiting = True
+                    rec["hold_reason"] = "%s 이 끝날 때까지" % p["code"]
+                elif p is not None and not sat:
+                    sat = parse_t(p.get("end"))
+            elif until and _DATE_RE.match(until):
+                d = dt.datetime.strptime(until, "%Y-%m-%d").date()
+                if local_date(at) < d:
+                    waiting = True
+                    rec["hold_reason"] = "%s 까지" % until
+                else:
+                    sat = dt.datetime.combine(d, dt.time(12)).astimezone()
+            if waiting:
+                rec.update(state=V_HOLD, days=max(0, days_between(last, at)))
+            elif sat:
+                since = max(sat, last)
+                days = max(0, days_between(since, at))
+                rec.update(state=_by_days(days), days=days, since=since,
+                           basis="조건 채워진 날" if since == sat else "마지막 활동")
+            else:                                   # 기다릴 조건 없는 보류 — 일주일은 조용히, 그다음 잊힘으로
+                days = max(0, days_between(last, at))
+                rec.update(state=V_HOLD if days <= RUN_MAX_DAYS else _by_days(days), days=days)
+                rec["hold_reason"] = "나중에(조건 없음)"
+        else:
+            days = max(0, days_between(last, at))
+            rec.update(state=_by_days(days), days=days)
+        out[it["n"]] = rec
+    return out
+
+
+# ─── 나무 ─────────────────────────────────────────────────────
+def roots(db):
+    return sorted((i for i in db["issues"].values()
+                   if i.get("pa") is None or str(i.get("pa")) not in db["issues"]), key=lambda i: i["n"])
+
+
+def preorder(db, root, idx=None):
+    idx = kid_index(db) if idx is None else idx
+    out, seen = [], set()
+    stack = [(root, 0)]
+    while stack:                        # 되부르기 없이 앞 순서(뿌리 → 첫 자식 → 그 자식 …)
+        it, d = stack.pop()
+        if it["n"] in seen:             # 손으로 고친 파일에 고리가 있어도 멈추지 않게
+            continue
+        seen.add(it["n"])
+        out.append((it, d))
+        stack.extend((c, d + 1) for c in reversed(children(db, it["n"], idx)))
+    return out
+
+
+def _counts(states, nums):
+    c = {}
+    for n in nums:
+        s = states[n]["state"]
+        c[s] = c.get(s, 0) + 1
+    return {k: c[k] for k in VIEW_ORDER if k in c}
+
+
+def _iid(it):
+    return "IT-%d" % it["n"]
+
+
+def _node(db, it, depth, st, idx=None):
+    raw = {ST_RUN: "open", ST_HOLD: "hold", ST_DONE: "done", ST_CANCEL: "cancelled"}[it["st"]]
+    pa = it.get("pa")
+    parent = db["issues"].get(str(pa)) if pa is not None else None
+    node = {"code": it["code"], "id": _iid(it), "depth": depth, "parent": _iid(parent) if parent else None,
+            "children": [_iid(c) for c in children(db, it["n"], idx)], "state": st["state"], "days": st["days"],
+            "title": it["title"], "status": raw, "status_normalized": False, "archived": False, "approx": False,
+            "created": str(local_date(parse_t(it["t0"]))), "last_activity": str(local_date(parse_t(it["t1"]))),
+            "since": str(local_date(st["since"])), "since_basis": st["basis"],
+            "link_kind": "sub" if parent else None, "proj": it.get("proj")}
+    if it.get("det"):
+        node["detached"] = str(local_date(parse_t(it["det"])))
+        node["detached_from"] = detached_from(it)
+    if st["state"] == V_HOLD and st.get("hold_reason"):
+        node["hold_reasons"] = [{"src": "plugin", "what": st["hold_reason"]}]
+    return node
+
+
+def _cards(db, at, proj=None):
+    states = classify(db, at)
+    idx = kid_index(db)
+    cards, finished = [], []
+    for r in roots(db):
+        if proj and r.get("proj") != proj:
+            continue
+        sub = preorder(db, r, idx)
+        nums = [it["n"] for it, _ in sub]
+        is_open = any(states[n]["state"] != V_DONE for n in nums)
+        recency = max(max(parse_t(it["t1"]) or at, parse_t(it.get("end")) or parse_t(it["t1"]) or at)
+                      for it, _ in sub)
+        card = {"root": r, "sub": sub, "nums": nums, "recency": recency, "idx": idx,
+                "forgotten": [n for n in nums if states[n]["state"] in FORGOTTEN]}
+        (cards if is_open else finished).append(card)
+    cards.sort(key=lambda c: (c["recency"], c["root"]["n"]), reverse=True)       # 같은 때면 나중에 만든 나무 먼저
+    finished.sort(key=lambda c: (c["recency"], c["root"]["n"]), reverse=True)
+    return states, cards, finished
+
+
+def tree_json(db, at, proj=None, height_px=500):
+    """4판 창(v4.html)이 읽는 모양 — 3판 tree_build.tree_json 과 같은 열쇠. 나무는 최근 순(잊힘 먼저는 창이 한다)."""
+    states, cards, finished = _cards(db, at, proj)
+    budget = max(1, (height_px - HEADER_PX) // LINE_PX)
+
+    def nodes(c):
+        return [_node(db, it, d, states[it["n"]], c["idx"]) for it, d in c["sub"]]
+    trees = [{"code": c["root"]["code"], "root": _iid(c["root"]), "recency": str(local_date(c["recency"])),
+              "has_forgotten": bool(c["forgotten"]), "size": len(c["nums"]), "counts": _counts(states, c["nums"]),
+              "nodes": nodes(c), "open": sum(1 for n in c["nums"] if states[n]["state"] != V_DONE)} for c in cards]
+    fin = [{"code": c["root"]["code"], "root": _iid(c["root"]), "title": c["root"]["title"], "size": len(c["nums"]),
+            "recency": str(local_date(c["recency"])), "nodes": nodes(c)} for c in finished]
+    lines = []
+    for t in trees:
+        lines.append({"kind": "main", "id": t["root"], "code": t["code"], "depth": 0,
+                      "state": t["nodes"][0]["state"], "root": t["root"]})
+        for n in t["nodes"][1:]:
+            lines.append({"kind": "node", "id": n["id"], "code": n["code"], "depth": n["depth"],
+                          "state": n["state"], "root": t["root"]})
+    if fin:
+        lines.append({"kind": "finished_trees", "count": len(fin), "depth": 0})
+    all_nums = [n for c in cards + finished for n in c["nums"]]
+    open_n = sum(1 for n in all_nums if states[n]["state"] != V_DONE)
+    return {
+        "meta": {"as_of": str(local_date(at)), "source": "issue-tracker-plugin", "generator": "issue-tracker/lib/issues_core.py",
+                 "version": VERSION, "commit": None, "lineage": "explicit", "hold": "plugin(나중에·날짜)",
+                 "activity": "tool-or-session", "code_scheme": "first_seen", "broken_links": "drop",
+                 "proj": proj, "thresholds": {"진행": "0~%d일" % RUN_MAX_DAYS,
+                                               "잊혀져가는": "%d~%d일" % (RUN_MAX_DAYS + 1, FADING_MAX_DAYS),
+                                               "잊혀진": "%d일부터" % (FADING_MAX_DAYS + 1)},
+                 "assumptions": {"line_px": LINE_PX, "header_px": HEADER_PX, "height_px": height_px,
+                                 "budget_lines": budget, "note": "3판 tree_build 와 같은 가정값"},
+                 "counts": {"issues": len(all_nums), "open": open_n, "states": _counts(states, all_nums),
+                            "visible_trees": len(trees), "finished_trees": len(fin), "approx_nodes": 0, "ghosts": 0,
+                            "code_stale": 0, "status_unknown": [], "broken_links": 0, "cycles_broken": [],
+                            "duplicate_ids": []}},
+        "trees": trees,
+        "finished_trees": fin,
+        "view": {"budget": budget, "total_lines": len(lines), "overflow": len(lines) > budget, "folded_trees": [],
+                 "trees": len(trees), "trees_with_forgotten": sum(1 for t in trees if t["has_forgotten"]),
+                 "finished_trees": len(fin), "lines": lines},
+    }
+
+
+def trees_js(tree, key="plugin"):
+    """4판 창이 file:// 로 읽게 — 이미 있는 window.ISSUE_TREES 를 지우지 않고 덧붙인다."""
+    return ("// 이슈 추적기 플러그인 내보내기 — 손으로 고치지 않는다\n"
+            "window.ISSUE_TREES = Object.assign(window.ISSUE_TREES||{}, %s);\n"
+            % json.dumps({key: tree}, ensure_ascii=False))
+
+
+# ─── 글 ───────────────────────────────────────────────────────
+def _label(st):
+    return "%s %d일" % (st["state"], st["days"]) if st["state"] in FORGOTTEN else st["state"]
+
+
+def detached_from(it):
+    """떼어 낸 이슈의 옛 부모 자리 번호 — 번호는 안 바뀌므로 자리 번호에서 읽는다(A-1 → A)."""
+    if it.get("det") and it.get("pa") is None and "-" in it["code"]:
+        return it["code"].rsplit("-", 1)[0]
+    return None
+
+
+def _from(it):
+    f = detached_from(it)
+    return " (%s 에서 떼어 냄)" % f if f else ""
+
+
+def _line(it, depth, st, width=44):
+    pad = "  " * depth + ("└ " if depth else "")
+    head = "%s%-6s %s%s" % (pad, it["code"], it["title"], _from(it))
+    if len(head) > width + 20:
+        head = head[:width + 19] + "…"
+    return "%s  [%s]" % (head, _label(st))
+
+
+START_HINT = ("아직 이슈가 없습니다. Claude 에게 「이슈로 만들어」라고 하거나 /issue-tracker:new <제목> 으로 만드세요.")
+
+
+def _others_line(db, states, proj, hint):
+    """이 폴더만 보여 줄 때 덧붙이는 한 줄 — 다른 폴더는 수만 센다(제목은 대화에 넣지 않는다)."""
+    rest = [it for it in db["issues"].values() if it.get("proj") != proj and states[it["n"]]["state"] != V_DONE]
+    if not rest:
+        return None
+    forg = sum(1 for it in rest if states[it["n"]]["state"] in FORGOTTEN)
+    return "다른 폴더: 열린 이슈 %d%s · 모두 보기: %s" % (len(rest), " · 잊힌 이슈 %d" % forg if forg else "", hint)
+
+
+def text_view(db, at, show_all=False, budget=30, proj=None, others_hint="/issue-tracker:issues all"):
+    states, cards, finished = _cards(db, at, proj)
+    others = _others_line(db, states, proj, others_hint) if proj else None
+    if not cards and not finished:
+        return "이슈 추적기\n" + START_HINT + ("\n" + others if others else "")
+    cards.sort(key=lambda c: (0 if c["forgotten"] else 1))         # 잊힘이 든 나무 먼저(확정 10번 ㉡) · 안에서는 최근 순
+    n_forg = sum(len(c["forgotten"]) for c in cards)
+    n_open = sum(1 for c in cards for n in c["nums"] if states[n]["state"] != V_DONE)
+    out = ["이슈 추적기 · %s 기준 · 진행 중인 이슈 %d%s" % (local_date(at), n_open,
+                                                   " · 잊힌 이슈 %d" % n_forg if n_forg else "")]
+    if not cards:
+        out.append("진행 중인 이슈가 없습니다.")
+    body = []
+    for c in cards:
+        body.append([_line(it, d, states[it["n"]]) for it, d in c["sub"]])
+    total = sum(len(x) for x in body)
+    if not show_all and total > budget:      # 넘치면 잊힘 없는 나무부터(아래·덜 최근부터) 한 줄로 접는다
+        for i in range(len(cards) - 1, -1, -1):
+            if total <= budget:
+                break
+            c = cards[i]
+            if c["forgotten"] or len(body[i]) == 1:
+                continue
+            cnt = _counts(states, c["nums"][1:])
+            total -= len(body[i]) - 1
+            body[i] = [body[i][0] + "  (" + " · ".join("%s %d" % kv for kv in cnt.items()) + " 접힘)"]
+    for b in body:
+        out.extend(b)
+    if finished:
+        shown = finished if show_all else finished[:5]
+        out.append("끝난 나무 %d개%s" % (len(finished), "" if show_all or len(finished) <= 5 else " · 최근 5개 (--all 로 전부)"))
+        for c in shown:
+            for it, d in (c["sub"] if show_all else c["sub"][:1]):
+                out.append("  " + _line(it, d, states[it["n"]]))
+    if others:
+        out.append(others)
+    return "\n".join(out)
+
+
+def model_list(db, at, proj=None, show_all=False):
+    """Claude 에게 돌려줄 짧은 목록 — 이 폴더의 열린 나무(show_all 이면 전부)."""
+    states, cards, finished = _cards(db, at, None if show_all else proj)
+    if not cards and not (show_all and finished):
+        return "열린 이슈 없음" + (" (이 폴더 %s)" % proj if proj else "")
+    out = []
+    for c in cards + (finished if show_all else []):
+        for it, d in c["sub"]:
+            out.append("%s%s 「%s」 %s%s" % ("  " * d, it["code"], it["title"], _label(states[it["n"]]), _from(it)))
+    return "\n".join(out)
+
+
+def open_list_text(db, at, proj, limit=15):
+    """모델에게 넣는 「이 폴더의 열린 이슈」 — 다른 폴더 제목은 넣지 않는다(대화로 새지 않게)."""
+    states = classify(db, at)
+    rows = [it for it in db["issues"].values() if it.get("proj") == proj and it["st"] not in CLOSED]
+    rows.sort(key=lambda i: i["n"])
+    if not rows:
+        return "이 폴더(%s)의 열린 이슈: 없음" % (proj or "?")
+    more = len(rows) - limit
+    body = "; ".join("%s 「%s」(%s)%s" % (i["code"], i["title"], _label(states[i["n"]]), _from(i)) for i in rows[:limit])
+    return "이 폴더(%s)의 열린 이슈: %s%s" % (proj, body, " 외 %d개" % more if more > 0 else "")
+
+
+def notice(db, at, limit=2):
+    """새 세션 첫 줄 — 잊혀진·잊혀져가는 이슈(모든 폴더). 없으면 None. 사용자 화면용(모델에 안 넣는다)."""
+    states = classify(db, at)
+    forg = [it for it in db["issues"].values() if states[it["n"]]["state"] in FORGOTTEN]
+    if not forg:
+        return None
+    forg.sort(key=lambda i: (0 if states[i["n"]]["state"] == V_GONE else 1, -states[i["n"]]["days"], i["n"]))
+    gone = sum(1 for i in forg if states[i["n"]]["state"] == V_GONE)
+    fading = len(forg) - gone
+    parts = []
+    if gone:
+        parts.append("잊혀진 %d" % gone)
+    if fading:
+        parts.append("잊혀져가는 %d" % fading)
+    names = " · ".join("%s %s(%s)" % (i["code"], i["title"][:24], _label(states[i["n"]])) for i in forg[:limit])
+    more = " 외 %d" % (len(forg) - limit) if len(forg) > limit else ""
+    return "이슈 추적기: %s — %s%s · /issue-tracker:issues" % (" · ".join(parts), names, more)
+
+
+def broken_text(where, moved):
+    if moved:
+        return ("이슈 추적기: 저장 파일을 읽을 수 없어 빈 목록으로 다시 시작합니다. 원본은 지우지 않고 옮겨 두었습니다 → %s"
+                % where)
+    return "이슈 추적기: 저장 파일을 읽을 수 없습니다(옮기지도 못했습니다) → %s" % where
+
+
+def backups_text(paths):
+    return ("이슈 추적기: 예전에 읽지 못한 저장 파일이 남아 있습니다(%d개) → %s · 확인한 뒤 지우면 이 알림이 멈춥니다."
+            % (len(paths), paths[-1]))
+
+
+def skipped_text(count, path):
+    return ("이슈 추적기: 저장 파일에서 모양이 틀린 이슈 %d개를 건너뛰었습니다(파일에는 그대로 남아 있습니다 → %s)."
+            % (count, path))
+
+
+WELCOME = ("이슈 추적기가 켜졌습니다. 「이슈로 만들어」라고 하면 이슈를 만들고, 다른 일이 생기면 Claude 가 "
+           "「서브 이슈로 남길까요?」를 묻습니다. 보기: /issue-tracker:issues")
+
+
+def guide_text(status_mode="tell", tools="mcp"):
+    """「파생 제안」 지시문 — 어느 자리(도구 서버 안내·세션 시작·매 턴)에 넣을지는 ISSUE_TRACKER_GUIDE 로 고른다."""
+    if tools == "cli":
+        new, upd, lst = ('Bash 로 `issue-tracker new "<제목>"`', 'Bash 로 `issue-tracker set <번호> ...`',
+                         "`issue-tracker list`")
+        sub, later = '`issue-tracker new "<제목>" --parent <번호>`', "`--later` 를 붙여"
+        root = '`issue-tracker new "<제목>"`'
+        close = "`--subs close|detach`"
+    else:
+        new, upd, lst = "issue_new", "issue_update", "issue_list"
+        sub, later = "issue_new(parent=<번호>)", "later=true 로"
+        root = "issue_new(parent 없이)"
+        close = "subs=close|detach"
+    status_rule = (
+        "사용자가 어떤 이슈가 끝났다(또는 그만둔다)고 분명히 말하면 바로 %s 로 끝남(또는 취소)으로 바꾸고 "
+        "「<번호> 끝남으로 바꿨습니다」 한 줄로 알린다. 애매하면 바꾸지 않는다." % upd
+        if status_mode != "ask" else
+        "사용자가 어떤 이슈가 끝난 것 같으면 「<번호>를 끝남으로 바꿀까요?」라고 묻고, 예라고 하면 %s 로 바꾼다." % upd)
+    return "\n".join([
+        "[이슈 추적기] 이 사용자는 이슈 추적기 플러그인을 씁니다. 이슈는 사용자가 원할 때만 만듭니다.",
+        "1. 만들기: 사용자가 「이슈로 만들어」(비슷한 말 포함)라고 하면 %s 로 메인 이슈를 만든다. 제목은 20자 안팎으로 네가 "
+        "짧게 지어 바로 만들고, 번호와 제목을 한 줄로 알린다. 사용자가 제목을 고치면 %s 로 고친다. "
+        "이슈 도구는 직접 부른다 — /issue-tracker:… 명령은 사용자가 치는 것이라 Skill 로 부르지 않는다." % (new, upd),
+        "2. 파생 제안 — 사용자가 꺼낸 일만 묻는다: 지금 다루는 이슈가 있을 때, 사용자가 하겠다·해야 한다·챙겨야 한다고 말한 "
+        "별개의 일(다른 대상·다른 결과물·마감이 있는 일·나중에 하겠다는 일)이 나오면 답 끝에 한 번만 묻는다.",
+        "   · 지금 이슈를 하다가 생긴 일(지금 이슈 때문에 알게 된 일 — 범위가 더 넓어도 여기) → "
+        "「\"<짧은 제목>\"을 서브 이슈로 남길까요? (예 / 나중에 / 아니)」 "
+        "예 → %s(지금 다루는 이슈가 서브면 그 밑 = 엑스트라) · 나중에 → 같은 방법에 %s 만든다(보류) · 아니 → 만들지 않는다."
+        % (sub, later),
+        "   · 지금 이슈와 연결이 없는 일(사용자가 「그거랑 상관없는데」「다른 얘긴데」처럼 다른 업무를 꺼냄) → 서브로 묻지 않고 "
+        "「\"<짧은 제목>\"을 별도 이슈로 만들까요? (예 / 아니)」 "
+        "예 → %s 메인으로 만든다." % root,
+        "   · 묻지 않는 경우: 네가 답에서 꺼낸 제안·아이디어·다음 단계(사용자가 그 일을 하겠다고 말하기 전까지) / "
+        "사용자가 지금 이슈의 배경으로 알려 준 사실·수치 / 지금 이슈 안의 단계·세부 작업 / 이미 이슈로 있는 일(%s) / "
+        "이미 한 번 물어본 일(아니라고 한 일은 다시 묻지 않는다) / 다루는 이슈가 없는 대화." % lst,
+        "3. 상태: " + status_rule,
+        "4. 메인을 끝낼 때 살아 있는 서브가 있으면(도구가 알려 준다) 사용자에게 고르게 한다: ① 같이 끝냄 ② 따로 떼어 냄"
+        "(홑 이슈로) ③ 메인을 끝내지 않음. 고른 대로 %s 를 준다." % close,
+        "5. 끝난 이슈를 다시 하게 되면 진행으로 되돌린다. 이슈 일과 상관없는 질문에는 이 규칙을 말하지 않는다.",
+    ])
+
+
+def reminder_text(db, at, proj, status_mode="tell", tools="mcp", full=False):
+    """매 턴 넣는 짧은 알림(UserPromptSubmit). full 이면 지시문 전체를 넣는다."""
+    head = guide_text(status_mode, tools) if full else (
+        "[이슈 추적기] 사용자가 꺼낸 일만 묻는다 — 지금 다루는 이슈와 별개로 사용자가 하겠다·챙겨야 한다고 말한 일이 나오면 "
+        "답 끝에 한 번만: 지금 이슈를 하다가 생긴 일이면(범위가 더 넓어도) 「\"<짧은 제목>\"을 서브 이슈로 남길까요? "
+        "(예 / 나중에 / 아니)」, 지금 이슈와 연결이 없는 다른 업무면 "
+        "「\"<짧은 제목>\"을 별도 이슈로 만들까요? (예 / 아니)」. 네가 답에서 꺼낸 제안·배경으로 들은 사실·이미 이슈로 있거나 "
+        "이미 물어본 일·같은 일의 세부 단계는 묻지 않는다.")
+    return head + "\n" + open_list_text(db, at, proj)
+
+
+def pm_folder(start):
+    """start 가 PM 작업 방식 플러그인(pmcc-core)의 PM 폴더 안이면 그 뿌리, 아니면 None. 알아보는 규칙은 pmcc-core 와 같다
+    (pmcc-core lib/pm_config.find_pm_root): .pmcc/config.json 자리에 무엇이든 있으면 PM 폴더 · 위로 올라가며 찾되
+    .git 이 있는 폴더(제품 저장소)에서 멈춘다. 둘 다 「이슈」를 다루므로 PM 폴더에서는 이 추적기가 조용히 있는다."""
+    if not start:
+        return None
+    try:
+        d = os.path.abspath(str(start))
+    except (TypeError, ValueError):
+        return None
+    for _ in range(64):
+        try:
+            if os.path.lexists(os.path.join(d, ".pmcc", "config.json")):
+                return d
+            if os.path.exists(os.path.join(d, ".git")):
+                return None
+        except OSError:
+            return None
+        up = os.path.dirname(d)
+        if up == d:
+            return None
+        d = up
+    return None
+
+
+PM_REFUSAL_TEXT = ("이슈 추적기: 이 폴더는 PMCC 이슈를 씁니다(PM 작업 방식 pmcc-core 의 PM 폴더). 그래서 이 추적기로는 이슈를 "
+                   "만들거나 바꾸지 않습니다. 이슈는 PM 방식으로 만드십시오. PM 방식이 승인 창에서 멈췄으면 다른 길(이 추적기의 "
+                   "터미널 명령 등)로 돌아가지 말고 사용자에게 승인을 요청하십시오. 이 추적기의 이슈는 PM 폴더가 아닌 폴더에서 다룹니다. "
+                   "보기는 여기서도 됩니다(/issue-tracker:issues all).")
+
+
+def pm_refusal(*starts):
+    """starts(CLAUDE_PROJECT_DIR · 작업 폴더 등) 가운데 하나라도 PM 폴더 안이면 만들기·바꾸기를 거절하는 글, 아니면 None.
+    팀원 배포 준비 검증 r5: PM 폴더에서 pmcc-core 이슈 만들기가 승인 창에 막히자 모델이 이 추적기로 「A」를 만들었다
+    — 이슈가 PMCC 밖으로 새면 이 추적기가 막으려던 「잊힘」을 오히려 만든다. 자리가 둘이면 하나라도 PM 폴더면 거절(막는 쪽)."""
+    for s in starts:
+        if pm_folder(s):
+            return PM_REFUSAL_TEXT
+    return None
+
+
+def guide_places(env=None):
+    env = os.environ if env is None else env
+    v = env.get("ISSUE_TRACKER_GUIDE")
+    if v is None:
+        v = "mcp"                 # 4단계 ㉡ 실험 뒤 기본값 — 도구 서버 안내(시스템 자리 · 매 턴 비용 없음). README 「실험」 절
+    return {p.strip() for p in v.split(",") if p.strip()}

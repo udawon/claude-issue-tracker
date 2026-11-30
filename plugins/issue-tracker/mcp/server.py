@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""issue-tracker 도구 서버(MCP · stdio · 줄마다 JSON-RPC 2.0). 표준 라이브러리만 · python3.9 호환 · 네트워크 0.
+
+도구 셋: issue_new · issue_update · issue_list. 기록은 lib/issues_core.Store(이 컴퓨터 안 한 파일)에만 쓴다.
+pmcc-core 의 PM 폴더에서는 issue_new·issue_update 를 거절한다(isError · 까닭 글) — 사람이 /issue-tracker:new 로 불러도
+같은 도구라 서버는 모델 호출과 가를 수 없으므로 똑같이 거절한다. issue_list(보기)는 된다.
+ISSUE_TRACKER_GUIDE 에 mcp 가 있으면 initialize 답의 instructions 에 「파생 제안」 지시문을 싣는다.
+ISSUE_TRACKER_DEBUG_DIR 가 있으면(시험 때만) 그 폴더에 쓰는 자리·폴더 이름·환경 변수 이름(값 아님)을 한 줄 적는다.
+"""
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+import issues_core as ic  # noqa: E402
+
+PROTO_DEFAULT = "2025-06-18"
+
+TOOLS = [
+    {"name": "issue_new",
+     "description": "이슈 하나를 만든다. parent 를 주면 그 이슈의 서브가 된다(서브의 서브 = 엑스트라). "
+                    "later=true 면 보류(나중에)로 만든다. until=YYYY-MM-DD 면 그날까지 보류.",
+     "inputSchema": {"type": "object", "properties": {
+         "title": {"type": "string", "description": "짧은 제목(20자 안팎)"},
+         "parent": {"type": "string", "description": "부모 이슈 번호(예: A, A-1)"},
+         "later": {"type": "boolean", "description": "나중에 할 일이면 true(보류)"},
+         "until": {"type": "string", "description": "보류를 풀 날짜 YYYY-MM-DD(선택)"}},
+         "required": ["title"]}},
+    {"name": "issue_update",
+     "description": "이슈의 상태(진행·보류·끝남·취소)나 제목을 바꾼다. 살아 있는 서브가 있는 이슈를 끝내려면 "
+                    "subs 로 close(같이 끝냄) 또는 detach(떼어 냄)를 줘야 한다 — 없으면 고를 것을 알려 준다. "
+                    "detach=true 면 이 이슈만 부모에서 떼어 홑 이슈로 올린다.",
+     "inputSchema": {"type": "object", "properties": {
+         "code": {"type": "string", "description": "이슈 번호(예: A-1)"},
+         "status": {"type": "string", "enum": ["진행", "보류", "끝남", "취소"]},
+         "title": {"type": "string"},
+         "subs": {"type": "string", "enum": ["close", "detach"]},
+         "detach": {"type": "boolean"},
+         "until": {"type": "string", "description": "보류를 풀 날짜 YYYY-MM-DD(선택)"}},
+         "required": ["code"]}},
+    {"name": "issue_list",
+     "description": "이 폴더의 열린 이슈 나무를 보여 준다(all=true 면 모든 폴더의 이슈 · 끝난 것 포함). "
+                    "view=true 면 사람이 읽는 나무 모양(/issue-tracker:issues 명령용)으로 돌려준다.",
+     "inputSchema": {"type": "object", "properties": {"all": {"type": "boolean"}, "view": {"type": "boolean"}}}},
+]
+
+
+def proj():
+    return ic.proj_name(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+
+
+def debug_note(store):
+    d = os.environ.get("ISSUE_TRACKER_DEBUG_DIR")
+    if not d:
+        return
+    try:
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "mcp-server.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"data_dir": store.dir, "proj": proj(), "pid": os.getpid(),
+                                 "env_names": sorted(k for k in os.environ if k.startswith(("CLAUDE", "ISSUE_TRACKER")))},
+                                ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def set_aside_note(store):
+    """이번 호출에서 깨진 저장 파일을 옆에 옮겼으면 그 자리를 알린다(조용히 새 설치처럼 보이지 않게 · 5단계)."""
+    if not store.moved_aside:
+        return ""
+    return "\n(저장 파일을 읽을 수 없어 빈 목록으로 다시 시작했습니다. 원본은 옮겨 두었습니다 → %s)" % store.moved_aside
+
+
+def run_tool(store, name, args):
+    at = ic.now()
+    pj = proj()
+    store.moved_aside = None
+    return run_tool_inner(store, name, args, at, pj) + set_aside_note(store)
+
+
+def here():
+    """이 서버가 선 작업 폴더. 지워진 폴더 등으로 못 읽으면 None."""
+    try:
+        return os.getcwd()
+    except OSError:
+        return None
+
+
+def run_tool_inner(store, name, args, at, pj):
+    if name in ic.WRITE_TOOLS:            # PM 폴더에서는 만들기·바꾸기를 거절 — 훅을 꺼도, 명령으로 불러도 같다(검증 r5)
+        refusal = ic.pm_refusal(os.environ.get("CLAUDE_PROJECT_DIR"), here())
+        if refusal:
+            raise ic.TrackerError(refusal)
+    if name == "issue_new":
+        with store.tx() as db:
+            it, created = ic.new_issue(db, args.get("title"), at, parent=args.get("parent") or None, proj=pj,
+                                       later=bool(args.get("later")), until=args.get("until") or None)
+            snap = dict(it)
+        kind = "서브" if snap["pa"] else "메인"
+        if not created:
+            return "[%s] 이미 있는 이슈입니다: %s 「%s」(%s) — 새로 만들지 않았습니다." % (snap["code"], snap["code"], snap["title"], snap["st"])
+        return "[%s] %s 이슈를 만들었습니다: %s 「%s」(%s)" % (snap["code"], kind, snap["code"], snap["title"], snap["st"])
+    if name == "issue_update":
+        with store.tx() as db:
+            it, changes = ic.update_issue(db, args.get("code"), at, status=args.get("status") or None,
+                                          title=args.get("title") or None, subs=args.get("subs") or None,
+                                          detach=bool(args.get("detach")), until=args.get("until") or None)
+            snap = dict(it)
+        same = "바뀐 것 없음" + ("(손댄 날만 오늘로)" if snap["st"] not in ic.CLOSED else "")
+        return "[%s] %s 「%s」 — %s (지금 %s)" % (snap["code"], snap["code"], snap["title"],
+                                             ", ".join(changes) or same, snap["st"])
+    if name == "issue_list":
+        show_all = bool(args.get("all"))
+        if args.get("view"):
+            return ic.text_view(store.load(), at, show_all=show_all, proj=None if show_all else pj)
+        return ic.model_list(store.load(), at, proj=pj, show_all=show_all)
+    raise ic.TrackerError("모르는 도구입니다: %s" % name)
+
+
+def handle(store, msg):
+    if not isinstance(msg, dict) or "method" not in msg:
+        return None
+    mid = msg.get("id")
+    method = msg["method"]
+    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+    if mid is None:                       # 알림 — 답하지 않는다
+        return None
+
+    def ok(result):
+        return {"jsonrpc": "2.0", "id": mid, "result": result}
+
+    if method == "initialize":
+        res = {"protocolVersion": params.get("protocolVersion") or PROTO_DEFAULT,
+               "capabilities": {"tools": {"listChanged": False}},
+               "serverInfo": {"name": "issue-tracker", "version": ic.VERSION}}
+        if "mcp" in ic.guide_places() and not ic.pm_refusal(os.environ.get("CLAUDE_PROJECT_DIR"), here()):
+            res["instructions"] = ic.guide_text(os.environ.get("ISSUE_TRACKER_STATUS", "tell"), "mcp")
+        return ok(res)
+    if method == "ping":
+        return ok({})
+    if method == "tools/list":
+        return ok({"tools": TOOLS})
+    if method == "tools/call":
+        name = params.get("name")
+        args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        try:
+            text, err = run_tool(store, name, args), False
+        except ic.TrackerError as e:
+            text, err = str(e), True
+        except Exception as e:            # 서버는 죽지 않는다
+            text, err = "이슈 추적기 내부 오류: %s" % type(e).__name__, True
+        return ok({"content": [{"type": "text", "text": text}], "isError": err})
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "method not found: %s" % method}}
+
+
+def main():
+    store = ic.Store(ic.resolve_data_dir())
+    debug_note(store)
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        try:
+            reply = handle(store, msg)
+        except Exception:
+            reply = None
+        if reply is not None:
+            sys.stdout.write(json.dumps(reply, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

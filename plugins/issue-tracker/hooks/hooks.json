@@ -1,0 +1,39 @@
+{
+  "description": "issue-tracker — 끝에 || true: 스크립트를 못 열거나 python3 가 없어도 종료 0 (PreToolUse 의 종료 2 는 도구를 막는다 · 3단계 결함). PostToolUse 는 5단계에서 뺐다(세션별 기록 focus 를 없앴다 — 손댄 날은 도구 서버만 옮긴다)",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" SessionStart 2>/dev/null || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" UserPromptSubmit 2>/dev/null || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "mcp__plugin_issue-tracker_tracker__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" PreToolUse 2>/dev/null || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

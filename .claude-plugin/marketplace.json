@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "claude-issue-tracker",
+  "owner": {
+    "name": "YMYD Team"
+  },
+  "description": "이슈 추적기 플러그인 하나만 담은 장터",
+  "metadata": {
+    "pluginRoot": "./plugins"
+  },
+  "plugins": [
+    {
+      "name": "issue-tracker",
+      "source": "./plugins/issue-tracker",
+      "description": "이슈 추적기: 「이슈로 만들어」라고 할 때 할 일을 적고, 대화 중 다른 일이 나오면 「서브 이슈로 남길까요?」를 묻고, 오래 손대지 않은 일을 알려 준다. 모든 폴더용(--scope user) · pmcc-core 의 PM 폴더에서는 알림 없이 보기만 됨(만들기·바꾸기 거절). 기록은 이 맥 안 파일 하나 · 네트워크 0."
+    }
+  ]
+}
