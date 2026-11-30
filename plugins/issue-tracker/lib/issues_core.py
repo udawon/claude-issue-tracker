@@ -1247,7 +1247,7 @@ def open_list_text(db, at, proj, limit=15):
 
 def notice(db, at, limit=2, extra=None, tail=None, tail_alone=False):
     """새 세션 첫 줄 — 잊혀진·잊혀져가는 이슈(모든 폴더). 없으면 None. 사용자 화면용(모델에 안 넣는다).
-    extra: 연결한 곳(md 폴더·할 일 파일·GitHub·PM 이슈 파일·Mindshare)의 잊힌 이슈 [{text, state, days}] · 같은 한 줄에 섞는다.
+    extra: 연결한 곳(md 폴더·할 일 파일·GitHub)의 잊힌 이슈 [{text, state, days}] · 같은 한 줄에 섞는다(맡은 폴더는 안 넘어옴).
     tail: GitHub 사본이 몇 시각 기준인지(또는 아직 못 받음) · tail_alone 이면 잊힌 이슈가 없어도 그것만 알린다(아직 못 받음)."""
     states = classify(db, at)
     rows = [(0 if states[it["n"]]["state"] == V_GONE else 1, -states[it["n"]]["days"], 0, it["n"],

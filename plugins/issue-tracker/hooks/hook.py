@@ -7,7 +7,7 @@
                       저장 파일이 깨졌으면 원본 자리 /
                       옮겨 둔 원본이 남아 있으면 그 자리 / 건너뛴 이슈 수 / 처음이면 안내 / 옮겨 온 기록 / 자동 허용 이야기
                       + 이 폴더의 열린 이슈(additionalContext · 모델용 · GUIDE 에 start 가 있으면 지시문도)
-                      잊힘 알림에는 연결한 곳(md 폴더·할 일 파일·GitHub·PM 이슈 파일·Mindshare)의 이슈도 섞는다(lib/connect/connected ·
+                      잊힘 알림에는 연결한 곳(md 폴더·할 일 파일·GitHub)의 이슈도 섞는다(맡은 폴더는 빼고 · lib/connect/connected ·
                       한 규칙 judge · 헤드리스는 안 읽음). GitHub 은 받아 둔 사본으로 알리고 새로 받기는 뒤에서 띄운다(기다리지 않음).
                       md 폴더·할 일 파일·GitHub 에 연결한 폴더에서는 additionalContext 가 「이슈가 어디 있고 어떻게 적는지」로 바뀐다
   UserPromptSubmit  : 따라가기 신호(follow.json · 사람 말일 때만 · PM 폴더에서도) · 연결 카드에 대한 짧은 답(번호·예·나중에)을

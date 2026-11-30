@@ -25,7 +25,7 @@ import payload as PL  # noqa: E402
 import registry  # noqa: E402
 from connectors import KINDS, LABELS, github_issues  # noqa: E402
 
-QUIET_KINDS = ("pmcc_files", "mindshare_ledger")   # 그 폴더 세션은 조용히(자기 체계가 알린다) · 다른 폴더에서는 보인다
+QUIET_KINDS = ("pmcc_files", "mindshare_ledger")   # 맡은 폴더: 그 세션은 조용히 · 다른 폴더 첫 줄에도 안 섞음 · 보기(청할 때)에만
 REMOTE_DIR = "remote"
 REFRESH_AGE = 300            # 사본이 이보다 오래되면 뒤에서 새로 받는다(창 입구의 GitHub 간격과 같음)
 TRY_COOLDOWN = 120           # 받기를 시도한 뒤 이 동안은 다시 띄우지 않는다(실패해도 세션마다 두드리지 않게)
@@ -124,9 +124,13 @@ def _title(n):
 
 
 def notice_items(gs):
-    """첫 줄 알림에 섞을 잊혀진·잊혀져가는 이슈들 → [{text, state, days}]."""
+    """첫 줄 알림에 섞을 잊혀진·잊혀져가는 이슈들 → [{text, state, days}].
+    맡은 폴더(PM 이슈 파일·Mindshare)는 뺀다(PM 결정 2026-11-30): 그 체계가 자기 자리에서 알린다. 섞으면 같은 잊힘이
+    두 군데서 울리고 이 추적기 자기 이슈가 「외 N」 뒤로 밀린다. 보기(청할 때)에는 남긴다."""
     out = []
     for g in gs:
+        if g["quiet"]:
+            continue
         for n in g["items"]:
             if n["state"] in J.FORGOTTEN:
                 out.append({"text": "%s: %s" % (g["name"], _title(n)), "state": n["state"], "days": n["days"]})

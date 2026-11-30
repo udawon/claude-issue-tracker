@@ -3,7 +3,8 @@
 크리티컬 수리(2026-11-30 PM 판정): 팀원이 처음 켤 때 카드에서 md 이슈 폴더·할 일 파일·GitHub 을 고르면, 그 폴더의 이슈는
 맥 이슈 창에서만 보였다. 팀원에게는 그 창이 없다(배포의 기본 가정: 팀원은 PMCC 를 안 쓴다). 그래서 「잊혀진 이슈가 저절로
 보인다」는 목적이 그 폴더에서 죽었다. 처방:
-  · 연결 6종 모두 첫 줄 알림과 보기에 나온다. 판정은 한 규칙(lib/connect/judge.py)
+  · 연결 6종 모두 보기에 나오고, 첫 줄 알림에는 맡은 폴더(PM 이슈 파일·Mindshare)를 뺀 나머지가 나온다.
+    판정은 한 규칙(lib/connect/judge.py)
   · PM 이슈 파일·Mindshare 로 저절로 연결된 폴더의 세션은 지금처럼 조용히(그 폴더는 자기 체계가 알린다)
   · GitHub 은 세션 시작에서 네트워크를 쓰지 않는다. 받아 둔 사본으로 알리고(몇 시각 기준인지 보임), 새로 받기는 뒤에서
     시간 상한을 두고 한다. 사본이 없으면 「아직 못 받음」. 실패가 세션을 막거나 오류로 보이지 않는다
@@ -164,14 +165,20 @@ class FirstLine(Base):
         self.assertIn("md: 로그인 오류 고치기", first)
         self.assertEqual(sum(1 for ln in self.start(self.other)[0].split("\n") if ln.startswith("이슈 추적기: 잊혀")), 1)
 
-    def test_pm_files_and_mindshare_folders_stay_quiet_but_show_elsewhere(self):
+    def test_pm_files_and_mindshare_folders_stay_out_of_the_first_line_but_show_in_view(self):
+        """PM 결정(2026-11-30): 맡은 폴더(PM 이슈 파일·Mindshare)는 자기 자리에서 알린다. 다른 폴더 첫 줄에 섞으면 같은 잊힘이
+        두 군데서 울리고 이 추적기 자기 이슈가 「외 N」 뒤로 밀린다. 그 폴더 세션은 조용히 · 보기(청할 때)에는 남긴다."""
         pm = os.path.join(self.tmp, "pm")
         F.pmcc_folder(pm, team=False)                      # PM 이슈 파일 모양(.pmcc 표시 없음) → 저절로 연결
         self.assertEqual(self.start(pm, ISSUE_TRACKER_NOW=LATER), ("", ""))
         self.assertEqual((registry.get_connection(self.data, pm) or {}).get("how"), "auto")
+        self.connect_md()
         first = self.start(self.other, ISSUE_TRACKER_NOW=LATER)[0].split("\n")[0]
-        self.assertIn("pm: ", first)
-        self.assertIn("메인 일(잊혀진", first)
+        self.assertNotIn("pm: ", first)
+        self.assertNotIn("메인 일", first)
+        self.assertTrue(first.startswith("이슈 추적기: 잊혀진 2."), first)  # md 둘만 센다
+        self.assertIn("md: 로그인 오류 고치기", first)
+        self.assertIn("메인 일", self.view(self.other, all_=True))
 
     def test_headless_sessions_do_not_read_connected_places(self):
         self.connect_md()

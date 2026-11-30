@@ -65,7 +65,8 @@ Claude 가 답하면서 스스로 꺼낸 제안·아이디어는 묻지 않습�
 
 ### 연결한 곳의 이슈도 저절로 보입니다
 
-- **첫 줄 잊힘 알림**에 연결한 곳(md 폴더 · 할 일 파일 · GitHub · PM 이슈 파일 · Mindshare)의 잊혀진·잊혀져가는 이슈가 이 추적기 이슈와 한 줄에 섞여 나옵니다.
+- **첫 줄 잊힘 알림**에 연결한 곳(md 폴더 · 할 일 파일 · GitHub)의 잊혀진·잊혀져가는 이슈가 이 추적기 이슈와 한 줄에 섞여 나옵니다.
+  PM 이슈 파일 · Mindshare 가 맡은 폴더의 이슈는 섞지 않습니다(그 체계가 자기 자리에서 알립니다. 섞으면 같은 잊힘이 두 군데서 울리고 이 추적기 이슈가 「외 N」 뒤로 밀립니다).
   예: `이슈 추적기: 잊혀진 1 · 잊혀져가는 1. A 추적기 옛 일(잊혀진 29일) · md: 로그인 오류 고치기(잊혀져가는 10일). 보기: /issue-tracker:issues`
 - **`/issue-tracker:issues`** 끝에 「연결한 곳」이 붙습니다. 지금 폴더가 연결된 곳이면 그 이슈를 펴서 보이고, 다른 연결 폴더는 수만 보입니다(`all` 을 붙이면 모두 폄).
 - 판정은 어느 곳에서 읽었든 같은 규칙 하나입니다(`lib/connect/judge.py`).
@@ -78,7 +79,7 @@ Claude 가 답하면서 스스로 꺼낸 제안·아이디어는 묻지 않습�
 
 이 추적기 기록이 아닌 곳에 연결한 폴더에서는:
 
-- **PM 이슈 파일 · Mindshare 가 맡은 폴더**(처음 켤 때 묻지 않고 연결한 곳)는 세션 시작·매 턴에 아무것도 띄우지 않습니다. 그 폴더는 자기 체계가 알립니다. 그 이슈는 다른 폴더의 첫 줄 알림과 보기에는 나옵니다.
+- **PM 이슈 파일 · Mindshare 가 맡은 폴더**(처음 켤 때 묻지 않고 연결한 곳)는 세션 시작·매 턴에 아무것도 띄우지 않습니다. 그 폴더는 자기 체계가 알립니다. 그 이슈는 다른 폴더의 첫 줄 알림에도 섞지 않고, 보기(`/issue-tracker:issues all` 처럼 청할 때)에만 나옵니다.
 - **md 폴더 · 할 일 파일 · GitHub 에 연결한 폴더**는 첫 줄 잊힘 알림을 띄우고, Claude 에게는 「이 폴더의 이슈가 어디 있고 어떻게 적는지」와 그 폴더의 진행 중인 이슈를 넣습니다.
 - **이 추적기 기록에 이슈를 만들거나 바꾸지 않습니다.** 도구 서버(issue_new · issue_update) · 터미널 명령(new · set) · 훅(도구 호출 거절)이 모두 거절하고, 거절 글에 **그 폴더에서는 어디에 어떻게 적는지**를 적습니다.
   - md 폴더: 그 폴더(예: `issues/`)에 md 파일 하나를 만들어 머리말에 `title: 제목` · `status: open`(서브면 `parent: 부모 파일 이름`). 끝나면 `status: done`
@@ -228,7 +229,7 @@ claude 는 위로 세 단계까지만 찾습니다(실제로는 「claude, 셸, 
 | 「예」로 만든 이슈는 이 컴퓨터 기록에만(issues_core 로 만듦 · 저장소 파일 그대로) | chk_onboard `test_commits_only_yes_writes_only_this_computer_record` · `test_propose_yes_without_a_creator_makes_nothing` |
 | 연결 대상 6종 · 노션 없음 · 네트워크는 GitHub 연결의 `gh` 로만 | chk_connect `test_six_targets_and_no_notion` · `test_network_only_through_gh_in_the_github_connector` · chk_onboard `test_notion_is_not_offered_even_when_set_up` |
 | 다른 곳에 연결한 폴더에서는 만들기·바꾸기 거절(훅 · 도구 서버 · 터미널 new·set · 아래 폴더에서 불러도) · 보기는 됨 · 거절 글에 그 폴더에서 적는 법 | chk_onboard `ConnectedElsewhere` · chk_connected `ThisFolder` |
-| 연결한 곳(6종)의 이슈가 첫 줄 알림·보기에 나옴(한 규칙 · 날짜를 옮기면 잊혀진으로) · PM 이슈 파일·Mindshare 폴더 세션은 조용히 · 헤드리스는 안 읽음 | chk_connected `FirstLine` · `View` |
+| 연결한 곳(6종)의 이슈가 보기에 나옴 · 첫 줄 알림에는 맡은 폴더(PM 이슈 파일·Mindshare)를 뺀 나머지(한 규칙 · 날짜를 옮기면 잊혀진으로) · 맡은 폴더 세션은 조용히 · 헤드리스는 안 읽음 | chk_connected `FirstLine` · `View` |
 | GitHub 은 받아 둔 사본으로(몇 시각 기준) · 없으면 아직 못 받음 · 느린 네트워크가 세션을 안 막음 · 실패해도 오류로 안 보이고 옛 사본 유지 · 받기 시간 상한 | chk_connected `GitHubCopy` |
 | 따라가기 신호에 경로 없음 · 기계 글 거름 | chk_onboard `test_prompt_hook_leaves_the_follow_signal_even_in_a_pm_folder` · chk_connect `Filters` · `FollowAndPin` |
 | 창 입구가 설치본 기록을 읽음(가장 최근 기록으로 가지 않음) · 창이 받는 자료 열쇠가 같음 | chk_connect `test_feed_in_an_installed_copy_reads_the_install_record` · `Contract` |
