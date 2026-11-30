@@ -467,7 +467,7 @@ class ConnectedElsewhere(unittest.TestCase):
 
 
 class CardAnswerScope(unittest.TestCase):
-    """팀원 초대 전 재검증(2026-11-30) 결함 1·2·7. 카드 답으로 받는 말은 짧은 답(번호 · 예 · 나중에 · 12자 이하)과
+    """팀원 초대 전 재검증(2026-11-30) 결함 1·2·7. 카드 답으로 받는 말은 짧은 답(번호 · 예 · 나중에 · 15자 이하)과
     「고쳐서 …」 꼴뿐이다. 「수정해줘 로그인 화면…」 같은 평소 작업 요청은 카드 답이 아니고 카드도 닫지 않는다
     (전에는 「고쳐」·「수정」으로 시작하면 길이와 상관없이 답으로 먹어 카드가 닫히고, 그 뒤의 「예」가 버려졌다).
     헤드리스 세션은 떠 있는 카드를 건드리지 않는다(전에는 「답 없음」으로 바꿔 원래 세션의 답이 버려졌다)."""
@@ -509,14 +509,23 @@ class CardAnswerScope(unittest.TestCase):
         self.assertIn("issue_new", a["context"])
         self.assertEqual(self.how(self.plain), "edited")
 
-    def test_answers_longer_than_12_letters_are_not_taken(self):
-        self.assertEqual(onboard._token("가" * 12), "가" * 12)
-        self.assertIsNone(onboard._token("가" * 13))
+    def test_answers_longer_than_15_letters_are_not_taken(self):
+        """상한은 받는 꼴 가운데 가장 긴 「네, 좋아요! 만들어 주세요」(15자)가 들어갈 만큼만(전에는 12자)."""
+        self.assertEqual(onboard._token("가" * 15), "가" * 15)
+        self.assertIsNone(onboard._token("가" * 16))
         self.assertEqual(onboard._token("나중에" + "." * 20), "나중에")               # 끝 문장부호는 세기 전에 뗀다
         onboard.session_start(self.data, self.md, self.env, "S1", now=1.0)
         a = onboard.user_prompt(self.data, self.md, self.env, "S1", "0" * 12 + "1", now=2.0)
         self.assertTrue(a.get("folded"))                                         # 답으로 안 받는다(이번 세션은 접힘)
         self.assertEqual(self.how(self.md), "pending")
+        longest, over = "네, 좋아요! 만들어 주세요", "네, 좋아요!! 만들어 주세요"
+        self.assertEqual((len(longest), len(over)), (15, 16))
+        for i, (said, taken) in enumerate(((longest, True), (over, False))):
+            data = os.path.join(self.tmp, "b%d" % i)
+            onboard.session_start(data, self.plain, self.env, "S1", now=1.0)
+            a = onboard.user_prompt(data, self.plain, self.env, "S1", said, now=2.0, creator=self.creator)
+            self.assertEqual("만들었습니다" in (a["context"] or ""), taken, said)
+            self.assertEqual(bool(a.get("folded")), not taken, said)
 
     def test_headless_session_leaves_a_waiting_card_alone(self):
         onboard.session_start(self.data, self.md, self.env, "S1", now=1.0)
@@ -526,6 +535,96 @@ class CardAnswerScope(unittest.TestCase):
         a = onboard.user_prompt(self.data, self.md, self.env, "S1", "1", now=3.0)
         self.assertIn("연결", a["context"])
         self.assertEqual(registry.get_connection(self.data, self.md)["kind"], "md_folder")
+
+
+YES_FORMS = ("예", "네", "넵", "넹", "응", "어", "ㅇㅇ", "그래", "좋아", "좋아요", "오케이", "ok", "OK", "yes", "Yes", "y",
+             "네!", "넵.", "응~", "좋아요!", "그래요", "오케이요", "웅", "ㅇ", "ㅇㅋ", "okay", "네네", "넵넵",
+             "만들어", "만들어줘", "만들어 줘", "만들어 주세요", "부탁해", "부탁해요", "해 줘", "해주세요",
+             "예 만들어줘", "응 만들어", "네 좋아요", "예, 부탁해", "넵 해 주세요", "그래 만들어 줘", "좋아요 만들어 주세요",
+             "ok 부탁해요", "응 해줘", "네, 좋아요! 만들어 주세요")
+LATER_FORMS = ("나중에", "나중에요", "다음에", "다음에요", "이따", "이따가", "됐어", "됐어요", "괜찮아", "괜찮아요", "아니", "아니요",
+               "아뇨", "안 해", "안해요", "no", "No", "n", "아니오", "ㄴㄴ", "괜찮습니다", "나중에!", "나중에 할게요", "다음에 볼게요",
+               "아니요, 괜찮아요", "아뇨 됐어요", "이따 할게", "아니요, 다음에 할게요")
+NUMBER_FORMS = (("1", 1), ("1번", 1), ("1번이요", 1), ("1)", 1), ("1번으로", 1), ("1번으로요", 1), ("1번이에요", 1), ("１번", 1),
+                ("첫 번째", 1), ("첫번째", 1), ("첫 번째요", 1), ("첫째", 1), ("두 번째로", 2), ("둘째요", 2), ("2번 할게요", 2),
+                ("1번으로 해 주세요", 1), ("세 번째", 3), ("3번이요", 3))
+WORK_REQUESTS = ("네 그럼 로그인 화면부터 봐줘", "응 근데 README 먼저 읽어줘", "좋아 그럼 배포 스크립트 만들어줘", "예외 처리 추가해줘",
+                 "네이버 로그인 붙여줘", "그래프 축 라벨 고쳐줘", "ok 버튼 색 바꿔줘", "나중에 쓸 함수 이름 바꿔줘",
+                 "아니 그게 아니라 결제 먼저", "1번 파일 열어줘", "어디서 에러 나는지 찾아줘", "좋아요 버튼 만들어줘")
+STILL_OUT_OF_LIST = ("네?", "싫어", "잠깐만", "뭐가 있는데", "아니 만들어줘", "네 나중에")
+
+
+class CardReplyWords(unittest.TestCase):
+    """반증 2회차 뒤 추가 수리(2026-12-01). 카드에 흔히 하는 대답을 목록 밖이라고 접지 않는다(전에는 「넵」·「그래」·「예 만들어줘」·
+    「나중에요」·「됐어」가 조용히 카드를 접었다). 「예」 쪽 낱말 뒤의 요·문장부호·짧은 동사(만들어 줘 · 부탁해요 · 해 주세요),
+    「나중에」 쪽 낱말 뒤의 할게요·볼게요, 「첫 번째」·「1번으로 해 주세요」까지 받는다. 그 낱말로 시작하는 작업 요청은 답이 아니다."""
+
+    def setUp(self):
+        self.tmp = F.tmpdir("it-words-", self)
+        self.data = os.path.join(self.tmp, "data")
+        self.env = {"PATH": fake_gh_path(self.tmp) + ":/usr/bin:/bin", "HOME": self.tmp,
+                    "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cfg"), "CLAUDE_CODE_ENTRYPOINT": "cli"}
+        self.plain = os.path.join(self.tmp, "plain")
+        F.git_project(self.plain)
+        self.md = os.path.join(self.tmp, "md")
+        F.md_folder(self.md)
+        self.made = []
+        onboard.session_start(self.data, self.plain, self.env, "S1", now=1.0)
+        onboard.session_start(self.data, self.md, self.env, "S1", now=1.0)
+        self.waiting = {f: registry.get_connection(self.data, f) for f in (self.plain, self.md)}
+        self.assertEqual([c["how"] for c in self.waiting.values()], ["pending", "pending"])
+
+    def creator(self, _data, _pj, titles, _now):
+        self.made.append(list(titles))
+        return ["A 「%s」" % titles[0]]
+
+    def say(self, folder, text):
+        """카드를 막 띄운 상태로 되돌린 뒤 첫 말 하나를 넣는다(표본마다 같은 출발점)."""
+        registry.save_connection(self.data, folder, self.waiting[folder])
+        a = onboard.user_prompt(self.data, folder, self.env, "S1", text, now=2.0, creator=self.creator)
+        return a, registry.get_connection(self.data, folder)
+
+    def test_yes_forms_make_the_proposed_issues(self):
+        for said in YES_FORMS:
+            a, conn = self.say(self.plain, said)
+            self.assertIn("만들었습니다", a["context"] or "", said)
+            self.assertEqual(conn["how"], "proposed-yes", said)
+        self.assertEqual(len(self.made), len(YES_FORMS))
+
+    def test_yes_forms_on_the_choice_card_pick_the_first_choice(self):
+        for said in YES_FORMS:
+            a, conn = self.say(self.md, said)
+            self.assertEqual((conn["kind"], conn["how"]), ("md_folder", "asked"), said)
+
+    def test_later_forms_decline_both_cards(self):
+        for folder in (self.plain, self.md):
+            for said in LATER_FORMS:
+                a, conn = self.say(folder, said)
+                self.assertIn("나중에", a["context"] or "", said)
+                self.assertEqual((conn["kind"], conn["how"]), ("plugin_store", "declined"), said)
+        self.assertEqual(self.made, [])
+
+    def test_number_forms_pick_that_choice(self):
+        want = {1: ("md_folder", "asked"), 2: ("plugin_store", "asked"), 3: ("plugin_store", "declined")}
+        for said, n in NUMBER_FORMS:
+            a, conn = self.say(self.md, said)
+            self.assertEqual((conn["kind"], conn["how"]), want[n], said)
+
+    def test_work_requests_starting_with_answer_words_are_not_answers(self):
+        self.assertGreaterEqual(len(WORK_REQUESTS), 10)
+        for folder in (self.plain, self.md):
+            for said in WORK_REQUESTS + STILL_OUT_OF_LIST:
+                a, conn = self.say(folder, said)
+                self.assertTrue(a.get("folded"), said)                              # 답이 아니다: 이번 세션은 접는다
+                self.assertEqual((conn["kind"], conn["how"], conn["pending"].get("folded")),
+                                 ("plugin_store", "pending", True), said)
+        self.assertEqual(self.made, [])
+
+    def test_numbers_are_not_answers_on_the_proposal_card(self):
+        for said in ("1", "1번", "첫 번째"):                                          # 제안 카드는 예 / 고쳐서 / 나중에
+            a, conn = self.say(self.plain, said)
+            self.assertTrue(a.get("folded"), said)
+        self.assertEqual(self.made, [])
 
 
 class CardWindow(unittest.TestCase):
@@ -1099,6 +1198,23 @@ class HookEdges(HookBase):
                          json.loads(F.read(os.path.join(self.data, "issues.json")))["issues"])
         msg, _ = self.hook_start(plain, "S2")
         self.assertIn("만들까요", msg)                                               # 다음 세션에 한 번 더
+
+    def test_natural_yes_through_the_hook_makes_the_issues(self):
+        """「넵」은 훅을 거쳐도 카드 답이다(전에는 목록 밖이라 조용히 접혔다)."""
+        plain = os.path.join(self.tmp, "plain")
+        F.git_project(plain)
+        self.start(plain)
+        self.assertIn("만들었습니다", self.say(plain, "넵!"))
+        self.assertTrue(json.loads(F.read(os.path.join(self.data, "issues.json")))["issues"])
+        self.assertEqual(registry.get_connection(self.data, plain)["how"], "proposed-yes")
+
+    def test_work_request_starting_with_yes_through_the_hook_is_not_an_answer(self):
+        plain = os.path.join(self.tmp, "plain")
+        F.git_project(plain)
+        self.start(plain)
+        self.assertIn("답으로 받지 않았습니다", self.say(plain, "네 그럼 로그인 화면부터 봐줘"))
+        self.assertFalse(os.path.exists(os.path.join(self.data, "issues.json")) and
+                         json.loads(F.read(os.path.join(self.data, "issues.json")))["issues"])
 
     def test_folded_card_is_not_shown_again_after_issues_are_written_here(self):
         md = os.path.join(self.tmp, "md")

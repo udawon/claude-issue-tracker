@@ -7,8 +7,9 @@
             한 장으로 제안(예 / 고쳐서 / 나중에). 동의 없이 아무것도 안 만든다. 「예」로 만든 이슈는 이 컴퓨터 기록에만 적는다
   silent  : 아무것도 없음 → 묻지 않고 이 컴퓨터 기록으로 시작
 찾기는 네트워크 0: 파일·.git/config·git log 만 본다(GitHub 이슈는 연결을 고른 뒤에 처음 읽는다). 노션은 찾지도 권하지도 않는다.
-답 받기: 카드가 뜬 뒤 **첫 사람 말** 하나만 본다(기계 글은 세지 않는다). 그 말이 번호(「1」·「1번」·「1)」)·예·나중에 같은
-  짧은 답(12자 이하)이거나 「고쳐서 …」 꼴이면 이 훅이 받는다(Claude 가 대신 고르지 않게). 답이 아니면(작업 요청 등) 이번
+답 받기: 카드가 뜬 뒤 **첫 사람 말** 하나만 본다(기계 글은 세지 않는다). 그 말이 정해 둔 대답 꼴(_reply · TOKEN_MAX 자 이하:
+  번호 「1」·「1번」·「1)」·「첫 번째」 · 예 쪽 「넵」·「예 만들어줘」 · 나중에 쪽 「나중에요」·「됐어」)이거나 「고쳐서 …」 꼴이면
+  이 훅이 받는다(Claude 가 대신 고르지 않게). 답이 아니면(작업 요청 · 목록 밖의 말) 이번
   세션은 카드를 접고 더는 답을 받지 않는다(반증 2회차 B-1: 전에는 카드를 지나친 한참 뒤의 「응」이 후보를 전부 만들었다).
   접힌 카드는 다음 세션에 한 번 더 보이고, 그때도 답이 없으면 「나중에」로 보고 이 컴퓨터 기록으로 둔다(how=unanswered).
 헤드리스(claude -p · SDK)에서는 묻지도 기억하지도 않고, 다른 세션에 떠 있는 카드도 건드리지 않는다.
@@ -44,8 +45,7 @@ FIND_BUDGET = 4.0          # 찾기 한 번에 git 을 기다리는 시간 모�
 RETRY_MAX = 2              # git 이 느려 못 뽑은 찾기를 다음 세션에 다시 해 보는 횟수
 EDIT_PREFIX = "고쳐서"      # 카드 답으로 받는 긴 말은 이 꼴 하나(카드에 적힌 꼴)
 HIDDEN = "[가림]"
-YES = {"예", "네", "응", "ㅇㅇ", "좋아", "좋아요", "yes", "y", "ok", "만들어", "만들어줘", "만들어 줘"}
-LATER = {"나중에", "아니", "아니요", "아뇨", "no", "n", "다음에", "괜찮아"}
+TOKEN_MAX = 15             # 카드 답으로 보는 말의 길이 상한(받는 꼴 가운데 가장 긴 「네, 좋아요! 만들어 주세요」가 15자)
 ISSUE_REF = re.compile(r"(?i)\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|refs?)\s*:?\s+#\d+")
 GH_URL = re.compile(r"github\.com[:/]+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 
@@ -538,15 +538,39 @@ def ensure_owned(data_dir, folder, now=None):
 
 def _token(prompt):
     s = re.sub(r"[\s.!~,。]+$", "", (prompt or "").strip()).strip().lower()
-    return s if len(s) <= 12 else None
+    return s if len(s) <= TOKEN_MAX else None
 
 
-_NUMBER = re.compile(r"(\d{1,3})\s*(?:번(?:이요|요|으로|으로요|이에요|입니다)?|\)|번\))?")   # 1 · 1번 · 1번이요 · 1) (반증 B-2)
+# 카드 답으로 받는 꼴(추가 수리 2026-12-01: 전에는 「넵」·「그래」·「예 만들어줘」·「나중에요」가 목록 밖이라 카드를 접었다).
+# 낱말 하나나 둘(「네 좋아요」) 뒤에 짧은 동사 하나까지만. 그 낱말로 시작해도 뒤에 다른 말이 붙으면(「네 그럼 로그인 화면부터
+# 봐줘」 · 「예외 처리 추가해줘」) 답이 아니다. 「네?」처럼 물음표가 붙은 말도 답이 아니다(되묻는 말).
+_GAP = r"[\s,.!~]+"
+_YES_WORD = r"(?:예|네네|네|넵넵|넵|넹|응응|응|웅|ㅇㅇ|ㅇㅋ|ㅇ|어|그래|좋아|오케이|okay|ok|yes|y)요?"
+_YES_VERB = r"(?:(?:만들어|부탁해|부탁드려|진행해)(?:\s*(?:줘|주세요|요))?|해\s*(?:줘|주세요|요)|부탁(?:합니다|드립니다))"
+_LATER_WORD = r"(?:(?:나중에|다음에|이따가|이따|됐어|괜찮아|아니오|아니|아뇨|안\s*해|nope|no|n|ㄴㄴ)요?|괜찮습니다|됐습니다)"
+_LATER_VERB = r"(?:할게|할께|할래|볼게|해|하자)요?"
+_NUM_WORD = r"(?:(?P<d>\d{1,3})\s*번?\)?|(?P<o>첫|두|세)\s*번째|(?P<c>첫|둘|셋)째)(?:으로|로)?(?:이요|요|이에요|입니다)?"
+_NUM_VERB = r"(?:%s|(?:할게|할께|할래|갈게)요?)" % _YES_VERB
+_YES_RE = re.compile(r"(?:{w}(?:{g}{w})?(?:{g}{v})?|{v})".format(w=_YES_WORD, v=_YES_VERB, g=_GAP))
+_LATER_RE = re.compile(r"{w}(?:{g}{w})?(?:{g}{v})?".format(w=_LATER_WORD, v=_LATER_VERB, g=_GAP))
+_NUM_RE = re.compile(r"{n}(?:{g}{v})?".format(n=_NUM_WORD, v=_NUM_VERB, g=_GAP))   # 1 · 1번이요 · 1) · 첫 번째 · 1번으로 해 주세요
+_ORDINAL = {"첫": 1, "두": 2, "둘": 2, "세": 3, "셋": 3}
 
 
-def _number(tok):
-    m = _NUMBER.fullmatch(tok or "")
-    return int(m.group(1)) if m else None
+def _reply(prompt):
+    """카드 답의 종류: ("num", 번호) · ("yes", None) · ("later", None) · 답이 아니면 None."""
+    tok = _token(prompt)
+    if tok is None:
+        return None
+    m = _NUM_RE.fullmatch(tok)
+    if m:
+        d = m.group("d")
+        return ("num", int(d) if d else _ORDINAL[m.group("o") or m.group("c")])
+    if _YES_RE.fullmatch(tok):
+        return ("yes", None)
+    if _LATER_RE.fullmatch(tok):
+        return ("later", None)
+    return None
 
 
 def user_prompt(data_dir, folder, env, session_id, prompt, now=None, creator=None, human=True):
@@ -572,16 +596,15 @@ def user_prompt(data_dir, folder, env, session_id, prompt, now=None, creator=Non
 
 def _answer(data_dir, root, p, prompt, now, creator):
     """카드 답이면 그 처리 결과 · 답이 아니면 None."""
-    tok = _token(prompt)
+    said_as, n = _reply(prompt) or (None, None)
     if p["mode"] == "ask":
         opts = p.get("options") or []
         pick = None
-        n = _number(tok)
-        if n is not None and 1 <= n <= len(opts):
+        if said_as == "num" and 1 <= n <= len(opts):
             pick = opts[n - 1]
-        elif tok in YES and opts:
+        elif said_as == "yes" and opts:
             pick = opts[0]
-        elif tok in LATER:
+        elif said_as == "later":
             pick = {"kind": "later", "cfg": {}, "label": "나중에"}
         if not pick:
             return None
@@ -595,12 +618,12 @@ def _answer(data_dir, root, p, prompt, now, creator):
         return {"context": "[이슈 추적기] 사용자가 고른 대로 이 폴더를 「%s」에 연결했습니다. 이 폴더의 이슈는 이제 그곳에서 읽습니다. "
                            "사용자에게 한 줄로만 알리세요." % label, "created": []}
     titles = [c["title"] for c in p.get("candidates") or []]
-    if tok in YES:
+    if said_as == "yes":
         made = creator(data_dir, registry.folder_name(root), titles, now) if creator else []   # 만드는 일은 issues_core 하나(훅이 넘김)
         registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "proposed-yes", "at": now})
         return {"context": "[이슈 추적기] 사용자가 「예」라고 해서 메인 이슈 %d개를 만들었습니다: %s. 사용자에게 한 줄로 알리세요."
                            % (len(made), " · ".join(made)), "created": made}
-    if tok in LATER:
+    if said_as == "later":
         registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "declined", "at": now})
         return {"context": "[이슈 추적기] 사용자가 「나중에」라고 해서 아무것도 만들지 않았습니다. 다시 묻지 않습니다. "
                            "사용자에게 한 줄로만 알리세요.", "created": []}
