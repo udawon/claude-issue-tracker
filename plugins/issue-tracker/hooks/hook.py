@@ -96,9 +96,16 @@ def main():
                                     own_root=os.path.dirname(HERE))
         return ic.same_name_text(hits) if hits else None
 
+    machine = ""                          # 사람 말이 아니면 그 까닭(완료 알림 · 예약 깨우기 · 헤드리스 등). 카드 답 세기에도 쓴다
+    if event == "UserPromptSubmit":
+        try:
+            machine = fol.why_machine(p, env) if fol else (
+                "notice" if str(p.get("prompt") or "").lstrip().startswith(ic.NOT_HUMAN_PREFIX) else "")
+        except Exception:  # noqa: BLE001
+            machine = ""
     if event == "UserPromptSubmit" and fol:   # 창이 따라갈 신호: PM 폴더·연결된 폴더에서도 남긴다(사람 말일 때만)
         try:
-            if fol.record(data_dir, p, env) and project_dir and ob:
+            if fol.record(data_dir, p, env, why=machine) and project_dir and ob:
                 ob.ensure_owned(data_dir, project_dir)
         except Exception:  # noqa: BLE001
             pass
@@ -149,7 +156,8 @@ def main():
             try:
                 names = {ic.proj_name(cwd), ic.proj_name(reg.project_root(project_dir)) if reg else None} - {None, ""}
                 tracked = any(it.get("proj") in names for it in store.load()["issues"].values() if isinstance(it, dict))
-                ob_res = ob.session_start(data_dir, project_dir, env, p.get("session_id"), tracked=tracked)
+                ob_res = ob.session_start(data_dir, project_dir, env, p.get("session_id"), tracked=tracked,
+                                          source=p.get("source"))     # compact 는 횟수·카드 없음(반증 2회차 D-1)
                 if ob_res and ob_res.get("system"):
                     card_system, card_context = ob_res["system"], ob_res.get("context")
             except Exception:  # noqa: BLE001
@@ -252,22 +260,25 @@ def main():
 
     if event == "UserPromptSubmit":       # 손댄 날은 옮기지 않는다(말을 했다고 옮기지 않음 · 5단계 검증 축 6)
         prompt = p.get("prompt") if isinstance(p.get("prompt"), str) else ""
+        note = None                       # 카드를 접었다는 안내(Claude 에게만 · 사용자 화면 글은 없음)
         if ob and project_dir:
             try:
-                ans = ob.user_prompt(data_dir, project_dir, env, p.get("session_id"), prompt, creator=creator)
+                ans = ob.user_prompt(data_dir, project_dir, env, p.get("session_id"), prompt, creator=creator,
+                                     human=not machine)
             except Exception:  # noqa: BLE001
                 ans = None
             if ans and ans.get("context"):
-                out({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ans["context"]}})
-                return
-        if here_conn():
-            return
-        if "turn" not in places:
-            return
-        if prompt.lstrip().startswith(ic.NOT_HUMAN_PREFIX):
-            return
-        ctx = ic.reminder_text(store.load(), at, proj, status_mode, tools, full="start" not in places and "mcp" not in places)
-        out({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}})
+                if not ans.get("folded"):
+                    out({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ans["context"]}})
+                    return
+                note = ans["context"]
+        ctx = None
+        if not here_conn() and "turn" in places and not prompt.lstrip().startswith(ic.NOT_HUMAN_PREFIX):
+            ctx = ic.reminder_text(store.load(), at, proj, status_mode, tools,
+                                   full="start" not in places and "mcp" not in places)
+        ctx = "\n\n".join(x for x in (note, ctx) if x)
+        if ctx:
+            out({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}})
         return
 
 

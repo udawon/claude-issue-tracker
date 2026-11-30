@@ -84,10 +84,11 @@ def load(data_dir: str) -> dict:
     return d
 
 
-def record(data_dir: str, payload: dict, env, now: float = None) -> bool:
+def record(data_dir: str, payload: dict, env, now: float = None, why: str = None) -> bool:
+    """why: 훅이 이미 구한 why_machine 값(같은 세션 기록 끝을 두 번 읽지 않게). None 이면 여기서 구한다."""
     if not isinstance(payload, dict) or payload.get("hook_event_name") not in (None, "UserPromptSubmit"):
         return False
-    if why_machine(payload, env):
+    if why_machine(payload, env) if why is None else why:
         return False
     start = env.get("CLAUDE_PROJECT_DIR") or payload.get("cwd")
     if not isinstance(start, str) or not start:
