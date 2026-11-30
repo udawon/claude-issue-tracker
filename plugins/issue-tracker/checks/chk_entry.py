@@ -12,6 +12,8 @@ import sys
 import tempfile
 import unittest
 
+import support  # noqa: E402  임시 폴더는 여기서만(시험이 끝나면 지움)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.environ.get("TRACKER_PLUGIN_DIR") or os.path.dirname(HERE)
 HOOK = os.path.join(PLUGIN, "hooks", "hook.py")
@@ -34,7 +36,7 @@ _FAKES = {}
 def fake(name):
     """이름이 name 인 셸(/bin/sh 를 가리키는 바로가기) — 훅을 띄운 프로세스 자리에 둔다."""
     if name not in _FAKES:
-        d = tempfile.mkdtemp(prefix="it-fake-")
+        d = support.tmpdir("it-fake-")
         _FAKES[name] = os.path.join(d, name)
         os.symlink("/bin/sh", _FAKES[name])
     return _FAKES[name]
@@ -75,7 +77,7 @@ def load(data):
 
 class HooksNeverBlock(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="it-hook-")
+        self.tmp = support.tmpdir("it-hook-", self)
         self.data = os.path.join(self.tmp, "data")
 
     def test_every_hook_command_is_guarded(self):
@@ -535,7 +537,7 @@ class HooksNeverBlock(unittest.TestCase):
 
 class ToolServer(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="it-mcp-")
+        self.tmp = support.tmpdir("it-mcp-", self)
         self.data = os.path.join(self.tmp, "data")
         self.cwd = os.path.join(self.tmp, "my-project")
         os.makedirs(self.cwd)
@@ -607,7 +609,7 @@ class ToolServer(unittest.TestCase):
             self.data = look
             self.talk([self.call(1, "issue_list", {}), self.call(2, "issue_list", {"view": True, "all": True})],
                       ISSUE_TRACKER_NOW=day(k))
-        self.assertIn("잊힌 이슈 없음", cli(["notice"], work, ISSUE_TRACKER_NOW=day(8)).stdout)
+        self.assertIn("잊혀진·잊혀져가는 이슈 없음", cli(["notice"], work, ISSUE_TRACKER_NOW=day(8)).stdout)
         self.assertIn("잊혀져가는 1", cli(["notice"], look, ISSUE_TRACKER_NOW=day(8)).stdout)
 
     def test_tool_says_when_it_set_a_broken_file_aside(self):
@@ -642,7 +644,7 @@ class ToolServer(unittest.TestCase):
 
 class TerminalCommand(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="it-cli-")
+        self.tmp = support.tmpdir("it-cli-", self)
         self.data = os.path.join(self.tmp, "data")
         self.cwd = os.path.join(self.tmp, "proj-x")
         os.makedirs(self.cwd)
@@ -715,7 +717,7 @@ class InstalledLayout(unittest.TestCase):
     (<설정>/plugins/cache/<장터>/<플러그인>/<판>/)에 복사해, Claude Code 가 주는 환경 그대로 훅·도구 서버·터미널 명령을 돌린다."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="it-inst-")
+        self.tmp = support.tmpdir("it-inst-", self)
         self.cfg = os.path.join(self.tmp, "cfg")
         self.work = os.path.join(self.tmp, "분기보고서")
         os.makedirs(self.work)
@@ -832,6 +834,104 @@ class InstalledLayout(unittest.TestCase):
         p = self.terminal(root, ["adopt", a], env)                                          # 이미 이슈가 있으면 거절
         self.assertEqual(p.returncode, 2)
 
+    def cache_root(self):
+        return self.install(os.path.join(self.cfg, "plugins", "cache", "claude-issue-tracker", "issue-tracker", "b151e7e"))
+
+    def test_two_other_records_notice_can_be_typed_as_written(self):
+        """검증 결함 1: 안내는 폴더 이름만 보여 주는데 adopt 는 전체 경로를 요구해, 안내대로 치면 실패했다(rc 2).
+        안내에 적힌 명령을 글자 그대로 쳐도 돌고, 이름만 줘도 같은 기록 자리에서 찾는다."""
+        import re
+        import shlex
+        root = self.cache_root()
+        data = os.path.join(self.cfg, "plugins", "data", "issue-tracker-claude-issue-tracker")
+        self.seed("issue-tracker-inline", ["가 일"])
+        self.seed("issue-tracker-pmcc-team", ["나 일", "다 일"])
+        msg = self.session_start(root, self.env(root, data))
+        m = re.search(r"예: (python3 .+? adopt [^\s·]+)", msg)
+        self.assertTrue(m, msg)
+        argv = shlex.split(m.group(1))
+        self.assertEqual(argv[0], "python3")
+        env = self.env(root, data)                                                          # 터미널 꼴(Claude Code 값 없음)
+        p = subprocess.run([PY] + argv[1:], capture_output=True, text=True, timeout=30, cwd=self.work,
+                           env={k: v for k, v in env.items() if k not in ("CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT")})
+        self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
+        self.assertIn("옮겨 왔습니다", p.stdout)
+        self.assertEqual(len(json.load(open(os.path.join(data, "issues.json"), encoding="utf-8"))["issues"]), 1)
+
+    def test_adopt_by_name_and_listing_again(self):
+        root = self.cache_root()
+        data = os.path.join(self.cfg, "plugins", "data", "issue-tracker-claude-issue-tracker")
+        self.seed("issue-tracker-inline", ["가 일"])
+        self.seed("issue-tracker-pmcc-team", ["나 일", "다 일"])
+        env = self.env(root, data)
+        p = self.terminal(root, ["adopt"], env)                                             # 다시 보는 길: 고를 곳 목록
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("issue-tracker-inline(1개)", p.stdout)
+        self.assertIn("issue-tracker-pmcc-team(2개)", p.stdout)
+        p = self.terminal(root, ["adopt", "issue-tracker-claude-issue-tracker"], env)       # 자기 자신은 안 됨(비어 있어도)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("지금 쓰는 기록 자리", p.stderr)
+        p = self.terminal(root, ["adopt", "issue-tracker-pmcc-team"], env)                  # 이름만으로
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("나 일", self.terminal(root, ["view"], env).stdout)
+        p = self.terminal(root, ["adopt", "../../elsewhere"], env)                          # 이름 아닌 상대 경로를 이름으로 읽지 않음
+        self.assertEqual(p.returncode, 2)
+
+    def test_two_other_records_notice_is_told_once(self):
+        """검증 결함 2: 「다른 기록 자리 여러 곳」 안내가 이슈를 만들 때까지 세션마다 되풀이됐다(끌 방법 없음).
+        한 번 알린 뒤에는 조용히 있고, 다시 보는 길은 터미널 명령(adopt)으로 둔다. 고를 곳이 늘면 한 번 더 알린다."""
+        root = self.cache_root()
+        data = os.path.join(self.cfg, "plugins", "data", "issue-tracker-claude-issue-tracker")
+        self.seed("issue-tracker-inline", ["가 일"])
+        self.seed("issue-tracker-pmcc-team", ["나 일"])
+        first = self.session_start(root, self.env(root, data))
+        self.assertIn("다른 기록 자리 2곳", first)
+        self.assertIn("다시 보기", first)
+        self.assertNotIn("다른 기록 자리", self.session_start(root, self.env(root, data)))
+        self.assertNotIn("다른 기록 자리", self.session_start(root, self.env(root, data)))
+        self.seed("issue-tracker-third", ["라 일"])
+        self.assertIn("다른 기록 자리 3곳", self.session_start(root, self.env(root, data)))
+        self.assertNotIn("다른 기록 자리", self.session_start(root, self.env(root, data)))
+
+    def test_this_record_has_issues_so_nothing_is_moved_told_or_rewritten(self):
+        """검증 결함 3: 훅의 바깥 조건(지금 기록이 비었을 때만)을 지워도 시험이 초록이었다. 지금 기록에 이슈가 있으면
+        다른 자리 기록을 옮기지도 알리지도 않고, 기록 파일을 다시 쓰지도 않는다(세션마다 파일을 새로 쓰지 않게)."""
+        root = self.cache_root()
+        data = self.seed("issue-tracker-claude-issue-tracker", ["지금 일"], now="2026-11-19T03:00:00+00:00")
+        self.seed("issue-tracker-inline", ["옛 일"])
+        path = os.path.join(data, "issues.json")
+
+        def stamp():
+            s = os.stat(path)
+            return s.st_ino, s.st_mtime_ns, open(path, "rb").read()
+        for extra in (None, "issue-tracker-pmcc-team"):                                     # 다른 자리 한 곳 · 두 곳
+            if extra:
+                self.seed(extra, ["또 옛 일"])
+            before = stamp()
+            msg = self.session_start(root, self.env(root, data))
+            self.assertNotIn("옮겨 왔습니다", msg)
+            self.assertNotIn("다른 기록 자리", msg)
+            self.assertEqual(stamp(), before, extra)
+
+    def test_forgotten_notice_is_always_the_first_line(self):
+        """검증 발견: 옮겨 온 기록에 모양이 틀린 이슈가 있으면 「건너뛰었습니다」가 첫 줄을 차지해 잊힘 알림이 둘째 줄로 밀렸다.
+        잊힘 알림은 언제나 첫 줄이다(옮긴 기록의 틀린 이슈 · 예전에 깨진 파일 · 옮김 안내가 함께 있어도)."""
+        root = self.cache_root()
+        data = os.path.join(self.cfg, "plugins", "data", "issue-tracker-claude-issue-tracker")
+        src = self.seed("issue-tracker-inline", ["옛 일"], now="2026-11-01T03:00:00+00:00")
+        raw = json.load(open(os.path.join(src, "issues.json"), encoding="utf-8"))
+        raw["issues"]["9"] = {"code": "Z"}
+        json.dump(raw, open(os.path.join(src, "issues.json"), "w", encoding="utf-8"), ensure_ascii=False)
+        os.makedirs(data)
+        with open(os.path.join(data, "issues.json.broken-20261101000000"), "w") as fh:
+            fh.write("{깨짐")
+        msg = self.session_start(root, self.env(root, data))
+        lines = msg.split("\n")
+        self.assertTrue(lines[0].startswith("이슈 추적기: 잊혀진 1"), lines)
+        self.assertIn("건너뛰었습니다", msg)
+        self.assertIn("옮겨 왔습니다", msg)
+        self.assertIn("예전에 읽지 못한 저장 파일", msg)
+
 
 class PluginFiles(unittest.TestCase):
     def test_manifest_and_mcp_config(self):
@@ -864,6 +964,46 @@ class PluginFiles(unittest.TestCase):
         new = open(os.path.join(d, "new.md"), encoding="utf-8").read()          # PM 폴더에서 거절되면 다른 길로 만들지 않게
         self.assertIn("PMCC 이슈", new)
         self.assertIn("다른 길로 만들지 않", new)
+
+    def test_temp_folders_only_through_support(self):
+        """검증 발견: 시험이 한 번 돌 때마다 운영체제 임시 폴더에 it-* 폴더 80개를 남겼다(58,613개 쌓임).
+        임시 폴더는 support.tmpdir 로만 만든다(끝나면 지움) — 시험 파일에서 mkdtemp 를 바로 부르지 않는다."""
+        for f in sorted(os.listdir(HERE)):
+            if f.endswith(".py") and f != "support.py":
+                src = open(os.path.join(HERE, f), encoding="utf-8").read()
+                for needle in ("mk" "dtemp(", "mk" "stemp("):                                  # 이 줄 자신에 걸리지 않게 나눠 씀
+                    self.assertNotIn(needle, src, f)
+
+    def test_team_screen_texts_follow_the_tone_rules(self):
+        """팀원이 읽는 화면 글(알림·목록·카드·거절·명령 메뉴 설명·도구 설명·플러그인 설명)에 줄표 「—」와 쓰지 않기로 한 낱말
+        (「나무」 → 메인 이슈 · 「잊힌」 → 잊혀진 · 「살아 있는」 → 진행 중인)이 없다(말투 정본 기호 1 · 낱말 14).
+        코드 안의 글자(설명 주석 제외)를 모두 본다. vendor/ 는 PM 이슈 파일을 읽는 규칙의 사본이라 뺀다."""
+        import ast
+        banned = ("—", "나무", "잊힌", "살아 있")
+        hits = []
+        files = [os.path.join(PLUGIN, "bin", "issue-tracker"), os.path.join(PLUGIN, "hooks", "hook.py"),
+                 os.path.join(PLUGIN, "mcp", "server.py")]
+        for root, dirs, names in os.walk(os.path.join(PLUGIN, "lib")):
+            dirs[:] = [d for d in dirs if d not in ("vendor", "__pycache__")]
+            files += [os.path.join(root, n) for n in names if n.endswith(".py")]
+        for f in files:
+            tree = ast.parse(open(f, encoding="utf-8").read())
+            docs = set()
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body \
+                        and isinstance(node.body[0], ast.Expr) and isinstance(getattr(node.body[0], "value", None), ast.Constant):
+                    docs.add(id(node.body[0].value))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
+                    for w in banned:
+                        if w in node.value:
+                            hits.append("%s:%d %s %r" % (os.path.relpath(f, PLUGIN), node.lineno, w, node.value[:50]))
+        for f in ("issues.md", "new.md"):
+            src = open(os.path.join(PLUGIN, "commands", f), encoding="utf-8").read()
+            hits += ["commands/%s %s" % (f, w) for w in banned if w in src]
+        man = json.load(open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"), encoding="utf-8"))
+        hits += ["plugin.json %s" % w for w in banned if w in man["description"]]
+        self.assertEqual(hits, [])
 
     def test_no_outside_imports(self):
         """표준 라이브러리만 — 네트워크 모듈도 없다."""

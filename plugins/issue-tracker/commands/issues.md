@@ -1,5 +1,5 @@
 ---
-description: 이슈 추적기 — 이 폴더의 메인 → 서브 → 엑스트라 나무와 잊힌 이슈를 보여 줍니다 (all 을 붙이면 모든 폴더)
+description: 이슈 추적기. 이 폴더의 메인 이슈와 그 아래 이슈들, 잊혀진 이슈를 보여 줍니다 (all 을 붙이면 모든 폴더)
 argument-hint: [all]
 disable-model-invocation: true
 ---

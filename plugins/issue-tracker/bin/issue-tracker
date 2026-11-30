@@ -7,9 +7,10 @@
   issue-tracker view [--all] [--here]             # 사람이 보는 한 화면(모든 폴더 · --here 면 이 폴더만)
   issue-tracker export [--json 파일] [--js 파일] [--key 이름]   # 4판 창이 읽는 자료
   issue-tracker notice                            # 잊혀진·잊혀져가는 한 줄
-  issue-tracker adopt <다른 기록 폴더>              # 그 폴더의 이슈를 지금 자리로(지금 자리가 비었을 때만 · 원본은 그대로)
+  issue-tracker adopt [<이름 또는 폴더>]            # 이름 없이: 고를 곳 목록 · 이름(같은 기록 자리 아래) 또는 폴더: 그 이슈를 지금 자리로
+                                                  # (지금 자리가 비었을 때만 · 원본은 그대로)
 기록 자리: ISSUE_TRACKER_DATA → CLAUDE_PLUGIN_DATA → 장터 설치본 자리에서 계산 → <설정 폴더>/plugins/data/issue-tracker*/ (lib/issues_core.resolve_data_dir)
-종료 코드: 0 성공 · 2 잘못된 입력 또는 PM 폴더(pmcc-core)에서 new·set · 3 고를 것이 있음(살아 있는 서브)
+종료 코드: 0 성공 · 2 잘못된 입력 또는 PM 폴더(pmcc-core)·다른 곳에 연결된 폴더에서 new·set · 3 고를 것이 있음(진행 중인 서브)
 """
 import argparse
 import json
@@ -18,7 +19,9 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib", "connect"))
 import issues_core as ic  # noqa: E402
+import registry  # noqa: E402
 
 
 def main(argv=None):
@@ -48,7 +51,7 @@ def main(argv=None):
     e.add_argument("--here", action="store_true")
     sub.add_parser("notice")
     ad = sub.add_parser("adopt")
-    ad.add_argument("src")
+    ad.add_argument("src", nargs="?")
     ns = ap.parse_args(argv)
     if not ns.cmd:
         ns = ap.parse_args(["view"])
@@ -68,8 +71,8 @@ def main(argv=None):
         if db.get("skipped"):
             lines.append(ic.skipped_text(len(db["skipped"]), store.path))
         return lines
-    if ns.cmd in ("new", "set"):          # PM 폴더에서는 만들거나 바꾸지 않는다 — Claude 가 Bash 로 부르는 우회로까지 닫는다(검증 r5)
-        refusal = ic.pm_refusal(os.environ.get("CLAUDE_PROJECT_DIR"), os.getcwd())
+    if ns.cmd in ("new", "set"):          # PM 폴더·다른 곳에 연결된 폴더에서는 만들거나 바꾸지 않는다(Bash 우회로 · 검증 r5 · 시제품 신고)
+        refusal = registry.write_refusal(store.dir, os.environ.get("CLAUDE_PROJECT_DIR"), os.getcwd())
         if refusal:
             print(refusal, file=sys.stderr)
             return 2
@@ -88,8 +91,8 @@ def main(argv=None):
                 it, ch = ic.update_issue(db, ns.code, at, status=ns.status, title=ns.title, subs=ns.subs,
                                          detach=ns.detach, until=ns.until)
                 snap = dict(it)
-            print("[%s] %s 「%s」 — %s (지금 %s)" % (snap["code"], snap["code"], snap["title"],
-                                                ", ".join(ch) or "바뀐 것 없음", snap["st"]))
+            print("[%s] %s 「%s」: %s (지금 %s)" % (snap["code"], snap["code"], snap["title"],
+                                               ", ".join(ch) or "바뀐 것 없음", snap["st"]))
             if store.moved_aside:
                 print(ic.broken_text(store.moved_aside, moved=True), file=sys.stderr)
         elif ns.cmd == "list":
@@ -111,16 +114,21 @@ def main(argv=None):
             if not ns.json and not ns.js:
                 print(json.dumps(tj, ensure_ascii=False, indent=1))
             else:
-                print("내보냄: 진행 중인 나무 %d · 끝난 나무 %d" % (len(tj["trees"]), len(tj["finished_trees"])))
+                print("내보냄: 진행 중인 메인 이슈 %d · 끝난 메인 이슈 %d" % (len(tj["trees"]), len(tj["finished_trees"])))
         elif ns.cmd == "adopt":           # 다른 기록 자리의 이슈를 지금 자리로(지금 자리가 비었을 때만 · 원본은 그대로)
+            cli = os.path.realpath(__file__)
+            if not ns.src:                # 다시 보는 길: 첫 화면 안내는 한 번만 뜬다(검증 결함 2)
+                print(ic.stores_list_text(ic.other_stores(store.dir), cli))
+                return 0
+            src = ic.adopt_source(store.dir, ns.src)   # 안내에 적힌 이름 그대로 받는다(검증 결함 1)
             with store.tx() as db:
-                n = ic.adopt_records(db, ns.src, at)
-            print(ic.adopted_text(n, ns.src))
+                n = ic.adopt_records(db, src, at)
+            print(ic.adopted_text(n, src))
         elif ns.cmd == "notice":
             db, broken = store.load_checked()
             for line in health(db, broken):
                 print(line)
-            print(ic.notice(db, at) or "잊힌 이슈 없음")
+            print(ic.notice(db, at) or "잊혀진·잊혀져가는 이슈 없음")
     except ic.NeedsDecision as e:
         print(str(e))
         return 3

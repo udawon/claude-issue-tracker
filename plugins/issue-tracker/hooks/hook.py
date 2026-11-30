@@ -1,26 +1,33 @@
 #!/usr/bin/env python3
 """issue-tracker 훅 — 어떤 경우에도 종료 0 이고, 훅이 깨져도 사용자 작업을 막지 않는다. python3.9 호환 · 표준 라이브러리만.
-막는 것은 하나뿐: PM 폴더에서 이 추적기로 이슈를 만들거나 바꾸는 도구 호출(아래 PreToolUse).
+막는 것은 하나뿐: PM 폴더 · 다른 곳에 연결된 폴더에서 이 추적기로 이슈를 만들거나 바꾸는 도구 호출(아래 PreToolUse).
 
-  SessionStart      : 첫 줄 알림(systemMessage · 사용자 화면용) — 저장 파일이 깨졌으면 원본 자리 / 옮겨 둔 원본이
-                      남아 있으면 그 자리 / 건너뛴 이슈 수 / 처음이면 안내 / 잊혀진·잊혀져가는 이슈
+  SessionStart      : 첫 줄 알림(systemMessage · 사용자 화면용). 첫 줄은 언제나 잊혀진·잊혀져가는 이슈 알림 자리다.
+                      그다음 처음 안내(설치 뒤 한 번) · 처음 켠 폴더의 연결 카드(lib/connect/onboard · 고를 것이 있을 때 한 번) ·
+                      저장 파일이 깨졌으면 원본 자리 /
+                      옮겨 둔 원본이 남아 있으면 그 자리 / 건너뛴 이슈 수 / 처음이면 안내 / 옮겨 온 기록 / 자동 허용 이야기
                       + 이 폴더의 열린 이슈(additionalContext · 모델용 · GUIDE 에 start 가 있으면 지시문도)
-  UserPromptSubmit  : (GUIDE 에 turn 이 있을 때만) 짧은 알림 + 이 폴더의 열린 이슈. 파일은 읽기만 한다
+  UserPromptSubmit  : 따라가기 신호(follow.json · 사람 말일 때만 · PM 폴더에서도) · 연결 카드에 대한 짧은 답(번호·예·나중에)을
+                      훅이 받아 정함 · (GUIDE 에 turn 이 있을 때만) 짧은 알림 + 이 폴더의 열린 이슈
   PreToolUse        : 이 플러그인의 도구(issue_new·issue_update·issue_list)만 승인 창 없이 허용
                       (ISSUE_TRACKER_AUTOALLOW 가 0·false·off·no 면 아무것도 안 함 → 평소처럼 승인 창)
                       같은 이름의 다른 서버가 보이거나, 훅을 띄운 claude 명령줄을 못 읽으면 허용하지 않는다(막는 쪽)
-                      PM 폴더에서는 허용하지 않는다: issue_new·issue_update 는 거절(deny · 까닭을 모델에게), issue_list 는
-                      평소 승인 창. 자동 허용 끄기 설정과 상관없다(검증 r5 · PMCC 이슈 만들기의 우회로가 되지 않게)
-훅은 「마지막 손댐」을 옮기지 않는다 — 옮기는 것은 도구 서버가 이슈를 실제로 다룰 때뿐이다(5단계).
-pmcc-core 의 PM 폴더(.pmcc/config.json)에서는 세션 시작·매 턴에 아무 말도 하지 않는다(팀원 배포 준비 — 「이슈」 체계가 둘이 되지 않게).
-남기는 것 없음: 훅이 쓰는 것은 처음 안내 시각(welcomed) · 깨진 파일 옮기기 · 지금 기록이 비었을 때 다른 자리 기록 한 곳을 옮겨 오기(원본은 그대로)뿐. 프롬프트·세션 번호·경로는 남기지 않는다.
+                      PM 폴더 · 다른 곳에 연결된 폴더에서는 허용하지 않는다: issue_new·issue_update 는 거절(deny · 까닭을 모델에게),
+                      issue_list 는 평소 승인 창. 자동 허용 끄기 설정과 상관없다(검증 r5 · 우회로가 되지 않게)
+훅은 「마지막 손댐」을 옮기지 않는다. 옮기는 것은 도구 서버가 이슈를 실제로 다룰 때와, 연결 카드에 「예」로 답해 이슈를 만들 때뿐이다.
+pmcc-core 의 PM 폴더(.pmcc/config.json)와 다른 곳에 연결된 폴더에서는 세션 시작·매 턴에 아무 말도 하지 않는다(「이슈」 체계가 둘이 되지 않게).
+남기는 것: 처음 안내 시각 · 깨진 파일 옮기기 · 다른 자리 기록 한 곳을 옮겨 오기(원본은 그대로) · 알린 다른 기록 자리 이름 ·
+연결 기억(connections.json) · 따라가기 신호(follow.json · 폴더 열쇠와 이름만). 프롬프트·세션 번호는 남기지 않는다.
+연결 부분(lib/connect)을 못 읽어도 원래 기능(알림·도구 허용·PM 폴더 거절)은 돈다.
 """
 import json
 import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+LIB = os.path.join(os.path.dirname(HERE), "lib")
+sys.path.insert(0, LIB)
+sys.path.insert(0, os.path.join(LIB, "connect"))
 
 
 def out(obj):
@@ -30,6 +37,13 @@ def out(obj):
 def own_tool(name):
     import issues_core as ic
     return isinstance(name, str) and name.startswith(ic.TOOL_PREFIX) and name[len(ic.TOOL_PREFIX):] in ic.TOOL_NAMES
+
+
+def _connect(name):
+    try:
+        return __import__(name)
+    except Exception:  # noqa: BLE001 — 연결 부분이 깨져도 원래 기능은 돈다
+        return None
 
 
 def main():
@@ -47,9 +61,27 @@ def main():
     status_mode = env.get("ISSUE_TRACKER_STATUS", "tell")
     tools = env.get("ISSUE_TRACKER_TOOLS", "mcp")
     at = ic.now(env)
-
-    project_dir = env.get("CLAUDE_PROJECT_DIR") or (p.get("cwd") if isinstance(p.get("cwd"), str) else None)
+    cwd = p.get("cwd") if isinstance(p.get("cwd"), str) else None
+    project_dir = env.get("CLAUDE_PROJECT_DIR") or cwd
     user_config = os.path.join(env.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~"), ".claude.json")
+    data_dir = ic.resolve_data_dir(env)
+    reg, ob, fol = _connect("registry"), _connect("onboard"), _connect("follow")
+
+    def elsewhere():
+        """이 폴더가 이 추적기 기록이 아닌 다른 곳(PM 이슈 파일·Mindshare·md 폴더·GitHub…)에 연결돼 있으면 그 이름."""
+        try:
+            return reg.connected_label(data_dir, project_dir) if reg and project_dir else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def write_refusal():
+        starts = (env.get("CLAUDE_PROJECT_DIR"), cwd)
+        try:
+            if reg:
+                return reg.write_refusal(data_dir, *starts)
+        except Exception:  # noqa: BLE001 — 연결 부분이 깨져도 PM 폴더 거절은 지킨다
+            pass
+        return ic.pm_refusal(*starts)
 
     def autoallow_block():
         """자동 허용을 막을 까닭(사용자에게 보일 글) 또는 None. 띄운 claude 를 못 읽으면 막는다(팀원 배포 준비 검증 ⓑ)."""
@@ -60,36 +92,69 @@ def main():
                                     own_root=os.path.dirname(HERE))
         return ic.same_name_text(hits) if hits else None
 
+    if event == "UserPromptSubmit" and fol:   # 창이 따라갈 신호: PM 폴더·연결된 폴더에서도 남긴다(사람 말일 때만)
+        try:
+            if fol.record(data_dir, p, env) and project_dir and ob:
+                ob.ensure_owned(data_dir, project_dir)
+        except Exception:  # noqa: BLE001
+            pass
+    if event == "SessionStart" and project_dir and not p.get("agent_type") and ob:
+        try:                              # PM·Mindshare 표시 폴더는 아래에서 조용히 끝나므로 연결만 먼저 적어 둔다
+            ob.ensure_owned(data_dir, project_dir)
+        except Exception:  # noqa: BLE001
+            pass
+
     if event == "PreToolUse":
         name = p.get("tool_name")
         if own_tool(name):
-            refusal = ic.pm_refusal(env.get("CLAUDE_PROJECT_DIR"), p.get("cwd") if isinstance(p.get("cwd"), str) else None)
-            if refusal:                   # PM 폴더 — 만들기·바꾸기는 거절(까닭이 모델에게 간다), 보기는 평소 승인 창(검증 r5)
+            refusal = write_refusal()
+            if refusal:                   # PM 폴더·다른 곳에 연결된 폴더: 만들기·바꾸기는 거절(까닭이 모델에게 간다), 보기는 평소 승인 창
                 if name[len(ic.TOOL_PREFIX):] in ic.WRITE_TOOLS:
                     out({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                 "permissionDecisionReason": refusal}})
                 return
         if ic.autoallow_on(env) and own_tool(name):
             why = autoallow_block()
-            if why:                       # 같은 이름의 다른 서버가 받을 수 있다 — 허용하지 않고 평소 승인 창으로(5단계 실측)
+            if why:                       # 같은 이름의 다른 서버가 받을 수 있다: 허용하지 않고 평소 승인 창으로(5단계 실측)
                 out({"systemMessage": why})
                 return
             out({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                         "permissionDecisionReason": "이슈 추적기 자기 도구(이 컴퓨터 안 기록만 바꿈)"}})
         return
 
-    if ic.pm_folder(project_dir):        # pmcc-core 의 PM 폴더 — 「이슈」 체계가 둘이 되지 않게 아무 말도 안 한다(만들기·바꾸기는 도구 서버도 거절)
+    if ic.pm_folder(project_dir):        # pmcc-core 의 PM 폴더: 「이슈」 체계가 둘이 되지 않게 아무 말도 안 한다
+        return
+    if event == "SessionStart" and p.get("agent_type"):          # 담당 세션에서는 조용히
         return
 
-    store = ic.Store(ic.resolve_data_dir(env))
-    proj = ic.proj_name(p.get("cwd"))
+    store = ic.Store(data_dir)
+    proj = ic.proj_name(cwd)
+
+    def creator(_data_dir, pj, titles, _now):
+        """연결 카드에 「예」: 제안한 후보를 이 컴퓨터 기록에 메인 이슈로 만든다(issues_core 하나로 · 저장소에는 파일을 안 만든다)."""
+        made = []
+        with store.tx() as db:
+            for t in titles:
+                it, _ = ic.new_issue(db, t, at, proj=pj)
+                made.append("%s 「%s」" % (it["code"], it["title"]))
+        return made
 
     if event == "SessionStart":
-        if p.get("agent_type"):          # 담당 세션에서는 조용히
+        card_system = card_context = None
+        if ob and project_dir:
+            try:
+                names = {ic.proj_name(cwd), ic.proj_name(reg.project_root(project_dir)) if reg else None} - {None, ""}
+                tracked = any(it.get("proj") in names for it in store.load()["issues"].values() if isinstance(it, dict))
+                ob_res = ob.session_start(data_dir, project_dir, env, p.get("session_id"), tracked=tracked)
+                if ob_res and ob_res.get("system"):
+                    card_system, card_context = ob_res["system"], ob_res.get("context")
+            except Exception:  # noqa: BLE001
+                card_system = card_context = None
+        if elsewhere():                   # 그 폴더를 맡은 곳이 따로 있다(연결함): PM 폴더처럼 조용히
             return
-        lines, welcomed = [], False
+        head, rest, welcomed = [], [], False
         snap, broken = store.load_checked()
-        moved_in = ""                     # 다른 자리에 갈려 쓰인 기록(옛 판 · 설치 방식 바뀜) — 지금 자리가 비었을 때만 한 번 옮겨 온다
+        moved_in = ""                     # 다른 자리에 갈려 쓰인 기록(옛 판 · 설치 방식 바뀜): 지금 자리가 비었을 때만
         if not broken and not snap["issues"] and not snap.get("skipped"):
             others = ic.other_stores(store.dir)
             if len(others) == 1:
@@ -99,44 +164,55 @@ def main():
                             moved_in = ic.adopted_text(ic.adopt_records(db, others[0][0], at), others[0][0])
                             db["welcomed"] = db.get("welcomed") or ic.iso(at)
                         snap = json.loads(json.dumps(db))
-                except Exception:
+                except Exception:  # noqa: BLE001
                     moved_in = ""
-            elif others:                  # 여러 곳이면 고르지 않는다 — 사람이 터미널 명령으로 고른다
+            elif others and snap.get("stores_told") != ic.store_names(others):
+                # 여러 곳이면 고르지 않는다(사람이 터미널 명령으로 고른다). 한 번 알린 목록은 다시 알리지 않는다(검증 결함 2)
                 moved_in = ic.stores_choice_text(others, os.path.join(os.path.dirname(HERE), "bin", "issue-tracker"))
-        if broken:                        # 깨진 파일 — 옆에 옮겨 두고 빈 목록으로. 새 설치 안내로 덮지 않는다(5단계)
+                try:
+                    with store.tx() as db:
+                        if not db["issues"] and not db.get("skipped"):
+                            db["stores_told"] = ic.store_names(others)
+                        snap = json.loads(json.dumps(db))
+                except Exception:  # noqa: BLE001
+                    pass
+        if broken:                        # 깨진 파일: 옆에 옮겨 두고 빈 목록으로. 새 설치 안내로 덮지 않는다(5단계)
             where = store.path
             try:
                 with store.tx() as db:
                     db["welcomed"] = db.get("welcomed") or ic.iso(at)
                     snap = json.loads(json.dumps(db))
                 where = store.moved_aside or store.path
-            except Exception:
+            except Exception:  # noqa: BLE001
                 pass
-            lines.append(ic.broken_text(where, moved=where != store.path))
+            rest.append(ic.broken_text(where, moved=where != store.path))
         elif not os.path.exists(store.path) or (not snap["issues"] and not snap.get("skipped") and not snap.get("welcomed")):
-            with store.tx() as db:        # 처음 세션에 파일을 만들어 둔다(터미널 명령이 같은 자리를 찾게) — 그 뒤로는 읽기만
+            with store.tx() as db:        # 처음 세션에 파일을 만들어 둔다(터미널 명령이 같은 자리를 찾게). 그 뒤로는 읽기만
                 if not db["issues"] and not db.get("welcomed"):
                     db["welcomed"] = ic.iso(at)
-                    lines.append(ic.WELCOME)
+                    rest.append(ic.WELCOME)
                     welcomed = True
                 snap = json.loads(json.dumps(db))
         if p.get("source") != "compact":  # 대화 중 요약(compact) 때는 알림을 되풀이하지 않는다
-            old = [b for b in store.backups() if b != store.moved_aside]
-            if old:
-                lines.append(ic.backups_text(old))
-            if snap.get("skipped"):
-                lines.append(ic.skipped_text(len(snap["skipped"]), store.path))
             if not welcomed:
                 n = ic.notice(snap, at)
-                if n:
-                    lines.append(n)
-            if moved_in:                  # 잊힘 알림 다음 — 첫 줄은 잊힌 이슈 알림 자리
-                lines.append(moved_in)
+                if n:                     # 첫 줄은 언제나 잊힘 알림(검증 발견: 건너뛴 이슈 알림이 첫 줄을 빼앗았다)
+                    head.append(n)
+            old = [b for b in store.backups() if b != store.moved_aside]
+            if old:
+                rest.append(ic.backups_text(old))
+            if snap.get("skipped"):
+                rest.append(ic.skipped_text(len(snap["skipped"]), store.path))
+            if moved_in:
+                rest.append(moved_in)
             why = autoallow_block() if ic.autoallow_on(env) else None
-            if why:                       # 자동 허용 이야기는 맨 끝 — 첫 줄은 잊힌 이슈 알림 자리
-                lines.append(why)
+            if why:                       # 자동 허용 이야기는 맨 끝
+                rest.append(why)
         elif moved_in:
-            lines.append(moved_in)
+            rest.append(moved_in)
+        if card_system:                   # 연결 카드: 잊힘 알림과 처음 안내 다음(카드 끝의 물음이 묻히지 않게 다른 줄보다 앞)
+            rest.insert(rest.index(ic.WELCOME) + 1 if ic.WELCOME in rest else 0, card_system)
+        lines = head + rest
         res = {}
         if lines:
             res["systemMessage"] = "\n".join(lines)
@@ -146,14 +222,27 @@ def main():
         elif snap["issues"] and ("mcp" in places or "turn" in places):
             res["hookSpecificOutput"] = {"hookEventName": "SessionStart",
                                          "additionalContext": ic.open_list_text(snap, at, proj)}
+        if card_context:
+            hso = res.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart", "additionalContext": ""})
+            hso["additionalContext"] = (card_context + "\n\n" + hso.get("additionalContext", "")).strip()
         if res:
             out(res)
         return
 
-    if event == "UserPromptSubmit":       # 읽기만 — 말을 했다고 손댄 날을 옮기지 않는다(5단계 검증 축 6)
+    if event == "UserPromptSubmit":       # 손댄 날은 옮기지 않는다(말을 했다고 옮기지 않음 · 5단계 검증 축 6)
+        prompt = p.get("prompt") if isinstance(p.get("prompt"), str) else ""
+        if ob and project_dir:
+            try:
+                ans = ob.user_prompt(data_dir, project_dir, env, p.get("session_id"), prompt, creator=creator)
+            except Exception:  # noqa: BLE001
+                ans = None
+            if ans and ans.get("context"):
+                out({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ans["context"]}})
+                return
+        if elsewhere():
+            return
         if "turn" not in places:
             return
-        prompt = p.get("prompt") if isinstance(p.get("prompt"), str) else ""
         if prompt.lstrip().startswith(ic.NOT_HUMAN_PREFIX):
             return
         ctx = ic.reminder_text(store.load(), at, proj, status_mode, tools, full="start" not in places and "mcp" not in places)

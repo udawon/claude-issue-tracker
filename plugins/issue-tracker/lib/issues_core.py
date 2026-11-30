@@ -7,7 +7,9 @@ ISS-2026-11-30-issue-tracker-plugin 4단계 시제품(운영 코드 아님).
   이슈마다 = 번호(n · 자리 번호 code) · 시각(t0 만든 · t1 마지막 손댐 · end 끝낸 · det 떼어 낸) · 제목(200자) ·
              상태(st · 보류면 hold = 무엇을 기다리나: until=parent|날짜|없음 · sat=조건이 채워진 시각) ·
              부모(pa) · 폴더 이름(proj — 경로 아님) · 자식 번호를 매긴 수(kids)
-  그 밖 = welcomed(처음 안내를 띄운 시각) — 세션 번호는 남기지 않는다(5단계에서 focus 를 없앴다)
+  그 밖 = welcomed(처음 안내를 띄운 시각) · adopted(옮겨 온 기록 자리 이름·시각) · stores_told(첫 화면에 알린 다른 기록 자리
+         이름들 · 같은 목록이면 다시 알리지 않는다) — 세션 번호는 남기지 않는다(5단계에서 focus 를 없앴다)
+  연결 기억(connections.json · lib/connect/registry)과 따라가기 신호(follow.json · lib/connect/follow)는 같은 자리의 다른 파일
   저장하지 않는 것 = 프롬프트 원문 · 도구 출력 · 대화 본문 · 경로 · 세션 번호
   「마지막 손댐」(t1)은 도구로 그 이슈를 실제로 다룰 때만 옮긴다 — 만들기 · 상태·제목 바꾸기 · 같은 일 다시 꺼내기.
   서브·엑스트라를 다루면 그 위 열린 이슈도 다룬 것으로 센다(목록 보기는 아님 · 팀원 배포 준비 검증).
@@ -77,7 +79,7 @@ class NeedsDecision(TrackerError):
         self.issue, self.live = issue, live
         names = " · ".join("%s 「%s」(%s)" % (i["code"], i["title"], i["st"]) for i in live)
         super().__init__(
-            "%s 밑에 아직 살아 있는 서브가 %d개 있습니다: %s. 사용자에게 고르게 하세요 — "
+            "%s 밑에 아직 진행 중인 서브가 %d개 있습니다: %s. 사용자에게 고르게 하세요. "
             "① 같이 끝냄(subs=close) ② 따로 떼어 냄(subs=detach · 홑 이슈로 올림) ③ 메인을 끝내지 않음."
             % (issue["code"], len(live), names))
 
@@ -533,7 +535,7 @@ def launch_info(limit=3):
 
 
 def same_name_text(hits):
-    return ("이슈 추적기: 이름이 같은 다른 도구 서버(%s)가 설정돼 있어 이슈 도구를 승인 없이 허용하지 않습니다 — %s. "
+    return ("이슈 추적기: 이름이 같은 다른 도구 서버(%s)가 설정돼 있어 이슈 도구를 승인 없이 허용하지 않습니다. 설정된 곳: %s. "
             "그 서버를 지우거나 이름을 바꾸면 다시 자동으로 허용합니다." % (SERVER_KEY, " · ".join(hits)))
 
 
@@ -830,7 +832,7 @@ def new_issue(db, title, at, parent=None, proj=None, later=False, until=None):
     if parent not in (None, ""):
         p = _need(db, parent)
         if p["st"] in CLOSED:
-            raise TrackerError("%s 「%s」는 이미 %s 상태입니다 — 홑 이슈로 만들거나 그 이슈를 다시 여세요."
+            raise TrackerError("%s 「%s」는 이미 %s 상태입니다. 홑 이슈로 만들거나 그 이슈를 다시 여세요."
                                % (p["code"], p["title"], p["st"]))
         pa = p["n"]
     key = _norm_key(t)
@@ -1132,12 +1134,19 @@ def tree_json(db, at, proj=None, height_px=500):
 
 def trees_js(tree, key="plugin"):
     """4판 창이 file:// 로 읽게 — 이미 있는 window.ISSUE_TREES 를 지우지 않고 덧붙인다."""
-    return ("// 이슈 추적기 플러그인 내보내기 — 손으로 고치지 않는다\n"
+    return ("// 이슈 추적기 플러그인 내보내기: 손으로 고치지 않는다\n"
             "window.ISSUE_TREES = Object.assign(window.ISSUE_TREES||{}, %s);\n"
             % json.dumps({key: tree}, ensure_ascii=False))
 
 
 # ─── 글 ───────────────────────────────────────────────────────
+def forgotten_parts(states, nums):
+    """[잊혀진 a · 잊혀져가는 b] 글 조각(0 인 것은 뺌). 머리 줄·다른 폴더 줄·첫 줄 알림이 같은 꼴을 쓴다."""
+    gone = sum(1 for n in nums if states[n]["state"] == V_GONE)
+    fading = sum(1 for n in nums if states[n]["state"] == V_FADING)
+    return (["%s %d" % (V_GONE, gone)] if gone else []) + (["%s %d" % (V_FADING, fading)] if fading else [])
+
+
 def _label(st):
     return "%s %d일" % (st["state"], st["days"]) if st["state"] in FORGOTTEN else st["state"]
 
@@ -1170,8 +1179,8 @@ def _others_line(db, states, proj, hint):
     rest = [it for it in db["issues"].values() if it.get("proj") != proj and states[it["n"]]["state"] != V_DONE]
     if not rest:
         return None
-    forg = sum(1 for it in rest if states[it["n"]]["state"] in FORGOTTEN)
-    return "다른 폴더: 열린 이슈 %d%s · 모두 보기: %s" % (len(rest), " · 잊힌 이슈 %d" % forg if forg else "", hint)
+    parts = forgotten_parts(states, [it["n"] for it in rest])
+    return "다른 폴더: 진행 중인 이슈 %d%s · 모두 보기: %s" % (len(rest), "".join(" · " + x for x in parts), hint)
 
 
 def text_view(db, at, show_all=False, budget=30, proj=None, others_hint="/issue-tracker:issues all"):
@@ -1180,10 +1189,9 @@ def text_view(db, at, show_all=False, budget=30, proj=None, others_hint="/issue-
     if not cards and not finished:
         return "이슈 추적기\n" + START_HINT + ("\n" + others if others else "")
     cards.sort(key=lambda c: (0 if c["forgotten"] else 1))         # 잊힘이 든 나무 먼저(확정 10번 ㉡) · 안에서는 최근 순
-    n_forg = sum(len(c["forgotten"]) for c in cards)
     n_open = sum(1 for c in cards for n in c["nums"] if states[n]["state"] != V_DONE)
-    out = ["이슈 추적기 · %s 기준 · 진행 중인 이슈 %d%s" % (local_date(at), n_open,
-                                                   " · 잊힌 이슈 %d" % n_forg if n_forg else "")]
+    parts = forgotten_parts(states, [n for c in cards for n in c["forgotten"]])
+    out = ["이슈 추적기 · %s 기준 · 진행 중인 이슈 %d%s" % (local_date(at), n_open, "".join(" · " + x for x in parts))]
     if not cards:
         out.append("진행 중인 이슈가 없습니다.")
     body = []
@@ -1204,7 +1212,7 @@ def text_view(db, at, show_all=False, budget=30, proj=None, others_hint="/issue-
         out.extend(b)
     if finished:
         shown = finished if show_all else finished[:5]
-        out.append("끝난 나무 %d개%s" % (len(finished), "" if show_all or len(finished) <= 5 else " · 최근 5개 (--all 로 전부)"))
+        out.append("끝난 메인 이슈 %d개%s" % (len(finished), "" if show_all or len(finished) <= 5 else " · 최근 5개 (--all 로 전부)"))
         for c in shown:
             for it, d in (c["sub"] if show_all else c["sub"][:1]):
                 out.append("  " + _line(it, d, states[it["n"]]))
@@ -1217,7 +1225,7 @@ def model_list(db, at, proj=None, show_all=False):
     """Claude 에게 돌려줄 짧은 목록 — 이 폴더의 열린 나무(show_all 이면 전부)."""
     states, cards, finished = _cards(db, at, None if show_all else proj)
     if not cards and not (show_all and finished):
-        return "열린 이슈 없음" + (" (이 폴더 %s)" % proj if proj else "")
+        return "진행 중인 이슈 없음" + (" (이 폴더 %s)" % proj if proj else "")
     out = []
     for c in cards + (finished if show_all else []):
         for it, d in c["sub"]:
@@ -1244,16 +1252,10 @@ def notice(db, at, limit=2):
     if not forg:
         return None
     forg.sort(key=lambda i: (0 if states[i["n"]]["state"] == V_GONE else 1, -states[i["n"]]["days"], i["n"]))
-    gone = sum(1 for i in forg if states[i["n"]]["state"] == V_GONE)
-    fading = len(forg) - gone
-    parts = []
-    if gone:
-        parts.append("잊혀진 %d" % gone)
-    if fading:
-        parts.append("잊혀져가는 %d" % fading)
+    parts = forgotten_parts(states, [i["n"] for i in forg])
     names = " · ".join("%s %s(%s)" % (i["code"], i["title"][:24], _label(states[i["n"]])) for i in forg[:limit])
     more = " 외 %d" % (len(forg) - limit) if len(forg) > limit else ""
-    return "이슈 추적기: %s — %s%s · /issue-tracker:issues" % (" · ".join(parts), names, more)
+    return "이슈 추적기: %s. %s%s. 보기: /issue-tracker:issues" % (" · ".join(parts), names, more)
 
 
 def broken_text(where, moved):
@@ -1268,10 +1270,50 @@ def adopted_text(n, src_dir):
             % (os.path.basename(os.path.normpath(str(src_dir))), n))
 
 
+def store_names(stores):
+    """[(폴더, 이슈 수)] → 폴더 이름들(정렬). 경로가 아니라 이름만 남긴다(「한 번 알림」 표시에 쓴다)."""
+    return sorted(os.path.basename(os.path.normpath(d)) for d, _ in stores)
+
+
+def _stores_listed(stores):
+    return " · ".join("%s(%d개)" % (os.path.basename(os.path.normpath(d)), n) for d, n in stores)
+
+
 def stores_choice_text(stores, cli):
-    names = " · ".join("%s(%d개)" % (os.path.basename(os.path.normpath(d)), n) for d, n in stores)
-    return ("이슈 추적기: 다른 기록 자리 %d곳에 이슈가 있어 어느 것을 옮길지 정하지 않았습니다 — %s. "
-            "옮기려면 터미널에서: python3 \"%s\" adopt \"<자리>\"" % (len(stores), names, cli))
+    """세션 첫 화면에 한 번 띄우는 안내. 「예:」 뒤 명령은 글자 그대로 쳐도 돈다(검증 결함 1: 이름만 보여 주고 전체 경로를 요구했다)."""
+    first = store_names(stores)[0]
+    return ("이슈 추적기: 다른 기록 자리 %d곳에 이슈가 있습니다. %s. 어느 것을 옮길지는 정하지 않았습니다. "
+            "옮기려면 터미널에서 이름 하나를 골라 입력합니다. 예: python3 \"%s\" adopt %s · 다시 보기: python3 \"%s\" adopt"
+            % (len(stores), _stores_listed(stores), cli, first, cli))
+
+
+def stores_list_text(stores, cli):
+    """adopt 를 이름 없이 부를 때 — 고를 곳 목록(첫 화면 안내는 한 번만 뜨므로 다시 보는 길)."""
+    if not stores:
+        return "다른 기록 자리에 이슈가 없습니다."
+    return ("다른 기록 자리 %d곳: %s. 옮기려면: python3 \"%s\" adopt <이름> (지금 자리에 이슈가 없을 때만 · 원래 파일은 그대로 둡니다)"
+            % (len(stores), _stores_listed(stores), cli))
+
+
+def adopt_source(data_dir, given):
+    """adopt 에 준 글 → 옮겨 올 기록 폴더. 이름만 주면(사선 없음) 지금 기록과 같은 자리(plugins/data) 아래에서 먼저 찾는다.
+    지금 쓰는 기록 자리는 거절한다."""
+    g = str(given or "").strip()
+    if not g:
+        raise TrackerError("옮겨 올 기록 자리의 이름을 주세요.")
+    src = g
+    try:
+        me = os.path.realpath(str(data_dir))
+        if "/" not in g and "\\" not in g and g not in (".", ".."):
+            near = os.path.join(os.path.dirname(me), g)
+            if os.path.isdir(near) or os.path.realpath(near) == me:   # 지금 자리 이름은 그 폴더가 아직 없어도 자기 자신
+                src = near
+        same = os.path.realpath(src) == me
+    except (OSError, ValueError):
+        same = False
+    if same:
+        raise TrackerError("지금 쓰는 기록 자리입니다(옮겨 올 곳이 아닙니다): %s" % os.path.basename(os.path.normpath(src)))
+    return src
 
 
 def backups_text(paths):
@@ -1310,10 +1352,10 @@ def guide_text(status_mode="tell", tools="mcp"):
         "[이슈 추적기] 이 사용자는 이슈 추적기 플러그인을 씁니다. 이슈는 사용자가 원할 때만 만듭니다.",
         "1. 만들기: 사용자가 「이슈로 만들어」(비슷한 말 포함)라고 하면 %s 로 메인 이슈를 만든다. 제목은 20자 안팎으로 네가 "
         "짧게 지어 바로 만들고, 번호와 제목을 한 줄로 알린다. 사용자가 제목을 고치면 %s 로 고친다. "
-        "이슈 도구는 직접 부른다 — /issue-tracker:… 명령은 사용자가 치는 것이라 Skill 로 부르지 않는다." % (new, upd),
-        "2. 파생 제안 — 사용자가 꺼낸 일만 묻는다: 지금 다루는 이슈가 있을 때, 사용자가 하겠다·해야 한다·챙겨야 한다고 말한 "
+        "이슈 도구는 직접 부른다. /issue-tracker:… 명령은 사용자가 치는 것이라 Skill 로 부르지 않는다." % (new, upd),
+        "2. 파생 제안(사용자가 꺼낸 일만 묻는다): 지금 다루는 이슈가 있을 때, 사용자가 하겠다·해야 한다·챙겨야 한다고 말한 "
         "별개의 일(다른 대상·다른 결과물·마감이 있는 일·나중에 하겠다는 일)이 나오면 답 끝에 한 번만 묻는다.",
-        "   · 지금 이슈를 하다가 생긴 일(지금 이슈 때문에 알게 된 일 — 범위가 더 넓어도 여기) → "
+        "   · 지금 이슈를 하다가 생긴 일(지금 이슈 때문에 알게 된 일 · 범위가 더 넓어도 여기) → "
         "「\"<짧은 제목>\"을 서브 이슈로 남길까요? (예 / 나중에 / 아니)」 "
         "예 → %s(지금 다루는 이슈가 서브면 그 밑 = 엑스트라) · 나중에 → 같은 방법에 %s 만든다(보류) · 아니 → 만들지 않는다."
         % (sub, later),
@@ -1324,7 +1366,7 @@ def guide_text(status_mode="tell", tools="mcp"):
         "사용자가 지금 이슈의 배경으로 알려 준 사실·수치 / 지금 이슈 안의 단계·세부 작업 / 이미 이슈로 있는 일(%s) / "
         "이미 한 번 물어본 일(아니라고 한 일은 다시 묻지 않는다) / 다루는 이슈가 없는 대화." % lst,
         "3. 상태: " + status_rule,
-        "4. 메인을 끝낼 때 살아 있는 서브가 있으면(도구가 알려 준다) 사용자에게 고르게 한다: ① 같이 끝냄 ② 따로 떼어 냄"
+        "4. 메인을 끝낼 때 진행 중인 서브가 있으면(도구가 알려 준다) 사용자에게 고르게 한다: ① 같이 끝냄 ② 따로 떼어 냄"
         "(홑 이슈로) ③ 메인을 끝내지 않음. 고른 대로 %s 를 준다." % close,
         "5. 끝난 이슈를 다시 하게 되면 진행으로 되돌린다. 이슈 일과 상관없는 질문에는 이 규칙을 말하지 않는다.",
     ])
@@ -1333,7 +1375,7 @@ def guide_text(status_mode="tell", tools="mcp"):
 def reminder_text(db, at, proj, status_mode="tell", tools="mcp", full=False):
     """매 턴 넣는 짧은 알림(UserPromptSubmit). full 이면 지시문 전체를 넣는다."""
     head = guide_text(status_mode, tools) if full else (
-        "[이슈 추적기] 사용자가 꺼낸 일만 묻는다 — 지금 다루는 이슈와 별개로 사용자가 하겠다·챙겨야 한다고 말한 일이 나오면 "
+        "[이슈 추적기] 사용자가 꺼낸 일만 묻는다. 지금 다루는 이슈와 별개로 사용자가 하겠다·챙겨야 한다고 말한 일이 나오면 "
         "답 끝에 한 번만: 지금 이슈를 하다가 생긴 일이면(범위가 더 넓어도) 「\"<짧은 제목>\"을 서브 이슈로 남길까요? "
         "(예 / 나중에 / 아니)」, 지금 이슈와 연결이 없는 다른 업무면 "
         "「\"<짧은 제목>\"을 별도 이슈로 만들까요? (예 / 아니)」. 네가 답에서 꺼낸 제안·배경으로 들은 사실·이미 이슈로 있거나 "

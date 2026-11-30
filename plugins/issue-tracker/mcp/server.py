@@ -2,9 +2,10 @@
 """issue-tracker 도구 서버(MCP · stdio · 줄마다 JSON-RPC 2.0). 표준 라이브러리만 · python3.9 호환 · 네트워크 0.
 
 도구 셋: issue_new · issue_update · issue_list. 기록은 lib/issues_core.Store(이 컴퓨터 안 한 파일)에만 쓴다.
-pmcc-core 의 PM 폴더에서는 issue_new·issue_update 를 거절한다(isError · 까닭 글) — 사람이 /issue-tracker:new 로 불러도
-같은 도구라 서버는 모델 호출과 가를 수 없으므로 똑같이 거절한다. issue_list(보기)는 된다.
-ISSUE_TRACKER_GUIDE 에 mcp 가 있으면 initialize 답의 instructions 에 「파생 제안」 지시문을 싣는다.
+pmcc-core 의 PM 폴더와 다른 곳(PM 이슈 파일·Mindshare·md 폴더·할 일 파일·GitHub)에 연결된 폴더에서는 issue_new·issue_update 를
+거절한다(isError · 까닭 글 · lib/connect/registry.write_refusal). 사람이 /issue-tracker:new 로 불러도 같은 도구라 서버는 모델 호출과
+가를 수 없으므로 똑같이 거절한다. issue_list(보기)는 된다.
+ISSUE_TRACKER_GUIDE 에 mcp 가 있으면 initialize 답의 instructions 에 「파생 제안」 지시문을 싣는다(거절하는 폴더에서는 싣지 않는다).
 ISSUE_TRACKER_DEBUG_DIR 가 있으면(시험 때만) 그 폴더에 쓰는 자리·플러그인 자리·폴더 이름·CLAUDE_PLUGIN_DATA 를 받았는지·환경 변수 이름(값 아님)을 한 줄 적는다.
 """
 import json
@@ -13,7 +14,9 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib", "connect"))
 import issues_core as ic  # noqa: E402
+import registry  # noqa: E402
 
 PROTO_DEFAULT = "2025-06-18"
 
@@ -28,8 +31,8 @@ TOOLS = [
          "until": {"type": "string", "description": "보류를 풀 날짜 YYYY-MM-DD(선택)"}},
          "required": ["title"]}},
     {"name": "issue_update",
-     "description": "이슈의 상태(진행·보류·끝남·취소)나 제목을 바꾼다. 살아 있는 서브가 있는 이슈를 끝내려면 "
-                    "subs 로 close(같이 끝냄) 또는 detach(떼어 냄)를 줘야 한다 — 없으면 고를 것을 알려 준다. "
+     "description": "이슈의 상태(진행·보류·끝남·취소)나 제목을 바꾼다. 진행 중인 서브가 있는 이슈를 끝내려면 "
+                    "subs 로 close(같이 끝냄) 또는 detach(떼어 냄)를 줘야 한다. 없으면 고를 것을 알려 준다. "
                     "detach=true 면 이 이슈만 부모에서 떼어 홑 이슈로 올린다.",
      "inputSchema": {"type": "object", "properties": {
          "code": {"type": "string", "description": "이슈 번호(예: A-1)"},
@@ -40,8 +43,8 @@ TOOLS = [
          "until": {"type": "string", "description": "보류를 풀 날짜 YYYY-MM-DD(선택)"}},
          "required": ["code"]}},
     {"name": "issue_list",
-     "description": "이 폴더의 열린 이슈 나무를 보여 준다(all=true 면 모든 폴더의 이슈 · 끝난 것 포함). "
-                    "view=true 면 사람이 읽는 나무 모양(/issue-tracker:issues 명령용)으로 돌려준다.",
+     "description": "이 폴더의 진행 중인 메인 이슈와 그 아래 이슈들을 보여 준다(all=true 면 모든 폴더의 이슈 · 끝난 것 포함). "
+                    "view=true 면 사람이 읽는 한 화면(/issue-tracker:issues 명령용)으로 돌려준다.",
      "inputSchema": {"type": "object", "properties": {"all": {"type": "boolean"}, "view": {"type": "boolean"}}}},
 ]
 
@@ -88,9 +91,19 @@ def here():
         return None
 
 
+def refusal_here(store):
+    """이 자리에서 만들기·바꾸기를 거절할 까닭(PM 폴더 · 다른 곳에 연결된 폴더) 또는 None.
+    연결 기억을 못 읽는 등 예외가 나도 PM 폴더 거절은 지키고, 서버는 답을 멈추지 않는다."""
+    starts = (os.environ.get("CLAUDE_PROJECT_DIR"), here())
+    try:
+        return registry.write_refusal(store.dir, *starts)
+    except Exception:  # noqa: BLE001
+        return ic.pm_refusal(*starts)
+
+
 def run_tool_inner(store, name, args, at, pj):
-    if name in ic.WRITE_TOOLS:            # PM 폴더에서는 만들기·바꾸기를 거절 — 훅을 꺼도, 명령으로 불러도 같다(검증 r5)
-        refusal = ic.pm_refusal(os.environ.get("CLAUDE_PROJECT_DIR"), here())
+    if name in ic.WRITE_TOOLS:            # 만들기·바꾸기 거절: 훅을 꺼도, 명령으로 불러도 같다(검증 r5 · 시제품 신고)
+        refusal = refusal_here(store)
         if refusal:
             raise ic.TrackerError(refusal)
     if name == "issue_new":
@@ -100,7 +113,7 @@ def run_tool_inner(store, name, args, at, pj):
             snap = dict(it)
         kind = "서브" if snap["pa"] else "메인"
         if not created:
-            return "[%s] 이미 있는 이슈입니다: %s 「%s」(%s) — 새로 만들지 않았습니다." % (snap["code"], snap["code"], snap["title"], snap["st"])
+            return "[%s] 이미 있는 이슈입니다: %s 「%s」(%s). 새로 만들지 않았습니다." % (snap["code"], snap["code"], snap["title"], snap["st"])
         return "[%s] %s 이슈를 만들었습니다: %s 「%s」(%s)" % (snap["code"], kind, snap["code"], snap["title"], snap["st"])
     if name == "issue_update":
         with store.tx() as db:
@@ -109,8 +122,8 @@ def run_tool_inner(store, name, args, at, pj):
                                           detach=bool(args.get("detach")), until=args.get("until") or None)
             snap = dict(it)
         same = "바뀐 것 없음" + ("(손댄 날만 오늘로)" if snap["st"] not in ic.CLOSED else "")
-        return "[%s] %s 「%s」 — %s (지금 %s)" % (snap["code"], snap["code"], snap["title"],
-                                             ", ".join(changes) or same, snap["st"])
+        return "[%s] %s 「%s」: %s (지금 %s)" % (snap["code"], snap["code"], snap["title"],
+                                            ", ".join(changes) or same, snap["st"])
     if name == "issue_list":
         show_all = bool(args.get("all"))
         if args.get("view"):
@@ -135,7 +148,7 @@ def handle(store, msg):
         res = {"protocolVersion": params.get("protocolVersion") or PROTO_DEFAULT,
                "capabilities": {"tools": {"listChanged": False}},
                "serverInfo": {"name": "issue-tracker", "version": ic.VERSION}}
-        if "mcp" in ic.guide_places() and not ic.pm_refusal(os.environ.get("CLAUDE_PROJECT_DIR"), here()):
+        if "mcp" in ic.guide_places() and not refusal_here(store):
             res["instructions"] = ic.guide_text(os.environ.get("ISSUE_TRACKER_STATUS", "tell"), "mcp")
         return ok(res)
     if method == "ping":

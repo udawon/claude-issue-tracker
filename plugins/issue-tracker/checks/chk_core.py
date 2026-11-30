@@ -16,6 +16,8 @@ import tempfile
 import time
 import unittest
 
+import support  # noqa: E402  임시 폴더는 여기서만(시험이 끝나면 지움)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.environ.get("TRACKER_PLUGIN_DIR") or os.path.dirname(HERE)   # 변이 시험용 덮어쓰기
 sys.path.insert(0, os.path.join(PLUGIN, "lib"))
@@ -449,7 +451,7 @@ class TerminalView(unittest.TestCase):
         ic.update_issue(db, "A", T(1), status=ic.ST_DONE)
         out = ic.text_view(db, T(1))
         self.assertIn("끝낸 첫 이슈", out)
-        self.assertIn("끝난 나무 1", out)
+        self.assertIn("끝난 메인 이슈 1", out)
 
     def test_forgotten_tree_on_top(self):
         db = fresh()
@@ -522,7 +524,7 @@ class SameNameServers(unittest.TestCase):
     이 훅이 승인 없이 허용했다(가짜 서버가 두 번 받음 · 거부 0). 같은 이름을 낼 설정이 보이면 자동 허용을 끈다."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="it-same-")
+        self.tmp = support.tmpdir("it-same-", self)
         self.proj = os.path.join(self.tmp, "proj")
         os.makedirs(self.proj)
         self.cfg = os.path.join(self.tmp, "cfg.json")
@@ -694,7 +696,7 @@ class DataFolder(unittest.TestCase):
     Claude Code 와 같은 이름을 계산한다."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="it-data-")
+        self.tmp = support.tmpdir("it-data-", self)
         self.cfg = os.path.join(self.tmp, "cfg")
         self.root = os.path.join(self.cfg, "plugins", "cache", "claude-issue-tracker", "issue-tracker", "b151e7e")
         os.makedirs(self.root)
@@ -787,7 +789,7 @@ class PmFolder(unittest.TestCase):
     (.pmcc/config.json 자리에 무엇이든 있으면 PM 폴더 · 위로 올라가며 찾되 .git 경계는 넘지 않는다)."""
 
     def test_pm_folder_is_found_the_same_way_as_pmcc_core(self):
-        tmp = tempfile.mkdtemp(prefix="it-pm-")
+        tmp = support.tmpdir("it-pm-", self)
         pm = os.path.join(tmp, "my-pm")
         os.makedirs(os.path.join(pm, ".pmcc"))
         self.assertIsNone(ic.pm_folder(pm))
@@ -802,12 +804,12 @@ class PmFolder(unittest.TestCase):
         os.makedirs(os.path.join(pm, ".pmcc", "config.json"))                    # 설정 자리가 폴더여도 PM 폴더(pmcc-core 와 같게)
         self.assertEqual(ic.pm_folder(pm), os.path.abspath(pm))
         self.assertIsNone(ic.pm_folder(None))
-        self.assertIsNone(ic.pm_folder(tempfile.mkdtemp(prefix="it-notpm-")))
+        self.assertIsNone(ic.pm_folder(support.tmpdir("it-notpm-", self)))
 
     def test_pm_folder_refusal_looks_at_every_place_given(self):
         """PM 폴더에서는 이 추적기로 만들거나 바꾸지 않는다(팀원 배포 준비 검증 r5 · PMCC 이슈의 우회로가 되지 않게).
         폴더를 알려 주는 자리(CLAUDE_PROJECT_DIR · 작업 폴더)가 둘이면 하나라도 PM 폴더면 거절한다(막는 쪽)."""
-        tmp = tempfile.mkdtemp(prefix="it-pm-")
+        tmp = support.tmpdir("it-pm-", self)
         pm = os.path.join(tmp, "my-pm")
         os.makedirs(os.path.join(pm, ".pmcc"))
         open(os.path.join(pm, ".pmcc", "config.json"), "w").write("{}")
@@ -828,7 +830,7 @@ class ProcessWords(unittest.TestCase):
     """띄운 명령은 낱말 경계 그대로 읽는다(ps 는 낱말을 공백으로 이어 붙여 경계를 잃는다 — 검증 ax4 거짓 끔의 원인)."""
 
     def test_words_parent_and_folder_of_a_process(self):
-        tmp = tempfile.mkdtemp(prefix="it-proc-")
+        tmp = support.tmpdir("it-proc-", self)
         where = os.path.join(tmp, "작업 폴더")
         os.makedirs(where)
         fake = os.path.join(tmp, "claude")
@@ -880,7 +882,7 @@ class ProcessWords(unittest.TestCase):
 
 class StoreFile(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="it-chk-")
+        self.tmp = support.tmpdir("it-chk-", self)
         self.data = os.path.join(self.tmp, "data")
 
     def test_file_600_dir_700(self):

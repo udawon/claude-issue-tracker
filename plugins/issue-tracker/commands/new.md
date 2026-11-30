@@ -1,5 +1,5 @@
 ---
-description: 이슈 추적기 — 새 메인 이슈를 만듭니다 (예 /issue-tracker:new 결제 페이지 오류 수정)
+description: 이슈 추적기. 새 메인 이슈를 만듭니다 (예: /issue-tracker:new 결제 페이지 오류 수정)
 argument-hint: <제목>
 disable-model-invocation: true
 ---
@@ -11,4 +11,4 @@ mcp__plugin_issue-tracker_tracker__issue_new 도구를 한 번 불러 메인 이
 제목: $ARGUMENTS
 
 도구가 돌려준 한 줄을 그대로 보여 주고, 이 대화에서는 그 이슈를 「지금 다루는 이슈」로 봅니다. 이 명령에서는 다른 도구를 쓰지 않습니다.
-도구가 「이 폴더는 PMCC 이슈를 씁니다」라며 거절하면 그 글을 그대로 보여 주고 멈춥니다. 다른 길로 만들지 않습니다(터미널 명령·다른 도구 모두).
+도구가 「이 폴더는 PMCC 이슈를 씁니다」나 「이 폴더의 이슈는 …에 있습니다」라며 거절하면 그 글을 그대로 보여 주고 멈춥니다. 다른 길로 만들지 않습니다(터미널 명령·다른 도구 모두).
