@@ -107,32 +107,49 @@ def save_connection(data_dir: str, folder: str, conn: dict) -> dict:
     return rec
 
 
-def connected_label(data_dir: str, start):
-    """start(또는 그 위 이슈 체계 뿌리)가 이 추적기 기록이 아닌 다른 곳에 연결돼 있으면 그곳 이름, 아니면 None."""
+def find(data_dir: str, start):
+    """start 와 그 위 폴더 가운데 연결 기억이 있는 가장 가까운 폴더 → (그 폴더 경로, 열쇠, 연결) 또는 None.
+    아래 폴더에서 불러도 같은 답이 나오게 위로 올라간다."""
     if not start:
         return None
     try:
         folders = load(data_dir)["folders"]
         d = os.path.realpath(str(start))
-        c = None
-        for _ in range(64):               # 그 폴더와 위 폴더 가운데 가장 가까운 연결 기억 하나(아래 폴더에서 불러도 같은 답)
+        for _ in range(64):
             c = folders.get(folder_key(d))
+            if isinstance(c, dict):
+                return d, folder_key(d), c
             up = os.path.dirname(d)
-            if c is not None or up == d:
+            if up == d:
                 break
             d = up
     except (OSError, ValueError, TypeError):
         return None
-    if isinstance(c, dict) and c.get("kind") not in (None, "plugin_store"):
-        from connectors import LABELS
-        return LABELS.get(c["kind"], str(c["kind"]))
     return None
 
 
-def elsewhere_text(label: str) -> str:
-    return ("이슈 추적기: 이 폴더의 이슈는 「%s」에 있습니다(처음 켤 때 연결함). 그래서 이 추적기 기록에는 만들거나 바꾸지 "
-            "않습니다. 이슈는 그곳의 방식으로 적으십시오. 다른 길(이 추적기의 터미널 명령 등)로 돌아가지 마십시오. "
-            "보기는 됩니다(/issue-tracker:issues all)." % label)
+def connected_here(data_dir: str, start):
+    """start 가 이 추적기 기록이 아닌 다른 곳에 연결돼 있으면 (그 폴더 경로, 열쇠, 연결), 아니면 None."""
+    f = find(data_dir, start)
+    if f and f[2].get("kind") not in (None, "plugin_store") and f[2].get("how") != "pending":
+        return f
+    return None
+
+
+def connected_label(data_dir: str, start):
+    """start(또는 그 위 폴더)가 이 추적기 기록이 아닌 다른 곳에 연결돼 있으면 그곳 이름, 아니면 None."""
+    f = connected_here(data_dir, start)
+    if f:
+        from connectors import LABELS
+        return LABELS.get(f[2]["kind"], str(f[2]["kind"]))
+    return None
+
+
+def elsewhere_text(label: str, where: str = "", how: str = "") -> str:
+    return ("이슈 추적기: 이 폴더의 이슈는 「%s」%s에 있습니다(처음 켤 때 연결함). 그래서 이 추적기 기록에는 만들거나 바꾸지 "
+            "않습니다. 이 폴더에서는 이렇게 적습니다: %s. 이 추적기의 다른 길(터미널 명령 등)로 돌아가지 마십시오. "
+            "보기는 됩니다(/issue-tracker:issues)."
+            % (label, "(%s)" % where if where else "", how or "그곳의 방식으로 적습니다"))
 
 
 def write_refusal(data_dir: str, *starts):
@@ -143,7 +160,11 @@ def write_refusal(data_dir: str, *starts):
     if r:
         return r
     for s in starts:
-        label = connected_label(data_dir, s)
-        if label:
-            return elsewhere_text(label)
+        f = connected_here(data_dir, s)
+        if f:
+            import connected as CN
+            from connectors import LABELS
+            folder, _, conn = f
+            return elsewhere_text(LABELS.get(conn["kind"], str(conn["kind"])), CN.where_text(conn, folder),
+                                  CN.how_text(conn, folder))
     return None

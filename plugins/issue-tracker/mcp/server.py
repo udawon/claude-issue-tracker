@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib", "connect"))
 import issues_core as ic  # noqa: E402
 import registry  # noqa: E402
+import connected as CN  # noqa: E402
 
 PROTO_DEFAULT = "2025-06-18"
 
@@ -101,6 +102,18 @@ def refusal_here(store):
         return ic.pm_refusal(*starts)
 
 
+def connected_text(store, at, show_all):
+    """연결한 곳(md 폴더·할 일 파일·GitHub·PM 이슈 파일·Mindshare)의 이슈. 이 폴더 것은 펴고, 다른 폴더는 청할 때만 편다.
+    읽다가 무엇이 깨져도 보기는 원래 기록만으로 돈다."""
+    try:
+        gs = CN.groups(store.dir, ic.local_date(at).isoformat())
+        f = registry.connected_here(store.dir, os.environ.get("CLAUDE_PROJECT_DIR") or here())
+        lines = CN.view_lines(gs, f[1] if f else None, show_all)
+    except Exception:  # noqa: BLE001
+        return ""
+    return ("\n" + "\n".join(lines)) if lines else ""
+
+
 def run_tool_inner(store, name, args, at, pj):
     if name in ic.WRITE_TOOLS:            # 만들기·바꾸기 거절: 훅을 꺼도, 명령으로 불러도 같다(검증 r5 · 시제품 신고)
         refusal = refusal_here(store)
@@ -127,8 +140,10 @@ def run_tool_inner(store, name, args, at, pj):
     if name == "issue_list":
         show_all = bool(args.get("all"))
         if args.get("view"):
-            return ic.text_view(store.load(), at, show_all=show_all, proj=None if show_all else pj)
-        return ic.model_list(store.load(), at, proj=pj, show_all=show_all)
+            text = ic.text_view(store.load(), at, show_all=show_all, proj=None if show_all else pj)
+        else:
+            text = ic.model_list(store.load(), at, proj=pj, show_all=show_all)
+        return text + connected_text(store, at, show_all)
     raise ic.TrackerError("모르는 도구입니다: %s" % name)
 
 

@@ -1245,17 +1245,27 @@ def open_list_text(db, at, proj, limit=15):
     return "이 폴더(%s)의 열린 이슈: %s%s" % (proj, body, " 외 %d개" % more if more > 0 else "")
 
 
-def notice(db, at, limit=2):
-    """새 세션 첫 줄 — 잊혀진·잊혀져가는 이슈(모든 폴더). 없으면 None. 사용자 화면용(모델에 안 넣는다)."""
+def notice(db, at, limit=2, extra=None, tail=None, tail_alone=False):
+    """새 세션 첫 줄 — 잊혀진·잊혀져가는 이슈(모든 폴더). 없으면 None. 사용자 화면용(모델에 안 넣는다).
+    extra: 연결한 곳(md 폴더·할 일 파일·GitHub·PM 이슈 파일·Mindshare)의 잊힌 이슈 [{text, state, days}] · 같은 한 줄에 섞는다.
+    tail: GitHub 사본이 몇 시각 기준인지(또는 아직 못 받음) · tail_alone 이면 잊힌 이슈가 없어도 그것만 알린다(아직 못 받음)."""
     states = classify(db, at)
-    forg = [it for it in db["issues"].values() if states[it["n"]]["state"] in FORGOTTEN]
-    if not forg:
-        return None
-    forg.sort(key=lambda i: (0 if states[i["n"]]["state"] == V_GONE else 1, -states[i["n"]]["days"], i["n"]))
-    parts = forgotten_parts(states, [i["n"] for i in forg])
-    names = " · ".join("%s %s(%s)" % (i["code"], i["title"][:24], _label(states[i["n"]])) for i in forg[:limit])
-    more = " 외 %d" % (len(forg) - limit) if len(forg) > limit else ""
-    return "이슈 추적기: %s. %s%s. 보기: /issue-tracker:issues" % (" · ".join(parts), names, more)
+    rows = [(0 if states[it["n"]]["state"] == V_GONE else 1, -states[it["n"]]["days"], 0, it["n"],
+             "%s %s(%s)" % (it["code"], it["title"][:24], _label(states[it["n"]])), states[it["n"]]["state"])
+            for it in db["issues"].values() if states[it["n"]]["state"] in FORGOTTEN]
+    for i, x in enumerate(extra or []):
+        if x.get("state") in FORGOTTEN:
+            rows.append((0 if x["state"] == V_GONE else 1, -int(x.get("days") or 0), 1, i,
+                         "%s(%s %d일)" % (x["text"], x["state"], int(x.get("days") or 0)), x["state"]))
+    end = (". " + tail if tail else "") + ". 보기: /issue-tracker:issues"
+    if not rows:
+        return "이슈 추적기: 잊혀진·잊혀져가는 이슈 없음" + end if tail and tail_alone else None
+    rows.sort()
+    gone = sum(1 for r in rows if r[5] == V_GONE)
+    parts = (["%s %d" % (V_GONE, gone)] if gone else []) + (["%s %d" % (V_FADING, len(rows) - gone)] if len(rows) - gone else [])
+    names = " · ".join(r[4] for r in rows[:limit])
+    more = " 외 %d" % (len(rows) - limit) if len(rows) > limit else ""
+    return "이슈 추적기: %s. %s%s%s" % (" · ".join(parts), names, more, end)
 
 
 def broken_text(where, moved):

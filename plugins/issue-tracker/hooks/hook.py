@@ -7,6 +7,9 @@
                       저장 파일이 깨졌으면 원본 자리 /
                       옮겨 둔 원본이 남아 있으면 그 자리 / 건너뛴 이슈 수 / 처음이면 안내 / 옮겨 온 기록 / 자동 허용 이야기
                       + 이 폴더의 열린 이슈(additionalContext · 모델용 · GUIDE 에 start 가 있으면 지시문도)
+                      잊힘 알림에는 연결한 곳(md 폴더·할 일 파일·GitHub·PM 이슈 파일·Mindshare)의 이슈도 섞는다(lib/connect/connected ·
+                      한 규칙 judge · 헤드리스는 안 읽음). GitHub 은 받아 둔 사본으로 알리고 새로 받기는 뒤에서 띄운다(기다리지 않음).
+                      md 폴더·할 일 파일·GitHub 에 연결한 폴더에서는 additionalContext 가 「이슈가 어디 있고 어떻게 적는지」로 바뀐다
   UserPromptSubmit  : 따라가기 신호(follow.json · 사람 말일 때만 · PM 폴더에서도) · 연결 카드에 대한 짧은 답(번호·예·나중에)을
                       훅이 받아 정함 · (GUIDE 에 turn 이 있을 때만) 짧은 알림 + 이 폴더의 열린 이슈
   PreToolUse        : 이 플러그인의 도구(issue_new·issue_update·issue_list)만 승인 창 없이 허용
@@ -15,7 +18,8 @@
                       PM 폴더 · 다른 곳에 연결된 폴더에서는 허용하지 않는다: issue_new·issue_update 는 거절(deny · 까닭을 모델에게),
                       issue_list 는 평소 승인 창. 자동 허용 끄기 설정과 상관없다(검증 r5 · 우회로가 되지 않게)
 훅은 「마지막 손댐」을 옮기지 않는다. 옮기는 것은 도구 서버가 이슈를 실제로 다룰 때와, 연결 카드에 「예」로 답해 이슈를 만들 때뿐이다.
-pmcc-core 의 PM 폴더(.pmcc/config.json)와 다른 곳에 연결된 폴더에서는 세션 시작·매 턴에 아무 말도 하지 않는다(「이슈」 체계가 둘이 되지 않게).
+pmcc-core 의 PM 폴더(.pmcc/config.json)와 PM 이슈 파일·Mindshare 가 맡은 폴더에서는 세션 시작·매 턴에 아무 말도 하지 않는다
+(「이슈」 체계가 둘이 되지 않게 · 그 폴더는 자기 체계가 알린다). md 폴더·할 일 파일·GitHub 에 연결한 폴더는 매 턴만 조용하다.
 남기는 것: 처음 안내 시각 · 깨진 파일 옮기기 · 다른 자리 기록 한 곳을 옮겨 오기(원본은 그대로) · 알린 다른 기록 자리 이름 ·
 연결 기억(connections.json) · 따라가기 신호(follow.json · 폴더 열쇠와 이름만). 프롬프트·세션 번호는 남기지 않는다.
 연결 부분(lib/connect)을 못 읽어도 원래 기능(알림·도구 허용·PM 폴더 거절)은 돈다.
@@ -65,12 +69,12 @@ def main():
     project_dir = env.get("CLAUDE_PROJECT_DIR") or cwd
     user_config = os.path.join(env.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~"), ".claude.json")
     data_dir = ic.resolve_data_dir(env)
-    reg, ob, fol = _connect("registry"), _connect("onboard"), _connect("follow")
+    reg, ob, fol, cn = _connect("registry"), _connect("onboard"), _connect("follow"), _connect("connected")
 
-    def elsewhere():
-        """이 폴더가 이 추적기 기록이 아닌 다른 곳(PM 이슈 파일·Mindshare·md 폴더·GitHub…)에 연결돼 있으면 그 이름."""
+    def here_conn():
+        """이 폴더가 이 추적기 기록이 아닌 다른 곳에 연결돼 있으면 (그 폴더, 열쇠, 연결) · 아니면 None."""
         try:
-            return reg.connected_label(data_dir, project_dir) if reg and project_dir else None
+            return reg.connected_here(data_dir, project_dir) if reg and project_dir else None
         except Exception:  # noqa: BLE001
             return None
 
@@ -150,8 +154,17 @@ def main():
                     card_system, card_context = ob_res["system"], ob_res.get("context")
             except Exception:  # noqa: BLE001
                 card_system = card_context = None
-        if elsewhere():                   # 그 폴더를 맡은 곳이 따로 있다(연결함): PM 폴더처럼 조용히
+        hc = here_conn()
+        if hc and cn and hc[2]["kind"] in cn.QUIET_KINDS:   # PM 이슈 파일·Mindshare 가 맡은 폴더: 자기 체계가 알린다
             return
+        gs, today = [], ic.local_date(at).isoformat()
+        human = not (ob and ob._headless(env))            # 헤드리스는 사람이 안 본다: 연결한 곳을 읽지도 받지도 않는다
+        if cn and human:
+            try:
+                gs = cn.groups(data_dir, today)
+                cn.maybe_refresh(data_dir)                # GitHub 사본: 뒤에서 받는다(기다리지 않음)
+            except Exception:  # noqa: BLE001 — 연결한 곳이 깨져도 원래 알림은 돈다
+                pass
         head, rest, welcomed = [], [], False
         snap, broken = store.load_checked()
         moved_in = ""                     # 다른 자리에 갈려 쓰인 기록(옛 판 · 설치 방식 바뀜): 지금 자리가 비었을 때만
@@ -195,7 +208,11 @@ def main():
                 snap = json.loads(json.dumps(db))
         if p.get("source") != "compact":  # 대화 중 요약(compact) 때는 알림을 되풀이하지 않는다
             if not welcomed:
-                n = ic.notice(snap, at)
+                try:
+                    n = ic.notice(snap, at, extra=cn.notice_items(gs), tail=cn.notice_tail(gs),
+                                  tail_alone=cn.notice_tail_alone(gs)) if cn else ic.notice(snap, at)
+                except Exception:  # noqa: BLE001
+                    n = ic.notice(snap, at)
                 if n:                     # 첫 줄은 언제나 잊힘 알림(검증 발견: 건너뛴 이슈 알림이 첫 줄을 빼앗았다)
                     head.append(n)
             old = [b for b in store.backups() if b != store.moved_aside]
@@ -216,7 +233,11 @@ def main():
         res = {}
         if lines:
             res["systemMessage"] = "\n".join(lines)
-        if "start" in places:
+        if hc and cn:                     # 연결된 폴더: 이슈가 어디 있는지 · 적는 법 · 이 폴더 이슈(이 추적기 도구 안내는 안 함)
+            mine = next((g for g in gs if g["key"] == hc[1]), None)
+            res["hookSpecificOutput"] = {"hookEventName": "SessionStart",
+                                         "additionalContext": cn.folder_context(hc[2], hc[0], mine)}
+        elif "start" in places:
             ctx = ic.guide_text(status_mode, tools) + "\n" + ic.open_list_text(snap, at, proj)
             res["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": ctx}
         elif snap["issues"] and ("mcp" in places or "turn" in places):
@@ -239,7 +260,7 @@ def main():
             if ans and ans.get("context"):
                 out({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ans["context"]}})
                 return
-        if elsewhere():
+        if here_conn():
             return
         if "turn" not in places:
             return

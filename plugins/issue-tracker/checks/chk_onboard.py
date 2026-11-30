@@ -443,11 +443,19 @@ class ConnectedElsewhere(unittest.TestCase):
             self.assertEqual((o.get("hookSpecificOutput") or {}).get("permissionDecision"), decision, name)
             self.assertIn("이슈 폴더(md 파일)", o["hookSpecificOutput"]["permissionDecisionReason"])
 
-    def test_sessions_here_are_quiet(self):
+    def test_sessions_here_tell_forgetting_but_never_offer_this_tracker_to_write(self):
+        """크리티컬 수리 뒤: 연결된 폴더도 첫 줄 잊힘 알림은 띄운다(그 폴더 이슈 포함). 이 추적기로 만들라는 안내는 하지 않는다.
+        (전에는 아무 말도 안 해서 맥 이슈 창이 없는 팀원에게는 그 폴더의 잊힘이 안 보였다.)"""
         r = subprocess.run([PY, HOOK, "SessionStart"], capture_output=True, text=True, timeout=30,
                            env=self.env(ISSUE_TRACKER_NOW="2026-12-30T03:00:00+00:00", CLAUDE_CODE_ENTRYPOINT="cli"),
                            input=json.dumps({"hook_event_name": "SessionStart", "cwd": self.work, "source": "startup"}))
-        self.assertEqual(r.stdout.strip(), "")
+        o = json.loads(r.stdout)
+        first = o["systemMessage"].split("\n")[0]
+        self.assertTrue(first.startswith("이슈 추적기: 잊혀진"), first)
+        self.assertIn("md: 로그인 오류 고치기", first)
+        ctx = o["hookSpecificOutput"]["additionalContext"]
+        self.assertNotIn("issue_new", ctx)
+        self.assertIn("이슈 폴더(md 파일)", ctx)
 
 
 if __name__ == "__main__":

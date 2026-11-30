@@ -22,6 +22,24 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib", "connect"))
 import issues_core as ic  # noqa: E402
 import registry  # noqa: E402
+import connected as CN  # noqa: E402
+
+
+def connected_groups(store, at):
+    """연결한 곳의 이슈(받아 둔 GitHub 사본 포함 · 터미널 명령은 네트워크를 쓰지 않는다). 깨지면 빈 목록."""
+    try:
+        return CN.groups(store.dir, ic.local_date(at).isoformat())
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def connected_lines(store, at, show_all):
+    gs = connected_groups(store, at)
+    try:
+        f = registry.connected_here(store.dir, os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+        return CN.view_lines(gs, f[1] if f else None, show_all)
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def main(argv=None):
@@ -103,6 +121,8 @@ def main(argv=None):
                 print(line)
             print(ic.text_view(db, at, show_all=ns.all, proj=proj if ns.here else None,
                                others_hint="issue-tracker view"))
+            for line in connected_lines(store, at, show_all=not ns.here or ns.all):
+                print(line)
         elif ns.cmd == "export":
             tj = ic.tree_json(store.load(), at, proj=proj if ns.here else None)
             if ns.json:
@@ -128,7 +148,9 @@ def main(argv=None):
             db, broken = store.load_checked()
             for line in health(db, broken):
                 print(line)
-            print(ic.notice(db, at) or "잊혀진·잊혀져가는 이슈 없음")
+            gs = connected_groups(store, at)
+            print(ic.notice(db, at, extra=CN.notice_items(gs), tail=CN.notice_tail(gs),
+                            tail_alone=CN.notice_tail_alone(gs)) or "잊혀진·잊혀져가는 이슈 없음")
     except ic.NeedsDecision as e:
         print(str(e))
         return 3
