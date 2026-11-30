@@ -246,8 +246,8 @@ class Flow(unittest.TestCase):
         self.assertEqual(registry.get_connection(self.data, pm)["how"], "auto")
 
 
-class HookFlow(unittest.TestCase):
-    """훅을 실제 꼴(표준 입력 JSON · 환경 변수)로 불러 첫 연결 흐름을 끝까지 본다."""
+class HookBase(unittest.TestCase):
+    """훅을 실제 꼴(표준 입력 JSON · 환경 변수)로 부르는 도우미(이 클래스에는 시험이 없다)."""
 
     def setUp(self):
         self.tmp = F.tmpdir("it-onb-", self)
@@ -278,6 +278,10 @@ class HookFlow(unittest.TestCase):
     def say(self, folder, prompt, **kw):
         o = self.hook("UserPromptSubmit", folder, {"prompt": prompt}, **kw)
         return (o.get("hookSpecificOutput") or {}).get("additionalContext") or ""
+
+
+class HookFlow(HookBase):
+    """훅을 실제 꼴로 불러 첫 연결 흐름을 끝까지 본다."""
 
     def test_md_folder_card_then_number_answer_connects(self):
         md = os.path.join(self.tmp, "md")
@@ -456,6 +460,280 @@ class ConnectedElsewhere(unittest.TestCase):
         ctx = o["hookSpecificOutput"]["additionalContext"]
         self.assertNotIn("issue_new", ctx)
         self.assertIn("이슈 폴더(md 파일)", ctx)
+
+
+class CardAnswerScope(unittest.TestCase):
+    """팀원 초대 전 재검증(2026-11-30) 결함 1·2·7. 카드 답으로 받는 말은 짧은 답(번호 · 예 · 나중에 · 12자 이하)과
+    「고쳐서 …」 꼴뿐이다. 「수정해줘 로그인 화면…」 같은 평소 작업 요청은 카드 답이 아니고 카드도 닫지 않는다
+    (전에는 「고쳐」·「수정」으로 시작하면 길이와 상관없이 답으로 먹어 카드가 닫히고, 그 뒤의 「예」가 버려졌다).
+    헤드리스 세션은 떠 있는 카드를 건드리지 않는다(전에는 「답 없음」으로 바꿔 원래 세션의 답이 버려졌다)."""
+
+    def setUp(self):
+        self.tmp = F.tmpdir("it-ans-", self)
+        self.data = os.path.join(self.tmp, "data")
+        self.env = {"PATH": fake_gh_path(self.tmp) + ":/usr/bin:/bin", "HOME": self.tmp,
+                    "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cfg"), "CLAUDE_CODE_ENTRYPOINT": "cli"}
+        self.plain = os.path.join(self.tmp, "plain")
+        F.git_project(self.plain)
+        self.md = os.path.join(self.tmp, "md")
+        F.md_folder(self.md)
+        self.made = []
+
+    def creator(self, _data, _pj, titles, _now):
+        self.made.append(list(titles))
+        return ["A 「%s」" % titles[0]]
+
+    def how(self, folder):
+        return registry.get_connection(self.data, folder)["how"]
+
+    def test_work_requests_starting_with_fix_words_are_not_card_answers(self):
+        onboard.session_start(self.data, self.plain, self.env, "S1", now=1.0)
+        for prompt in ("수정해줘 로그인 화면에서 비밀번호 틀리면 앱이 죽는 버그가 있어", "고쳐줘 결제 버튼이 안 눌려",
+                       "수정", "고쳐", "고쳐서", "고쳐서   ", "고쳐서.", "고쳐서 !"):
+            a = onboard.user_prompt(self.data, self.plain, self.env, "S1", prompt, now=2.0, creator=self.creator)
+            self.assertIsNone(a["context"], prompt)
+            self.assertEqual(self.how(self.plain), "pending", prompt)                # 카드를 닫지 않는다
+        a = onboard.user_prompt(self.data, self.plain, self.env, "S1", "예", now=3.0, creator=self.creator)
+        self.assertIn("만들었습니다", a["context"])                                   # 그 뒤의 「예」가 그대로 먹힌다
+        self.assertEqual(len(self.made), 1)
+        self.assertEqual(self.how(self.plain), "proposed-yes")
+
+    def test_edit_form_is_taken_even_when_long(self):
+        onboard.session_start(self.data, self.plain, self.env, "S1", now=1.0)
+        a = onboard.user_prompt(self.data, self.plain, self.env, "S1",
+                                "고쳐서 2번은 빼고 4번은 쿠폰 입력 칸 마무리로 이름을 바꿔서 만들어줘", now=2.0)
+        self.assertIn("issue_new", a["context"])
+        self.assertEqual(self.how(self.plain), "edited")
+
+    def test_answers_longer_than_12_letters_are_not_taken(self):
+        self.assertEqual(onboard._token("가" * 12), "가" * 12)
+        self.assertIsNone(onboard._token("가" * 13))
+        self.assertEqual(onboard._token("나중에" + "." * 20), "나중에")               # 끝 문장부호는 세기 전에 뗀다
+        onboard.session_start(self.data, self.md, self.env, "S1", now=1.0)
+        self.assertIsNone(onboard.user_prompt(self.data, self.md, self.env, "S1", "0" * 12 + "1", now=2.0)["context"])
+        self.assertEqual(self.how(self.md), "pending")
+
+    def test_headless_session_leaves_a_waiting_card_alone(self):
+        onboard.session_start(self.data, self.md, self.env, "S1", now=1.0)
+        h = onboard.session_start(self.data, self.md, dict(self.env, CLAUDE_CODE_ENTRYPOINT="sdk-cli"), "H1", now=2.0)
+        self.assertIsNone(h["system"])
+        self.assertEqual(self.how(self.md), "pending")
+        a = onboard.user_prompt(self.data, self.md, self.env, "S1", "1", now=3.0)
+        self.assertIn("연결", a["context"])
+        self.assertEqual(registry.get_connection(self.data, self.md)["kind"], "md_folder")
+
+
+class FindingEdges(unittest.TestCase):
+    """재검증 결함 3·5·6·8: 같은 파일은 선택지에 한 번 · git 이 느려 못 뽑은 것은 다음 세션에 다시 · command-center 만 있는
+    폴더에서도 찾기가 안 죽음 · 제안 카드에 비밀값처럼 보이는 글은 가림."""
+
+    def setUp(self):
+        self.tmp = F.tmpdir("it-edge-", self)
+        self.data = os.path.join(self.tmp, "data")
+        self.env = {"PATH": fake_gh_path(self.tmp) + ":/usr/bin:/bin", "HOME": self.tmp,
+                    "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cfg"), "CLAUDE_CODE_ENTRYPOINT": "cli"}
+
+    def folder(self, name):
+        f = os.path.join(self.tmp, name)
+        os.makedirs(f, exist_ok=True)
+        return f
+
+    def todo_labels(self, f):
+        return [c["label"] for c in onboard.discover(f, self.env)["candidates"] if c["kind"] == "todo_file"]
+
+    # 결함 3 ─ 맥은 대소문자를 안 가려 TODO.md 하나가 「TODO.md」·「todo.md」 두 번 나왔다
+    def test_one_todo_file_is_offered_once_under_its_real_name(self):
+        f = self.folder("td")
+        F.todo_file(f)
+        os.symlink("TODO.md", os.path.join(f, "tasks.md"))        # 같은 파일을 다른 이름으로(대소문자를 가리는 곳에서도 같은 꼴)
+        self.assertEqual(self.todo_labels(f), ["할 일 파일 TODO.md"])
+        r = onboard.discover(f, self.env)
+        self.assertEqual(onboard.card_text(r).count("할 일 파일"), 1)
+
+    def test_a_mixed_case_name_is_found_once(self):
+        f = self.folder("td2")
+        F.write(os.path.join(f, "Todo.md"), "- [ ] 하나\n- [ ] 둘\n")
+        self.assertEqual(self.todo_labels(f), ["할 일 파일 Todo.md"])
+
+    def test_two_different_files_are_both_offered(self):
+        f = self.folder("td3")
+        F.todo_file(f)
+        F.write(os.path.join(f, "BACKLOG.md"), "- [ ] 나중 일\n")
+        self.assertEqual(sorted(self.todo_labels(f)), ["할 일 파일 BACKLOG.md", "할 일 파일 TODO.md"])
+
+    # 결함 6 ─ command-center/ 만 있고 issues/ 가 없으면 찾기가 FileNotFoundError 로 죽어 카드도 연결 기억도 안 생겼다
+    def test_command_center_without_issues_does_not_break_finding(self):
+        f = self.folder("cc")
+        os.makedirs(os.path.join(f, "command-center"))
+        F.md_folder(os.path.join(f, "docs"))                      # docs/issues/ 에 md 이슈
+        r = onboard.discover(f, self.env)
+        self.assertEqual(r["mode"], "ask")
+        s = onboard.session_start(self.data, f, self.env, "S1", now=1.0)
+        self.assertIn("1)", s["system"])
+        g = self.folder("cc2")
+        os.makedirs(os.path.join(g, "command-center"))
+        F.write(os.path.join(g, "issues"), "폴더가 아니라 파일")
+        self.assertIsNone(onboard.owned_of(g))
+        self.assertIsNone(onboard.ensure_owned(self.data, g))
+        h = self.folder("cc3")                                    # issues/ 를 못 읽어도(권한) 죽지 않는다
+        os.makedirs(os.path.join(h, "command-center"))
+        os.makedirs(os.path.join(h, "issues"))
+        os.chmod(os.path.join(h, "issues"), 0)
+        self.addCleanup(os.chmod, os.path.join(h, "issues"), 0o700)
+        self.assertIsNone(onboard.owned_of(h))
+
+    # 결함 5 ─ git 이 2초를 넘기면 「물을 것 없음」으로 굳어 다시 묻지 않았다
+    def slow_git(self):
+        old = onboard.GIT_TIMEOUT
+        onboard.GIT_TIMEOUT = 0.0005
+        self.addCleanup(setattr, onboard, "GIT_TIMEOUT", old)
+
+    def test_git_too_slow_is_tried_again_next_session(self):
+        f = os.path.join(self.tmp, "plain")
+        F.git_project(f)
+        self.slow_git()
+        s1 = onboard.session_start(self.data, f, self.env, "S1", now=1.0)
+        self.assertIsNone(s1["system"])
+        conn = registry.get_connection(self.data, f)
+        self.assertEqual((conn["kind"], conn["how"]), ("plugin_store", "retry"))
+        self.assertIsNone(registry.write_refusal(self.data, f))   # 다시 해 보는 동안에도 이 추적기로 적을 수 있다
+        onboard.GIT_TIMEOUT = 2.0
+        s2 = onboard.session_start(self.data, f, self.env, "S2", now=2.0)
+        self.assertIn("만들까요", s2["system"])
+
+    def test_slow_tries_stop_after_a_few_sessions(self):
+        f = os.path.join(self.tmp, "plain")
+        F.git_project(f)
+        self.slow_git()
+        for i in range(onboard.RETRY_MAX):
+            onboard.session_start(self.data, f, self.env, "S%d" % i, now=float(i + 1))
+            self.assertEqual(registry.get_connection(self.data, f)["how"], "retry", i)
+        onboard.session_start(self.data, f, self.env, "SL", now=10.0)            # 마지막은 뽑힌 만큼으로 정한다
+        self.assertNotEqual(registry.get_connection(self.data, f)["how"], "retry")
+        onboard.GIT_TIMEOUT = 2.0
+        self.assertIsNone(onboard.session_start(self.data, f, self.env, "SN", now=11.0)["system"])
+
+    def test_folder_already_tracked_is_not_retried_for_slow_git(self):
+        f = os.path.join(self.tmp, "plain")
+        F.git_project(f)
+        self.slow_git()
+        onboard.session_start(self.data, f, self.env, "S1", now=1.0, tracked=True)
+        self.assertEqual(registry.get_connection(self.data, f)["how"], "tracked")
+
+    def test_one_slow_git_call_stops_the_rest_of_that_finding(self):
+        from unittest import mock
+        f = os.path.join(self.tmp, "plain")
+        F.git_project(f)
+        calls = []
+
+        def slow(argv, **kw):
+            calls.append(argv)
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+        with mock.patch.object(onboard.subprocess, "run", side_effect=slow):
+            r = onboard.discover(f, self.env)
+        self.assertEqual(len(calls), 1, calls)                   # 세션 시작은 git 을 한 번만 기다린다
+        self.assertTrue(r.get("slow"))
+
+    # 결함 8 ─ 커밋 제목 · README 줄이 그대로 실려 비밀값이 카드와 이슈 제목에 남을 수 있었다
+    def secrets(self):
+        return {"gh": "ghp_" + "Ab12" * 9, "aws": "AKIA" + "ABCD1234EFGH5678", "pw": "Hunter2" + "xyz9Q"}
+
+    def secret_project(self):
+        s = self.secrets()
+        f = os.path.join(self.tmp, "sec")
+        F.git_project(f)
+        with open(os.path.join(f, "README.md"), "a", encoding="utf-8") as fh:
+            fh.write("- [ ] 배포 password=%s 바꾸기\n" % s["pw"])
+        F.git(f, "checkout", "-q", "-b", "fix/keys")
+        F.write(os.path.join(f, "k.txt"), "k")
+        F.git(f, "add", "k.txt")
+        F.git(f, "commit", "-q", "-m", "chore: 키 교체 %s" % s["gh"], env_date="2026-11-29T10:00:00+09:00")
+        F.git(f, "checkout", "-q", "main")
+        F.write(os.path.join(f, "d.txt"), "d")
+        F.git(f, "add", "d.txt")
+        F.git(f, "commit", "-q", "-m", "feat(deploy): 배포 키 %s 넣음" % s["aws"], env_date="2026-11-29T11:00:00+09:00")
+        return f
+
+    def test_secret_looking_text_is_hidden_in_the_proposal(self):
+        f = self.secret_project()
+        r = onboard.discover(f, self.env, today="2026-11-30")
+        card, raw = onboard.card_text(r), json.dumps(r, ensure_ascii=False)
+        for name, s in self.secrets().items():
+            self.assertNotIn(s, card, name)
+            self.assertNotIn(s, raw, name)
+        self.assertGreaterEqual(card.count("[가림]"), 3, card)
+        self.assertIn("feat/coupon", card)                        # 보통 글은 그대로
+        self.assertIn("deploy 작업 이어서", card)
+
+    def test_secrets_never_reach_the_connection_memory(self):
+        f = self.secret_project()
+        onboard.session_start(self.data, f, self.env, "S1", now=1.0)
+        raw = F.read(os.path.join(self.data, registry.CONN_NAME))
+        for name, s in self.secrets().items():
+            self.assertNotIn(s, raw, name)
+
+    def test_hiding_keeps_ordinary_words(self):
+        for text in ("feat/coupon", "fix(pay): 금액 반올림", "feature/add-user-authentication-flow-v2",
+                     "코드에 남은 할 일 표시 정리 (TODO·FIXME 3곳)", "예: src/pay.py:2", "token 갱신 화면 손보기",
+                     "task-runner-upgrade-2026-11", "「feature/JIRA-1234-AddUserProfilePage」 브랜치 마무리",
+                     "fix: packages/web/src/components/LoginForm2Container.tsx 레이아웃",
+                     "dependabot/npm_and_yarn/lodash-4.17.21", "chore: supercalifragilisticexpialidociousnamefix 정리"):
+            self.assertEqual(onboard.hide_secrets(text), text)
+        s = self.secrets()
+        for text, gone in (("키 %s 교체" % s["gh"], s["gh"]), ("AWS %s" % s["aws"], s["aws"]),
+                           ("password=%s" % s["pw"], s["pw"]), ("api_key: %s" % s["pw"], s["pw"]),
+                           ("비밀번호: %s" % s["pw"], s["pw"]), ("https://bob:%s@example.com/x.git" % s["pw"], s["pw"]),
+                           ("sk-" + "Zx9" * 8, "Zx9" * 8), ("glpat-" + "Ab1_" * 5, "Ab1_" * 5),
+                           ("xoxb-" + "1234-" * 3 + "abcd", "1234-1234"), ("-----BEGIN RSA PRIVATE KEY-----", "PRIVATE KEY"),
+                           ("Q9" + "wErTyUiOp" * 4, "wErTyUiOp" * 4), ("k " + "a1B2c3D4e5/" * 3 + "==", "a1B2c3D4e5/a1B2"),
+                           ("hash " + "0f" * 20, "0f" * 20)):
+            out = onboard.hide_secrets(text)
+            self.assertNotIn(gone, out, text)
+            self.assertIn("[가림]", out, text)
+
+
+class HookEdges(HookBase):
+    """같은 결함들을 훅을 실제 꼴로 불러 본다."""
+
+    def test_headless_session_through_the_hook_leaves_the_card(self):
+        md = os.path.join(self.tmp, "md")
+        F.md_folder(md)
+        self.start(md)
+        self.hook("SessionStart", md, {"source": "startup", "session_id": "H1"}, CLAUDE_CODE_ENTRYPOINT="sdk-cli")
+        self.assertEqual(registry.get_connection(self.data, md)["how"], "pending")
+        self.assertIn("연결했습니다", self.say(md, "1"))
+
+    def test_long_fix_request_through_the_hook_is_left_to_claude(self):
+        plain = os.path.join(self.tmp, "plain")
+        F.git_project(plain)
+        self.start(plain)
+        self.assertEqual(self.say(plain, "수정해줘 로그인 화면에서 비밀번호 틀리면 앱이 죽는 버그가 있어"), "")
+        self.assertIn("만들었습니다", self.say(plain, "예"))
+
+    def test_slow_git_through_the_hook_is_tried_again(self):
+        slow = os.path.join(self.tmp, "slowbin")
+        os.makedirs(slow)
+        F.write(os.path.join(slow, "git"), "#!/bin/sh\nexec sleep 3\n")
+        os.chmod(os.path.join(slow, "git"), 0o755)
+        plain = os.path.join(self.tmp, "plain")
+        F.git_project(plain)
+        msg, _ = self.start(plain, PATH=slow + ":" + self.bin + ":/usr/bin:/bin")
+        self.assertNotIn("만들까요", msg)
+        self.assertEqual(registry.get_connection(self.data, plain)["how"], "retry")
+        msg, _ = self.start(plain)
+        self.assertIn("만들까요", msg)
+
+    def test_yes_with_secrets_in_the_project_leaves_no_secret_in_the_record(self):
+        plain = os.path.join(self.tmp, "plain")
+        F.git_project(plain)
+        pw = "Hunter2" + "xyz9Q"
+        with open(os.path.join(plain, "README.md"), "a", encoding="utf-8") as fh:
+            fh.write("- [ ] 배포 password=%s 바꾸기\n" % pw)
+        msg, ctx = self.start(plain)
+        self.assertNotIn(pw, msg + ctx)
+        self.assertIn("만들었습니다", self.say(plain, "예"))
+        for name in ("issues.json", registry.CONN_NAME):
+            self.assertNotIn(pw, F.read(os.path.join(self.data, name)), name)
 
 
 if __name__ == "__main__":

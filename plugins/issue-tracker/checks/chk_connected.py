@@ -327,5 +327,140 @@ class View(Base):
         self.assertIn("md: 로그인 오류 고치기", self.cli(["notice"], self.other).stdout)
 
 
+LOGIN_ERR = 'echo "To get started with GitHub CLI, please run:  gh auth login" >&2\nexit 4\n'   # gh 2.93 실측(빈 설정 폴더)
+NET_ERR = 'echo \'Post "https://api.github.com/graphql": dial tcp 127.0.0.1:9: connect: connection refused\' >&2\nexit 1\n'
+
+
+class GitHubWhy(Base):
+    """팀원 초대 전 재검증(2026-11-30) 결함 4: gh 가 계속 실패하면 「아직 못 받음」만 매 세션 떠서 로그인이 안 된 것인지 아직 안
+    받은 것인지 구별할 수 없었다. 받는 쪽이 아는 만큼 까닭을 한 마디 붙인다(오류처럼 보이는 낱말은 쓰지 않는다)."""
+
+    def refreshed_once(self, cfg):
+        self.assertTrue(wait_for(lambda: "why" in registry.read_json(CN.try_path(self.data, cfg), {})))
+        self.assertTrue(wait_for(lambda: not os.path.exists(CN.lock_path(self.data))))
+
+    def test_not_logged_in_is_told_with_the_way_out(self):
+        self.bin = gh_bin(self.tmp, LOGIN_ERR)
+        gh, cfg = self.connect_gh()
+        self.start(self.other)
+        self.refreshed_once(cfg)
+        msg, _ = self.start(self.other)
+        first = msg.split("\n")[0]
+        self.assertIn("GitHub demo/app 아직 못 받음(gh 로그인 안 됨", first)
+        self.assertIn("gh auth login", first)
+        for w in BAD_WORDS:
+            self.assertNotIn(w, msg)
+        self.assertIn("gh 로그인 안 됨", self.view(gh))
+        self.assertNotIn("다음 세션부터 보입니다", self.view(gh))        # 로그인 전에는 다음 세션에도 안 보인다
+        self.assertIn("gh 로그인 안 됨", self.start(gh)[1])               # 그 폴더의 Claude 도 까닭을 안다
+
+    def test_network_trouble_is_told(self):
+        self.bin = gh_bin(self.tmp, NET_ERR)
+        _, cfg = self.connect_gh()
+        self.start(self.other)
+        self.refreshed_once(cfg)
+        self.assertIn("아직 못 받음(네트워크 연결 안 됨)", self.start(self.other)[0].split("\n")[0])
+
+    def test_old_copy_with_a_failed_refresh_says_why_it_is_old(self):
+        at = time.time() - 3600
+        self.bin = gh_bin(self.tmp, LOGIN_ERR)
+        _, cfg = self.connect_gh(cache_at=at)
+        self.start(self.other)
+        self.refreshed_once(cfg)
+        msg = self.start(self.other)[0]
+        self.assertIn("사본 %s 기준" % self.stamp(at), msg)
+        self.assertIn("gh 로그인 안 됨", msg)
+
+    def test_reasons_by_kind_and_a_good_copy_clears_it(self):
+        cfg = {"repo": "demo/app"}
+        registry.save_connection(self.data, self.other, {"kind": "github_issues", "cfg": cfg, "how": "asked"})
+        cases = ((CN.GhFailed(4, "To get started with GitHub CLI, please run:  gh auth login"), "로그인"),
+                 (CN.GhFailed(1, "HTTP 401: Bad credentials (https://api.github.com/graphql)"), "로그인"),
+                 (CN.GhFailed(1, "GraphQL: Could not resolve to a Repository with the name 'demo/app'. (repository)"), "접근"),
+                 (CN.GhFailed(1, "HTTP 403: Resource not accessible by integration"), "접근"),
+                 (CN.GhFailed(1, 'Post "https://api.github.com/graphql": dial tcp: lookup api.github.com: no such host'), "네트워크"),
+                 (CN.GhFailed(1, "error connecting to api.github.com"), "네트워크"),
+                 (CN.GhFailed(1, "GraphQL: API rate limit exceeded for user ID 1."), "한도"),
+                 (subprocess.TimeoutExpired(["gh"], 20), "시간"),
+                 (FileNotFoundError(2, "No such file or directory: 'gh'"), "gh 명령 없음"),
+                 (CN.GhFailed(7, "무엇인지 모를 글"), "종료 코드 7"))
+        for exc, word in cases:
+            os.unlink(CN.try_path(self.data, cfg)) if os.path.exists(CN.try_path(self.data, cfg)) else None
+
+            def runner(argv, timeout, e=exc):
+                raise e
+            CN.refresh_all(self.data, runner=runner)
+            why = CN.groups(self.data, "2026-11-30")[0]["why"]
+            self.assertIn(word, why or "", (exc, why))
+            for w in BAD_WORDS:
+                self.assertNotIn(w, why)
+        os.unlink(CN.try_path(self.data, cfg))
+        CN.refresh_all(self.data, runner=lambda argv, timeout: "not json")
+        self.assertIn("모양", CN.groups(self.data, "2026-11-30")[0]["why"])
+        os.unlink(CN.try_path(self.data, cfg))
+        CN.refresh_all(self.data, runner=lambda argv, timeout: json.dumps(GH_ROWS))
+        g = CN.groups(self.data, "2026-11-30")[0]
+        self.assertIsNone(g["why"])
+        self.assertFalse(g["missing"])
+
+
+    def test_reason_only_when_the_failed_try_is_newer_than_the_copy(self):
+        cfg = {"repo": "demo/app"}
+        registry.save_connection(self.data, self.other, {"kind": "github_issues", "cfg": cfg, "how": "asked"})
+        registry.write_json(CN.try_path(self.data, cfg), {"at": 100.0, "why": "login", "rc": 4})
+        res = github_issues.read(cfg, "2026-11-30", runner=lambda argv: json.dumps(GH_ROWS))
+        registry.write_json(CN.cache_path(self.data, cfg), {"v": 1, "repo": "demo/app", "at": 200.0,
+                                                           "records": res["records"], "warnings": []})
+        self.assertIsNone(CN.groups(self.data, "2026-11-30")[0]["why"])          # 사본이 더 새것: 옛 까닭은 안 붙인다
+        registry.write_json(CN.try_path(self.data, cfg), {"at": 300.0, "why": "login", "rc": 4})
+        self.assertIn("로그인", CN.groups(self.data, "2026-11-30")[0]["why"])
+
+
+class QuietFoldersAreNotRead(Base):
+    """재검증 앞 회차 발견: 맡은 폴더(PM 이슈 파일·Mindshare)의 파일을 다른 폴더 세션 시작마다 읽고 버렸다(첫 줄에는 안 섞으므로
+    읽는 시간만 들었다). 훅이 첫 줄 묶음을 만들 때는 맡은 폴더를 아예 읽지 않는다. 보기(청할 때)는 그대로 읽는다."""
+
+    def test_groups_for_the_first_line_skip_quiet_kinds_but_view_reads_them(self):
+        from unittest import mock
+        pm = os.path.join(self.tmp, "pm")
+        F.pmcc_folder(pm, team=False)
+        registry.save_connection(self.data, pm, {"kind": "pmcc_files", "cfg": {"root": pm}, "how": "auto"})
+        md = self.connect_md()
+        seen = []
+        real = dict(CN.KINDS)
+        stub = {k: mock.Mock(read=(lambda cfg, today, k=k: (seen.append(k), real[k].read(cfg, today))[1])) for k in real}
+        with mock.patch.dict(CN.KINDS, stub):
+            gs = CN.groups(self.data, "2026-11-30", skip_quiet=True)
+            self.assertEqual(seen, ["md_folder"])
+            self.assertEqual([g["kind"] for g in gs], ["md_folder"])
+            del seen[:]
+            CN.groups(self.data, "2026-11-30")
+            self.assertEqual(sorted(seen), ["md_folder", "pmcc_files"])
+        self.assertTrue(md)
+
+    def test_terminal_notice_leaves_out_quiet_folders(self):
+        pm = os.path.join(self.tmp, "pm")
+        F.pmcc_folder(pm, team=False)
+        registry.save_connection(self.data, pm, {"kind": "pmcc_files", "cfg": {"root": pm}, "how": "auto"})
+        self.connect_md()
+        out = self.cli(["notice"], self.other, ISSUE_TRACKER_NOW=LATER).stdout
+        self.assertIn("md: 로그인 오류 고치기", out)
+        self.assertNotIn("메인 일", out)
+
+    def test_session_start_elsewhere_never_opens_a_quiet_folder(self):
+        """맡은 폴더 장부 자리에 FIFO 를 둔다 — 열면 그 자리에서 멈춘다. 훅이 제시간에 끝나면 안 연 것이다."""
+        fifo = os.path.join(self.tmp, "ledger.sqlite")
+        os.mkfifo(fifo)
+        ms = os.path.join(self.tmp, "ms")
+        os.makedirs(ms)
+        registry.save_connection(self.data, ms, {"kind": "mindshare_ledger", "cfg": {"db": fifo}, "how": "auto"})
+        self.connect_md()
+        p = {"hook_event_name": "SessionStart", "cwd": self.other, "session_id": "S1", "source": "startup"}
+        r = subprocess.run([PY, HOOK, "SessionStart"], input=json.dumps(p), capture_output=True, text=True,
+                           env=self.env(self.other), timeout=8)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("md: 로그인 오류 고치기", json.loads(r.stdout)["systemMessage"].split("\n")[0])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,8 @@
 
 GitHub 은 세션 시작에서 네트워크를 쓰지 않는다. 받아 둔 사본(<기록 자리>/remote/github-<번호>.json · 600)으로 알리고,
 사본이 오래됐으면 뒤에서 새로 받는다(maybe_refresh → 이 파일을 따로 띄움 · gh 한 번에 FETCH_TIMEOUT 초 · 모두 TOTAL_LIMIT 초).
-받기에 실패하면 옛 사본을 그대로 두고 시도한 시각만 남긴다(TRY_COOLDOWN 동안 다시 안 함). 사본이 없으면 「아직 못 받음」.
+받기에 실패하면 옛 사본을 그대로 두고 시도한 시각과 까닭(로그인 안 됨 · 접근 못 함 · 네트워크 등 · gh 가 알려 준 만큼)만 남긴다
+(TRY_COOLDOWN 동안 다시 안 함). 사본이 없으면 「아직 못 받음」, 마지막 받기가 안 됐으면 그 까닭을 한 마디 붙인다.
 사본에는 그 저장소 이슈의 번호 · 제목 · 상태 · 날짜 · 부모 · 막힘만 들어간다(본문은 안 넣음).
 표준 라이브러리만 · 3.9.
 """
@@ -25,7 +26,7 @@ import payload as PL  # noqa: E402
 import registry  # noqa: E402
 from connectors import KINDS, LABELS, github_issues  # noqa: E402
 
-QUIET_KINDS = ("pmcc_files", "mindshare_ledger")   # 맡은 폴더: 그 세션은 조용히 · 다른 폴더 첫 줄에도 안 섞음 · 보기(청할 때)에만
+QUIET_KINDS = ("pmcc_files", "mindshare_ledger")   # 맡은 폴더: 그 세션은 조용히 · 다른 폴더 첫 줄에도 안 섞음(읽지도 않음) · 보기(청할 때)에만
 REMOTE_DIR = "remote"
 REFRESH_AGE = 300            # 사본이 이보다 오래되면 뒤에서 새로 받는다(창 입구의 GitHub 간격과 같음)
 TRY_COOLDOWN = 120           # 받기를 시도한 뒤 이 동안은 다시 띄우지 않는다(실패해도 세션마다 두드리지 않게)
@@ -33,6 +34,53 @@ LOCK_AGE = 120               # 이보다 오래된 받기 표시는 죽은 것�
 FETCH_TIMEOUT = 20           # gh 한 번
 TOTAL_LIMIT = 60             # 뒤에서 받는 일 전체
 LIST_LIMIT = 15
+WHY_TEXT = {"login": "gh 로그인 안 됨 · 터미널에서 gh auth login", "access": "저장소에 접근 못 함",
+            "network": "네트워크 연결 안 됨", "limit": "GitHub 사용 한도 넘음", "slow": "시간 안에 답 없음",
+            "nogh": "gh 명령 없음", "shape": "받은 내용 모양이 다름"}
+NET_WORDS = ("dial tcp", "no such host", "error connecting to", "connection refused", "network is unreachable",
+             "i/o timeout", "tls handshake timeout", "could not resolve host", "connection reset", "proxyconnect")
+
+
+class GhFailed(OSError):
+    """gh 가 0 이 아닌 값으로 끝났다(rc · 표준 오류 앞부분)."""
+
+    def __init__(self, rc, err):
+        super().__init__("gh rc=%s" % rc)
+        self.rc, self.err = rc, err or ""
+
+
+def gh_why(exc):
+    """받기가 안 된 까닭 → (짧은 낱말, gh 종료 코드 또는 None). gh 가 알려 준 만큼만 가른다(모르면 other)."""
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return "slow", None
+    if isinstance(exc, FileNotFoundError):
+        return "nogh", None
+    if isinstance(exc, ValueError):
+        return "shape", None
+    if not isinstance(exc, GhFailed):
+        return "other", None
+    err = exc.err.lower()
+    if exc.rc == 4 or "gh auth login" in err or "http 401" in err or "bad credentials" in err:
+        return "login", exc.rc
+    if "rate limit" in err:
+        return "limit", exc.rc
+    if "could not resolve to a repository" in err or "http 404" in err or "http 403" in err \
+            or "resource not accessible" in err or "saml" in err:
+        return "access", exc.rc
+    if any(w in err for w in NET_WORDS):
+        return "network", exc.rc
+    return "other", exc.rc
+
+
+def why_text(rec):
+    """시도 기록(.try) → 사용자에게 보일 까닭 한 마디 또는 None(마지막 받기가 됐거나 아직 안 해 봄)."""
+    code = rec.get("why") if isinstance(rec, dict) else None
+    if not code:
+        return None
+    if code in WHY_TEXT:
+        return WHY_TEXT[code]
+    rc = rec.get("rc")
+    return "까닭 모름(gh 종료 코드 %s)" % rc if isinstance(rc, int) else "까닭 모름"
 
 
 # ─── 자리 ──────────────────────────────────────────────────────
@@ -74,19 +122,25 @@ def _connections(data_dir):
             yield key, conn
 
 
-def groups(data_dir, today, only_key=None):
-    """연결한 폴더마다 {key, name, kind, label, quiet, cfg, items[열린 이슈 · 판정 포함], stamp, missing}.
+def groups(data_dir, today, only_key=None, skip_quiet=False):
+    """연결한 폴더마다 {key, name, kind, label, quiet, cfg, items[열린 이슈 · 판정 포함], stamp, missing, why}.
+    skip_quiet: 맡은 폴더(QUIET_KINDS)는 읽지도 내지도 않는다(첫 줄 알림용 · 그 폴더는 첫 줄에 안 섞으므로 읽는 시간만 든다).
     읽다가 무엇이 깨져도 그 폴더만 빈 목록으로 둔다(세션 시작을 막지 않는다)."""
     out = []
     for key, conn in sorted(_connections(data_dir), key=lambda kv: (str(kv[1].get("name")), kv[0])):
         if only_key and key != only_key:
             continue
         kind, cfg = conn["kind"], conn.get("cfg") or {}
+        if skip_quiet and kind in QUIET_KINDS:
+            continue
         g = {"key": key, "name": conn.get("name") or "?", "kind": kind, "label": LABELS.get(kind, kind),
-             "quiet": kind in QUIET_KINDS, "cfg": cfg, "items": [], "stamp": None, "missing": False}
+             "quiet": kind in QUIET_KINDS, "cfg": cfg, "items": [], "stamp": None, "missing": False, "why": None}
         try:
             if kind == "github_issues":
                 c = read_cache(data_dir, cfg)
+                tried = registry.read_json(try_path(data_dir, cfg), {})
+                if c is None or (isinstance(tried.get("at"), (int, float)) and tried["at"] >= c["at"]):
+                    g["why"] = why_text(tried)      # 마지막 받기가 사본보다 뒤이고 안 됐을 때만
                 if c is None:
                     g["missing"] = True
                     out.append(g)
@@ -137,12 +191,21 @@ def notice_items(gs):
     return out
 
 
+def _copy_text(g):
+    """GitHub 사본 상태 한 마디: 「사본 11-28 10:00 기준」 · 「아직 못 받음」 · 마지막 받기가 안 됐으면 그 까닭을 붙인다."""
+    why = g.get("why")
+    if g["missing"]:
+        return "아직 못 받음(%s)" % why if why else "아직 못 받음"
+    base = "사본 %s 기준" % _stamp_text(g["stamp"])
+    return "%s(새로 받지 못함: %s)" % (base, why) if why else base
+
+
 def notice_tail(gs):
-    """GitHub 사본이 몇 시각 기준인지(없으면 아직 못 받음) — 첫 줄 끝에 붙인다."""
+    """GitHub 사본이 몇 시각 기준인지(없으면 아직 못 받음 · 받기가 안 됐으면 까닭) — 첫 줄 끝에 붙인다."""
     bits = []
     for g in gs:
         if g["kind"] == "github_issues":
-            bits.append("GitHub %s %s" % (_repo(g), "아직 못 받음" if g["missing"] else "사본 %s 기준" % _stamp_text(g["stamp"])))
+            bits.append("GitHub %s %s" % (_repo(g), _copy_text(g)))
     return " · ".join(bits)
 
 
@@ -162,8 +225,8 @@ def _head(g):
     where = "[%s · %s]" % (g["name"], g["label"] + (" " + _repo(g) if g["kind"] == "github_issues" else ""))
     if g["kind"] == "github_issues":
         if g["missing"]:
-            return "%s 아직 못 받음(다음 세션부터 보입니다)" % where
-        parts.insert(0, "사본 %s 기준" % _stamp_text(g["stamp"]))
+            return "%s %s" % (where, _copy_text(g) if g.get("why") else "아직 못 받음(다음 세션부터 보입니다)")
+        parts.insert(0, _copy_text(g))
     return "%s %s" % (where, " · ".join(parts))
 
 
@@ -247,7 +310,7 @@ def folder_context(conn, folder, g):
     body = "; ".join("%s(%s)" % (_title(n) if n.get("code") else n["title"], _label(n)) for n in rows[:LIST_LIMIT])
     more = " 외 %d개" % (len(rows) - LIST_LIMIT) if len(rows) > LIST_LIMIT else ""
     if g and g.get("missing"):
-        body = "아직 못 받음"
+        body = _copy_text(g)
     return ("[이슈 추적기] 이 폴더의 이슈는 「%s」(%s)에 있습니다(사용자가 처음 켤 때 연결함). 이 추적기 기록에는 만들거나 "
             "바꾸지 않습니다. 사용자가 이슈를 만들거나 끝내자고 하면: %s. 이 폴더의 진행 중인 이슈: %s%s"
             % (label, where_text(conn, folder), how_text(conn, folder), body or "없음", more))
@@ -288,12 +351,12 @@ def maybe_refresh(data_dir, now=None):
 def _run_gh(argv, timeout):
     r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
     if r.returncode != 0:
-        raise OSError("gh rc=%d" % r.returncode)
+        raise GhFailed(r.returncode, (r.stderr or "")[:400])
     return r.stdout
 
 
 def refresh_all(data_dir, runner=None):
-    """받을 때가 된 GitHub 사본을 차례로 받는다. 실패하면 옛 사본을 두고 시도한 시각만 남긴다. → 받은 저장소 수."""
+    """받을 때가 된 GitHub 사본을 차례로 받는다. 실패하면 옛 사본을 두고 시도한 시각과 까닭만 남긴다. → 받은 저장소 수."""
     import json
     runner = runner or _run_gh
     lock = lock_path(data_dir)
@@ -317,11 +380,14 @@ def refresh_all(data_dir, runner=None):
                 break
             if not _due(data_dir, cfg, time.time()):
                 continue
-            registry.write_json(try_path(data_dir, cfg), {"at": time.time()})
+            tried = {"at": time.time()}
+            registry.write_json(try_path(data_dir, cfg), tried)
             try:
                 text = runner(github_issues._argv(cfg["repo"]), FETCH_TIMEOUT)
                 json.loads(text)
-            except Exception:  # noqa: BLE001 — 네트워크·로그인·모양 실패는 조용히(옛 사본 그대로)
+            except Exception as e:  # noqa: BLE001 — 네트워크·로그인·모양: 옛 사본 그대로 · 까닭만 남긴다(화면에 오류로 안 띄움)
+                tried["why"], tried["rc"] = gh_why(e)
+                registry.write_json(try_path(data_dir, cfg), tried)
                 continue
             res = github_issues.read(cfg, time.strftime("%Y-%m-%d"), runner=lambda argv, t=text: t)
             registry.write_json(cache_path(data_dir, cfg), {"v": 1, "repo": cfg["repo"], "at": time.time(),

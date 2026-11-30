@@ -7,10 +7,14 @@
             한 장으로 제안(예 / 고쳐서 / 나중에). 동의 없이 아무것도 안 만든다. 「예」로 만든 이슈는 이 컴퓨터 기록에만 적는다
   silent  : 아무것도 없음 → 묻지 않고 이 컴퓨터 기록으로 시작
 찾기는 네트워크 0: 파일·.git/config·git log 만 본다(GitHub 이슈는 연결을 고른 뒤에 처음 읽는다). 노션은 찾지도 권하지도 않는다.
-답 받기: 같은 세션의 다음 사람 말이 번호·예·나중에 같은 짧은 답이면 이 훅이 직접 정한다(Claude 가 대신 고르지 않게).
+답 받기: 같은 세션의 다음 사람 말이 번호·예·나중에 같은 짧은 답(12자 이하)이거나 「고쳐서 …」 꼴이면 이 훅이 받는다
+  (Claude 가 대신 고르지 않게). 그 밖의 말(「수정해줘 로그인 화면…」 같은 평소 작업 요청)은 답이 아니고 카드도 닫지 않는다.
   그 세션에 답이 없으면 다음 세션에서 다시 묻지 않고 이 컴퓨터 기록으로 둔다(how=unanswered).
-헤드리스(claude -p · SDK)에서는 묻지도 기억하지도 않는다. 다른 도구가 저장소에 띄우는 헤드리스 세션이 질문을 먹지 않게.
-  (시험용 예외: ISSUE_TRACKER_TEST_AS_HUMAN=1)
+헤드리스(claude -p · SDK)에서는 묻지도 기억하지도 않고, 다른 세션에 떠 있는 카드도 건드리지 않는다.
+  다른 도구가 저장소에 띄우는 헤드리스 세션이 질문을 먹지 않게. (시험용 예외: ISSUE_TRACKER_TEST_AS_HUMAN=1)
+git 이 느려 찾기를 다 못 끝내면(한 번 GIT_TIMEOUT · 모두 FIND_BUDGET) 그 찾기의 나머지 git 은 부르지 않고, 「물을 것 없음」으로
+  굳히지 않고 다음 세션에 다시 해 본다(how=retry · RETRY_MAX 번까지 · 그다음 세션은 뽑힌 만큼으로 정한다).
+제안 카드의 후보 글(커밋 제목 · README 줄 · 브랜치 이름)은 비밀값처럼 보이는 것을 가리고 싣는다(hide_secrets).
 """
 from __future__ import annotations
 
@@ -19,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import time
 
@@ -30,7 +35,11 @@ TODO_FILES = ("TODO.md", "todo.md", "TASKS.md", "tasks.md", "BACKLOG.md", "backl
 HEADLESS = {"sdk-cli", "sdk-ts", "sdk-py", "mcp", "claude-code-github-action", "local-agent", "local_agent", "bench"}
 PROPOSE_MAX = 5
 ASK_MAX = 3
-GIT_TIMEOUT = 2.0
+GIT_TIMEOUT = 2.0          # git 한 번
+FIND_BUDGET = 4.0          # 찾기 한 번에 git 을 기다리는 시간 모두(세션 시작 훅의 시간 상한은 10초)
+RETRY_MAX = 2              # git 이 느려 못 뽑은 찾기를 다음 세션에 다시 해 보는 횟수
+EDIT_PREFIX = "고쳐서"      # 카드 답으로 받는 긴 말은 이 꼴 하나(카드에 적힌 꼴)
+HIDDEN = "[가림]"
 YES = {"예", "네", "응", "ㅇㅇ", "좋아", "좋아요", "yes", "y", "ok", "만들어", "만들어줘", "만들어 줘"}
 LATER = {"나중에", "아니", "아니요", "아뇨", "no", "n", "다음에", "괜찮아"}
 ISSUE_REF = re.compile(r"(?i)\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|refs?)\s*:?\s+#\d+")
@@ -38,12 +47,64 @@ GH_URL = re.compile(r"github\.com[:/]+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.g
 
 
 # ─── 찾기 ──────────────────────────────────────────────────────
-def _git(root, *args):
+def _git(root, *args, probe=None):
+    """git 한 번(읽기만). probe(찾기 한 번의 기록 · dict)를 주면 그 찾기 전체에 시간 상한을 둔다: 한 번이라도 시간이 넘으면
+    probe["slow"] 를 남기고 그 찾기의 나머지 git 은 부르지 않는다(세션 시작이 git 을 여러 번 기다리지 않게)."""
+    timeout = GIT_TIMEOUT
+    if probe is not None:
+        if probe.get("slow"):
+            return None
+        left = probe.setdefault("deadline", time.monotonic() + FIND_BUDGET) - time.monotonic()
+        if left <= 0:
+            probe["slow"] = True
+            return None
+        timeout = min(timeout, left)
     try:
-        r = subprocess.run(["git", "-C", root] + list(args), capture_output=True, text=True, timeout=GIT_TIMEOUT)
+        r = subprocess.run(["git", "-C", root] + list(args), capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if probe is not None:
+            probe["slow"] = True
+        return None
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout if r.returncode == 0 else None
+
+
+# ─── 비밀값 가리기 ─────────────────────────────────────────────
+# 제안 카드의 후보 글은 커밋 제목 · README 줄 · 브랜치 이름에서 그대로 온다. 그 글은 카드(화면 · 모델)와 연결 기억, 「예」면
+# 이슈 제목에 남는다. 그래서 비밀값처럼 보이는 것은 싣기 전에 가린다(재검증 2026-11-30 결함 8). 가리는 쪽으로 기운다:
+# 보통 글이 가끔 가려지는 것보다 비밀값이 남는 것이 비싸다.
+_SECRET_RES = (
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
+    re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{16,}"
+               r"|xox[abposr]-[A-Za-z0-9\-]{10,}|sk-[A-Za-z0-9]{20,}|sk-(?:ant|proj)-[A-Za-z0-9_\-]{16,}"
+               r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{30,}|eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})"),
+    re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"),                 # https://사람:비밀번호@곳
+)
+_SECRET_KV = re.compile(r"(?i)((?<![A-Za-z0-9])(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key"
+                        r"|private[_-]?key|client[_-]?secret|auth[_-]?token)(?![A-Za-z0-9])|비밀번호|비번|암호|토큰)"
+                        r"(\s*[:=]\s*[\"']?)([^\s,;)」\"']+)")
+_SECRET_LONG = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{32,}(?![A-Za-z0-9])")      # 붙임표·빗금에서 끊는다(브랜치 이름·경로)
+_SECRET_B64 = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{30,}={1,2}")              # 끝이 = 인 base64 덩어리
+
+
+def _random_looking(core):
+    if re.fullmatch(r"[0-9a-fA-F]{32,}", core):
+        return True
+    return bool(re.search(r"[a-z]", core) and re.search(r"[A-Z]", core) and re.search(r"[0-9]", core))
+
+
+def hide_secrets(text):
+    """비밀값처럼 보이는 것(알려진 토큰 꼴 · 주소 속 비밀번호 · 「password=…」 꼴의 값 · 대문자·소문자·숫자가 섞인 32자 넘는 덩어리)을
+    HIDDEN 으로 바꾼다(끝이 = 인 30자 넘는 base64 덩어리도). 붙임표·밑줄·빗금은 덩어리를 끊는다(브랜치 이름 · 경로가 안 가려지게).
+    그 밖의 글은 그대로."""
+    if not text:
+        return text
+    for rx in _SECRET_RES:
+        text = rx.sub(HIDDEN, text)
+    text = _SECRET_KV.sub(lambda m: m.group(1) + m.group(2) + HIDDEN, text)
+    text = _SECRET_B64.sub(HIDDEN, text)
+    return _SECRET_LONG.sub(lambda m: HIDDEN if _random_looking(m.group(0)) else m.group(0), text)
 
 
 def _pm_root(start):
@@ -79,16 +140,45 @@ def owned_of(folder):
     if pm:
         return {"kind": "pmcc_files", "cfg": {"root": pm}, "label": "PM 이슈 파일", "evidence": ".pmcc/config.json"}
     root = registry.project_root(folder)
-    if os.path.isdir(os.path.join(root, "command-center")) and \
-            any(n.startswith(("ISS-", "MISC-")) for n in os.listdir(os.path.join(root, "issues"))):
-        return {"kind": "pmcc_files", "cfg": {"root": root}, "label": "PM 이슈 파일", "evidence": "command-center + issues"}
+    issues = os.path.join(root, "issues")
+    if os.path.isdir(os.path.join(root, "command-center")) and os.path.isdir(issues):
+        try:                              # issues/ 가 없거나 못 읽으면 PM 이슈 파일 모양이 아니다(재검증 결함 6: 전에는 여기서 죽었다)
+            names = os.listdir(issues)
+        except OSError:
+            names = []
+        if any(n.startswith(("ISS-", "MISC-")) for n in names):
+            return {"kind": "pmcc_files", "cfg": {"root": root}, "label": "PM 이슈 파일", "evidence": "command-center + issues"}
     db = _mindshare_ledger(root)
     if db:
         return {"kind": "mindshare_ledger", "cfg": {"db": db}, "label": "Mindshare 장부", "evidence": "Mindshare 훅"}
     return None
 
 
-def candidates(root, env):
+def _todo_files(root):
+    """폴더 안의 할 일 파일 → [(실제 이름, 경로)]. 이름은 대소문자를 가리지 않고 맞추고, 같은 파일(맥은 대소문자를 안 가려
+    TODO.md 와 todo.md 가 같은 파일 · 다른 이름의 링크)은 한 번만 낸다(재검증 결함 3: 같은 파일이 선택지에 두 번 나왔다)."""
+    order = {}
+    for i, n in enumerate(TODO_FILES):
+        order.setdefault(n.lower(), i)
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return []
+    out, seen = [], set()
+    for name in sorted((n for n in names if n.lower() in order), key=lambda n: (order[n.lower()], n)):
+        p = os.path.join(root, name)
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) in seen:
+            continue
+        seen.add((st.st_dev, st.st_ino))
+        out.append((name, p))
+    return out
+
+
+def candidates(root, env, probe=None):
     out = []
     for rel in MD_DIRS:
         d = os.path.join(root, rel)
@@ -97,22 +187,21 @@ def candidates(root, env):
             if n:
                 out.append({"kind": "md_folder", "cfg": {"dir": d}, "label": "이슈 폴더 %s/" % rel,
                             "evidence": "md 파일 %d개" % n, "available": True, "score": 100 + n})
-    for name in TODO_FILES:
-        p = os.path.join(root, name)
-        if os.path.isfile(p):
-            try:
-                with open(p, encoding="utf-8") as fh:
-                    n = sum(1 for ln in fh.read().split("\n") if todo_file.LINE.match(ln))
-            except (OSError, UnicodeDecodeError):
-                n = 0
-            if n:
-                out.append({"kind": "todo_file", "cfg": {"file": p}, "label": "할 일 파일 %s" % name,
-                            "evidence": "체크 항목 %d개" % n, "available": True, "score": 50 + n})
-    url = (_git(root, "config", "--get", "remote.origin.url") or "").strip() if os.path.exists(os.path.join(root, ".git")) else ""
+    for name, p in _todo_files(root):
+        try:
+            with open(p, encoding="utf-8") as fh:
+                n = sum(1 for ln in fh.read().split("\n") if todo_file.LINE.match(ln))
+        except (OSError, UnicodeDecodeError):
+            n = 0
+        if n:
+            out.append({"kind": "todo_file", "cfg": {"file": p}, "label": "할 일 파일 %s" % name,
+                        "evidence": "체크 항목 %d개" % n, "available": True, "score": 50 + n})
+    url = (_git(root, "config", "--get", "remote.origin.url", probe=probe) or "").strip() \
+        if os.path.exists(os.path.join(root, ".git")) else ""
     m = GH_URL.search(url)
     if m:
         repo = "%s/%s" % (m.group(1), m.group(2))
-        log = _git(root, "log", "-200", "--format=%s") or ""
+        log = _git(root, "log", "-200", "--format=%s", probe=probe) or ""
         # ★PR 번호는 세지 않는다 — 팀 저장소 커밋 제목의 #번호는 「Merge pull request #N」·「(PR #N)」·끝의 「(#N)」(PR 합치기)
         #   뿐이었다(2026-11-30 실측: 팀 프론트엔드 저장소 200개 중 이슈 낱말 연결 0). 이슈를 닫는 낱말이 붙은 것만 센다.
         refs = len(ISSUE_REF.findall(log))
@@ -126,23 +215,23 @@ def candidates(root, env):
     return out
 
 
-def proposal(root, today):
-    """이슈로 나눠 적지 않던 프로젝트 → 지금 진행 중으로 보이는 일 후보(최대 5)."""
+def proposal(root, today, probe=None):
+    """이슈로 나눠 적지 않던 프로젝트 → 지금 진행 중으로 보이는 일 후보(최대 5 · 비밀값처럼 보이는 글은 가림)."""
     if not os.path.exists(os.path.join(root, ".git")):
         return None
-    count = (_git(root, "rev-list", "--count", "--all") or "0").strip()
+    count = (_git(root, "rev-list", "--count", "--all", probe=probe) or "0").strip()
     if not count.isdigit() or int(count) < 2:
         return None
-    cur = (_git(root, "symbolic-ref", "--short", "HEAD") or "").strip()
+    cur = (_git(root, "symbolic-ref", "--short", "HEAD", probe=probe) or "").strip()
     default = cur or "main"
     for cand in ("main", "master", "dev", "develop"):
-        if _git(root, "rev-parse", "--verify", "-q", cand) is not None:
+        if _git(root, "rev-parse", "--verify", "-q", cand, probe=probe) is not None:
             default = cand
             break
     items = []
     branches = (_git(root, "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)\t%(committerdate:short)\t%(subject)",
-                     "refs/heads") or "").splitlines()
-    merged = set((_git(root, "branch", "--format=%(refname:short)", "--merged", default) or "").split())
+                     "refs/heads", probe=probe) or "").splitlines()
+    merged = set((_git(root, "branch", "--format=%(refname:short)", "--merged", default, probe=probe) or "").split())
     for ln in branches:
         name, when, subj = (ln.split("\t") + ["", ""])[:3]
         if name and name != default and name not in merged:
@@ -160,7 +249,7 @@ def proposal(root, today):
         except (OSError, UnicodeDecodeError):
             pass
     since = (dt.date.fromisoformat(today) - dt.timedelta(days=14)).isoformat()
-    log = _git(root, "log", default, "--since=" + since, "--format=%ad\t%s", "--date=short") or ""
+    log = _git(root, "log", default, "--since=" + since, "--format=%ad\t%s", "--date=short", probe=probe) or ""
     groups = {}
     for ln in log.splitlines():
         when, _, subj = ln.partition("\t")
@@ -172,7 +261,7 @@ def proposal(root, today):
         items.append({"title": "%s 작업 이어서" % g, "why": "최근 2주 커밋 %d개 · 마지막 %s 「%s」" % (len(rows), rows[0][0], rows[0][1]),
                       "when": rows[0][0]})
     # ★맥 git grep -E 는 \b 를 모른다(2026-11-30 실측 rc 1 · 0건) → -w 로 낱말 경계
-    todo = _git(root, "grep", "-n", "-I", "-w", "-E", "TODO|FIXME") or ""
+    todo = _git(root, "grep", "-n", "-I", "-w", "-E", "TODO|FIXME", probe=probe) or ""
     spots = [ln for ln in todo.splitlines() if ln.strip()]
     if spots:
         first = spots[0].split(":", 2)
@@ -180,6 +269,7 @@ def proposal(root, today):
         items.append({"title": "코드에 남은 할 일 표시 정리 (TODO·FIXME %d곳)" % len(spots), "why": "예: %s" % ex, "when": None})
     seen, out = set(), []
     for i in items:
+        i["title"], i["why"] = hide_secrets(i["title"]), hide_secrets(i["why"])
         if i["title"] not in seen:
             seen.add(i["title"])
             out.append(i)
@@ -198,12 +288,14 @@ def discover(folder, env, owned_only=False, today=None):
     if owned_only:
         res["mode"] = "silent"
         return res
-    res["candidates"] = candidates(root, env)
+    probe = {}
+    res["candidates"] = candidates(root, env, probe)
     if any(c["available"] for c in res["candidates"]):
         res["mode"] = "ask"
-        return res
-    res["proposal"] = proposal(root, today)
-    res["mode"] = "propose" if res["proposal"] else "silent"
+    else:
+        res["proposal"] = proposal(root, today, probe)
+        res["mode"] = "propose" if res["proposal"] else "silent"
+    res["slow"] = bool(probe.get("slow"))          # git 이 시간 안에 못 끝나 다 못 봄(session_start 가 다음 세션에 다시)
     return res
 
 
@@ -271,6 +363,8 @@ def session_start(data_dir, folder, env, session_id, now=None, tracked=False):
     now = now or time.time()
     root = registry.project_root(folder)
     conn = registry.get_connection(data_dir, root)
+    if _headless(env):                    # 묻지도 기억하지도 않고, 다른 세션에 떠 있는 카드도 건드리지 않는다(재검증 결함 2)
+        return {"system": None, "context": None, "conn": conn}
     if conn and conn.get("how") == "pending":
         p = conn.get("pending") or {}
         if p.get("session") == session_id:
@@ -278,15 +372,21 @@ def session_start(data_dir, folder, env, session_id, now=None, tracked=False):
         conn = registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "unanswered",
                                                          "at": now})
         return {"system": None, "context": None, "conn": conn}
-    if conn:
+    tries = None
+    if conn and conn.get("how") == "retry":
+        tries = conn["tries"] if isinstance(conn.get("tries"), int) else RETRY_MAX
+    if conn and tries is None:
         return {"system": None, "context": None, "conn": conn}
-    if _headless(env):
-        return {"system": None, "context": None, "conn": None}
     r = discover(root, env)
     if r["mode"] == "owned":
         conn = registry.save_connection(data_dir, root, {"kind": r["owned"]["kind"], "cfg": r["owned"]["cfg"],
                                                          "how": "auto", "at": now})
         return {"system": None, "context": None, "conn": conn, "mode": "owned"}
+    if r.get("slow") and not tracked and (tries or 0) < RETRY_MAX:
+        # git 이 느려 다 못 봤다: 「물을 것 없음」으로 굳히지 않고 다음 세션에 다시(재검증 결함 5). 그동안은 이 컴퓨터 기록으로 적는다
+        conn = registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "retry",
+                                                         "tries": (tries or 0) + 1, "at": now})
+        return {"system": None, "context": None, "conn": conn, "mode": "retry"}
     if r["mode"] == "silent" or tracked:
         how = "tracked" if tracked else "default"
         conn = registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": how, "at": now})
@@ -359,7 +459,9 @@ def user_prompt(data_dir, folder, env, session_id, prompt, now=None, creator=Non
         registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "declined", "at": now})
         return {"context": "[이슈 추적기] 사용자가 「나중에」라고 해서 아무것도 만들지 않았습니다. 다시 묻지 않습니다. "
                            "사용자에게 한 줄로만 알리세요.", "created": []}
-    if (prompt or "").strip().startswith(("고쳐", "수정")):
+    said = (prompt or "").strip()
+    if said.startswith(EDIT_PREFIX) and re.sub(r"[\s.!?~,。]+", "", said[len(EDIT_PREFIX):]):
+        # 「고쳐서 …」 꼴만 받는다(재검증 결함 1: 전에는 「고쳐」·「수정」으로 시작하는 평소 작업 요청까지 답으로 먹어 카드가 닫혔다)
         registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "edited", "at": now})
         return {"context": "[이슈 추적기] 사용자가 후보를 고쳐서 만들라고 했습니다. 제안한 후보: %s. 사용자 말대로 고친 목록을 "
                            "issue_new 도구로 한 건씩 메인 이슈로 만들고, 만든 것을 한 줄로 알리세요."
