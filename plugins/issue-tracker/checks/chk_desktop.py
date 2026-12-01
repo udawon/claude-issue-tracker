@@ -136,6 +136,29 @@ class DesktopAsk(DeskBase):
         c = self.conn(td)
         self.assertEqual((c["kind"], c["how"], c["pending"]["via"], c["pending"]["shown"]), ("plugin_store", "pending", "tool", 1))
 
+    def test_an_issue_made_with_the_first_message_does_not_stop_the_question_coming_once_more(self):
+        """실제 claude 실측(2026-12-01 5회차): 앱에서는 질문이 첫 답 끝에 붙어, 첫 말이 「이슈로 만들어」면 이슈가 질문보다 먼저 생긴다.
+        터미널 규칙(카드를 본 세션에서 이슈를 적었으면 다시 안 묻는다)을 앱 질문에도 써서, 질문을 한 번밖에 못 보고 조용히 굳었다."""
+        td = self.todo_folder()
+        self.start(td, sid="a1")
+        text, err = self.tool(td, "issue_new", {"title": "결제 오류", "name": "payment-error-fix"})
+        self.assertFalse(err, text)
+        self.assertTrue(self.conn(td)["pending"].get("wrote"))               # 표시는 남는다(터미널 길과 같은 자료)
+        _, ctx = self.start(td, sid="a2")
+        self.assertIn("한 번 더", ctx)
+        self.assertIn("이미 적힌 이슈", ctx)                                  # 그 폴더 이름으로 이미 적힌 이슈를 알린다
+        self.assertEqual((self.conn(td)["how"], self.conn(td)["pending"]["shown"]), ("pending", 2))
+        self.start(td, sid="a3")
+        self.assertEqual((self.conn(td)["kind"], self.conn(td)["how"]), ("plugin_store", "unanswered"))
+        self.assertEqual(len(self.issues()), 1)
+
+    def test_the_terminal_card_still_settles_when_an_issue_is_made_in_its_session(self):
+        td = self.todo_folder()
+        self.start(td, sid="t1", CLAUDE_CODE_ENTRYPOINT="cli")
+        self.assertFalse(self.tool(td, "issue_new", {"title": "결제 오류", "name": "payment-error-fix"}, CLAUDE_CODE_ENTRYPOINT="cli")[1])
+        self.start(td, sid="t2", CLAUDE_CODE_ENTRYPOINT="cli")
+        self.assertEqual(self.conn(td)["how"], "tracked")                    # 터미널 길은 그대로
+
     def test_the_hook_takes_no_answer_in_the_app_whatever_is_said(self):
         td = self.todo_folder()
         self.start(td)

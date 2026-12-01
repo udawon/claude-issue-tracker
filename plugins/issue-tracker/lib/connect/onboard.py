@@ -684,7 +684,9 @@ def session_start(data_dir, folder, env, session_id, now=None, tracked=False, so
             return {"system": None, "context": None, "conn": conn}
         shown = p.get("shown", 1)
         by_name = not p.get("wrote_only") and tracked and not _same_name_elsewhere(data_dir, root)
-        if p.get("wrote") or by_name:
+        # 앱 질문(via=tool)은 이 규칙을 안 쓴다: 질문이 첫 답 끝에 붙어, 첫 말이 「이슈로 만들어」면 이슈가 질문보다 먼저 생긴다.
+        # 그 이슈로 굳히면 질문을 한 번밖에 못 본다(실제 claude 실측 2026-12-01 5회차). 다음 새 세션에 한 번 더 묻는다(이미 적힌 이슈 줄과 함께)
+        if p.get("via") != VIA_TOOL and (p.get("wrote") or by_name):
             # 카드를 본 새 세션이 카드를 지나치고 이 폴더에서 이 추적기로 이슈를 적었음: 다시 묻지 않는다(다른 곳을 고르면 그 이슈를 이
             # 폴더에서 못 바꿈). 적은 표시(wrote · 도구 서버·터미널 명령이 남김 · 이어 연 세션 것은 안 셈)로 본다. 폴더 이름으로 보는 것은
             # 이 수리 전 판이 띄운 카드뿐이다(wrote_only 없음 · 그 판은 적은 표시를 안 남겼을 수 있다)
