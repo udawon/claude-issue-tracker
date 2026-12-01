@@ -7,6 +7,9 @@
   ② 명령 /issue-tracker:window → 도구 issue_window(mcp/server.py) → launch()
   ③ 터미널 issue-tracker window(bin/issue-tracker) → launch()
   떼어 낸 쪽의 명령줄: python3 -I -B window_launch.py --auto --data <기록 자리> --root <폴더>
+  ④ PMCC 켜는 대본(창 본체를 한 벌로 쓰는 길): python3 -I -B window_launch.py --root <PMCC 뿌리>
+     --tree <PMCC command-center/lib/issue_window_feed.py> --state <PMCC 창 상태 폴더>
+     (자료 입구·상태 폴더만 PMCC 것 · --data 는 안 넘김 · 그 상태 폴더 권한은 건드리지 않음)
 
 「떠 있나」: 이 사용자의 프로세스 가운데 issue_window.js 를 돌리는 osascript 가 있으면 떠 있다(list_windows).
   창 본체 자리·상태 폴더와 상관없이 보므로 PMCC 켜는 대본(PMCC-issue-window.command)으로 뜬 창도 떠 있는 것으로 본다.
@@ -261,31 +264,42 @@ def log_line(state, text):
         pass
 
 
-def window_cmd(data_dir, root, py=None, js=None):
-    return [OSASCRIPT, "-l", "JavaScript", js or JS, "--root", str(root), "--state", state_dir(data_dir),
-            "--html", HTML, "--tree", FEED, "--data", str(data_dir), "--python", py or sys.executable]
+def window_cmd(data_dir, root, py=None, js=None, tree=None, state=None):
+    """창 명령. 보통은 이 플러그인 입구(feed.py) + 이 설치본 기록 자리. tree·state 를 주면 그 입구·상태 폴더를 쓴다
+    (PMCC 켜는 대본이 이 창 본체를 쓰는 길 · 그때 기록 자리는 PMCC 입구가 스스로 찾으므로 --data 를 넘기지 않는다)."""
+    cmd = [OSASCRIPT, "-l", "JavaScript", js or JS, "--root", str(root), "--state", state or state_dir(data_dir),
+           "--html", HTML, "--tree", tree or FEED]
+    if data_dir and not tree:
+        cmd += ["--data", str(data_dir)]
+    return cmd + ["--python", py or sys.executable]
 
 
-def launch(data_dir, root, auto=False, wait=10.0, env=None, platform=None, py=None, _list=None, _spawn=None,
-           _show=None, _lock=None, _js=None):
-    """→ (종료 코드, 사람에게 보일 한 줄). auto=True 는 세션 시작(떠 있으면 아무것도 안 함) · False 는 명령(떠 있으면 앞으로)."""
+def launch(data_dir, root, auto=False, wait=10.0, env=None, platform=None, py=None, tree=None, state=None, _list=None,
+           _spawn=None, _show=None, _lock=None, _js=None):
+    """→ (종료 코드, 사람에게 보일 한 줄). auto=True 는 세션 시작(떠 있으면 아무것도 안 함) · False 는 명령(떠 있으면 앞으로).
+    tree·state: 다른 자료 입구·상태 폴더(PMCC 켜는 대본용 · 둘 다 줘야 함). 그 상태 폴더의 권한은 건드리지 않는다."""
     env = os.environ if env is None else env
     if (platform or platform_of(env)) != "darwin":
         return 0, TEXT_NOT_MAC
     js = _js or JS
-    missing = [p for p in (js, HTML, FEED) if not os.path.isfile(p)]
+    if bool(tree) != bool(state):
+        return 2, "이슈 창을 띄우지 못했습니다. 자료 입구(--tree)와 상태 폴더(--state)는 함께 줘야 합니다."
+    missing = [p for p in (js, HTML, tree or FEED) if not os.path.isfile(p)]
     if missing:
         return 1, "이슈 창을 띄우지 못했습니다. 창 파일이 없습니다: %s" % " · ".join(missing)
     root = str(root or os.path.expanduser("~"))
-    state = state_dir(data_dir)
-    cmd = window_cmd(data_dir, root, py=py, js=js)
+    cmd = window_cmd(data_dir, root, py=py, js=js, tree=tree, state=state)
     if _dry(env, "window", cmd):
         return 0, "이슈 창을 띄울 명령을 적었습니다(시험)."
-    os.makedirs(state, mode=0o700, exist_ok=True)
-    try:
-        os.chmod(state, 0o700)
-    except OSError:
-        pass
+    if state:
+        os.makedirs(state, exist_ok=True)     # 남의 상태 폴더(PMCC) — 권한은 그대로 둔다
+    else:
+        state = state_dir(data_dir)
+        os.makedirs(state, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(state, 0o700)
+        except OSError:
+            pass
     log_path = os.path.join(state, LOG_NAME)
     import fcntl                              # 맥에서만 여기까지 온다
     with open(_lock or lock_path(), "a") as lock:
@@ -317,9 +331,14 @@ def main(argv=None):
     ap.add_argument("--auto", action="store_true", help="세션 시작 훅이 부름(떠 있으면 아무것도 안 함 · 결과는 기록 파일에)")
     ap.add_argument("--data", help="이 플러그인 기록 자리(없으면 스스로 찾음)")
     ap.add_argument("--root", help="창이 처음 보일 폴더(없으면 지금 폴더)")
+    ap.add_argument("--tree", help="다른 자료 입구(PMCC 켜는 대본용 · --state 와 함께)")
+    ap.add_argument("--state", help="다른 창 상태 폴더(--tree 와 함께)")
     ap.add_argument("--wait", type=float, default=10.0)
     a = ap.parse_args(argv)
-    if a.data:
+    if bool(a.tree) != bool(a.state):
+        print("자료 입구(--tree)와 상태 폴더(--state)는 함께 줘야 합니다.", file=sys.stderr)
+        return 2
+    if a.data or a.tree:
         data = a.data
     else:
         import issues_core as ic
@@ -329,12 +348,13 @@ def main(argv=None):
     except OSError:
         root = os.path.expanduser("~")
     try:
-        code, text = launch(data, root, auto=a.auto, wait=a.wait)
+        code, text = launch(data, root, auto=a.auto, wait=a.wait, tree=a.tree, state=a.state)
     except Exception as exc:  # noqa: BLE001 — 떼어 낸 쪽은 조용히 끝나되 까닭은 남긴다
         code, text = 1, "이슈 창 켜기 오류: %s" % type(exc).__name__
     if a.auto:
-        if os.path.isdir(state_dir(data)):
-            log_line(state_dir(data), "세션 시작: " + text)
+        where = a.state or (state_dir(data) if data else None)
+        if where and os.path.isdir(where):
+            log_line(where, "세션 시작: " + text)
         return 0
     print(text)
     return code

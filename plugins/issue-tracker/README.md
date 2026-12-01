@@ -286,7 +286,7 @@ claude 는 위로 세 단계까지만 찾습니다(실제로는 「claude, 셸, 
 | 따라가기 신호에 경로 없음 · 기계 글 거름 | chk_onboard `test_prompt_hook_leaves_the_follow_signal_even_in_a_pm_folder` · chk_connect `Filters` · `FollowAndPin` |
 | 창 입구가 설치본 기록을 읽음(가장 최근 기록으로 가지 않음) · 창이 받는 자료 열쇠가 같음 | chk_connect `test_feed_in_an_installed_copy_reads_the_install_record` · `Contract` |
 | 맥 · 사람이 연 세션에서만 창을 저절로 띄움(헤드리스 · 담당 · 대화 요약 · /clear · 끄는 값 · 시험용 기록 자리는 안 띄움 · 맥이 아니면 안내 한 줄 한 번) · 훅은 떼어 맡기고 기다리지 않음(출력 관을 물려주지 않음) · PM 폴더에서도 창은 띄우되 글은 없음 | chk_window `AutoOpenRules` · `HookStartsTheWindow` |
-| 「떠 있나」 = 이 사용자의 osascript 가운데 issue_window.js 를 돌리는 것(PMCC 켜는 대본의 창 포함 · 창 시험 대본·다른 프로그램은 아님) · ps 를 못 돌리면 번호 파일 · 떠 있으면 세션 시작은 아무것도 안 하고 명령은 앞으로 꺼냄 · 둘을 거의 같이 불러도 하나만 · 창 입구에 이 설치본 기록 자리를 넘김 | chk_window `FindingTheWindow` · `Launching` |
+| 「떠 있나」 = 이 사용자의 osascript 가운데 issue_window.js 를 돌리는 것(PMCC 켜는 대본의 창 포함 · 창 시험 대본·다른 프로그램은 아님) · ps 를 못 돌리면 번호 파일 · 떠 있으면 세션 시작은 아무것도 안 하고 명령은 앞으로 꺼냄 · 둘을 거의 같이 불러도 하나만 · 창 입구에 이 설치본 기록 자리를 넘김 · PMCC 켜는 길(다른 입구·상태 폴더 · --data 없음 · 그 폴더 권한 그대로) | chk_window `FindingTheWindow` · `Launching` |
 | `/issue-tracker:window` · 도구 issue_window(자동 허용 · PM 폴더에서도 거절 안 함) · 터미널 window · 창의 탭 고정(feed --set-pin) | chk_window `WindowCommand` · `FeedPin` |
 | 창이 분해형(NFD)으로 넘긴 한글 폴더 경로도 같은 폴더로 봄(열쇠 · 이름) | chk_window `KoreanFolderRoot` |
 | 창 본체의 판단(다시 그리기 억제 · 그리기 실패 뒤 다시 · 고정 뒤 새로 읽기 · 크기·자리 기억 · 넓힌 만큼 큰 고리) | chk_window_body(PMCC 저장소에서 옮겨 온 시험 · osascript 로 화면 없이 돈다) |
@@ -315,6 +315,10 @@ claude 는 위로 세 단계까지만 찾습니다(실제로는 「claude, 셸, 
 - **이미 떠 있는지**는 이 맥 사용자의 프로그램 가운데 `issue_window.js` 를 돌리는 `osascript` 가 있는지로 봅니다. 그래서 다른 길로 띄운 같은 창(PMCC 저장소의 `PMCC-issue-window.command` 로 띄운 창 등)이 떠 있어도 하나 더 띄우지 않습니다. 「떠 있나」와 띄우기는 사용자마다 하나인 잠금 파일(임시 폴더) 안에서 해서, 두 세션을 거의 같이 열어도 하나만 뜹니다.
 - 창 상태는 기록 자리 안 `window/` 폴더(권한 700)에 둡니다: 창 번호(`issue_window.pid`) · 크기·자리와 고른 보기(`issue_window.json`) · 고정한 탭(`issue_window_pin.json`) · 기록 파일(`issue_window.log` · 512KB 넘으면 한 벌 돌림). 창이 뜨지 않으면 이 기록 파일을 봅니다.
 - 창이 10초마다 부르는 입구는 이 플러그인의 `lib/connect/feed.py` 이고, 띄울 때 이 설치본의 기록 자리(`--data`)를 넘깁니다. 그래서 다른 설치(개발판 등)의 기록과 섞이지 않습니다.
+- 확인한 것(2026-12-01 · Claude Code 2.1.332 · 격리한 설정 폴더에 git 원격 장터로 설치 · 터미널 대화형 세션):
+  세션을 열고 0.6~1.7초 뒤 창이 뜸 · 그 설치본 기록의 이슈 3건이 보임 · 세션을 닫아도 창은 남음 · 창이 떠 있을 때 연 두 번째 세션은 창을 더 띄우지 않음(기록 파일 「이미 떠 있습니다」) ·
+  PMCC 창 본체를 PMCC 켜는 대본과 같은 꼴로 띄워 둔 동안에도 더 띄우지 않음 · `settings.json` 의 `"env"` 로 둔 `ISSUE_TRACKER_WINDOW=0` 이면 안 뜸 · `claude -p` 세션은 안 띄움 ·
+  `claude -p "/issue-tracker:window"` 로 뜸 · 닫기 단추와 같은 길로 닫으면 프로그램과 번호 파일이 남지 않음 · 훅 시간은 창을 맡겨도 그대로(세션 시작 42ms 가운데값 · 떼어 띄우기 1.2ms).
 
 ## 창에 넣기
 
@@ -398,7 +402,8 @@ python3 <이 폴더>/bin/issue-tracker export --json issues.json --js trees.js -
 - 윈도우에서는 파일 잠금 없이 돕니다(시험 안 함).
 - 긴 대화·대화 요약(compact) 뒤에도 규칙을 계속 지키는지는 시험하지 않았습니다(대본은 2~8마디).
 - **이슈 창 「떠 있나」는 프로그램 이름과 명령줄로 봅니다.** 창 본체 파일 이름(`issue_window.js`)을 바꿔 띄운 창은 못 알아봐 하나 더 띄웁니다. 반대로 `osascript` 로 `issue_window.js` 라는 이름의 다른 대본을 돌리면 창이 떠 있는 것으로 봅니다. 다른 맥 사용자의 창은 보지 않습니다.
-  PMCC 켜는 대본은 자기 번호 파일만 보므로, 이 플러그인 창이 떠 있을 때 그 대본을 더블클릭하면 창이 둘이 됩니다(PMCC 쪽을 이 플러그인의 켜는 길로 바꾸면 풀림 · 바꾸기 전까지의 한계).
+  PMCC 켜는 대본(f6d7422 판)은 자기 번호 파일만 보므로, 이 플러그인 창이 떠 있을 때 그 대본을 더블클릭하면 창이 둘이 됩니다.
+  PMCC 쪽이 이 플러그인의 켜는 길(`lib/window_launch.py --root <PMCC 뿌리> --tree <PMCC 자료 입구> --state <PMCC 상태 폴더>`)을 부르게 바꾸면 풀립니다(같은 잠금 · 같은 「떠 있나」).
 - 이슈 창을 닫아도 다음에 세션을 열면 다시 뜹니다. 계속 안 보려면 `ISSUE_TRACKER_WINDOW=0` 을 둡니다. 세션 시작 때 뜬 창이 실패하면 화면에 알리지 않고 `window/issue_window.log` 에만 남깁니다.
 - 원격(ssh)으로 연 세션에서도 창을 띄우려 합니다. 화면이 없을 때 어떻게 되는지는 확인하지 않았습니다(실패하면 기록 파일에만 남습니다).
 

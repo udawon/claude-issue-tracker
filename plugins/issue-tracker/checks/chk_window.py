@@ -231,6 +231,44 @@ class Launching(unittest.TestCase):
         self.assertEqual(lines[0]["kind"], "window")
         self.assertIn(JS, lines[0]["argv"])
 
+    def test_another_feed_and_state_for_the_pmcc_launcher(self):
+        """PMCC 켜는 대본이 이 플러그인 창 본체를 쓰는 길(창 본체 한 벌): 자료 입구와 상태 폴더만 PMCC 것으로 바꾼다.
+        기록 자리(--data)는 넘기지 않고(PMCC 입구가 플러그인을 스스로 찾는다), 남의 상태 폴더 권한은 건드리지 않는다."""
+        tree = os.path.join(self.tmp, "pmcc", "command-center", "lib", "issue_window_feed.py")
+        state = os.path.join(self.tmp, "pmcc", "command-center", "state")
+        os.makedirs(os.path.dirname(tree))
+        os.makedirs(state, mode=0o755)
+        os.chmod(state, 0o755)
+        with open(tree, "w", encoding="utf-8") as fh:
+            fh.write("# 지어낸 입구\n")
+        code, text = wl().launch(None, self.root, tree=tree, state=state, _list=lambda: [], _spawn=self.spawn_ok,
+                                 _show=lambda: None, _lock=self.lock, platform="darwin", env={})
+        self.assertEqual(code, 0, text)
+        cmd = self.spawned[0]
+        opt = dict(zip(cmd[4::2], cmd[5::2]))
+        self.assertEqual((opt["--tree"], opt["--state"]), (tree, state))
+        self.assertNotIn("--data", opt)
+        self.assertEqual(cmd[3], JS)
+        self.assertEqual(os.stat(state).st_mode & 0o777, 0o755)
+
+    def test_pmcc_launch_line_through_the_command_line(self):
+        dry = os.path.join(self.tmp, "dry.jsonl")
+        tree = os.path.join(self.tmp, "feed.py")
+        with open(tree, "w", encoding="utf-8") as fh:
+            fh.write("# 지어낸 입구\n")
+        state = os.path.join(self.tmp, "st")
+        lib = os.path.join(PLUGIN, "lib", "window_launch.py")
+        env = base_env(os.path.join(self.tmp, "data"), ISSUE_TRACKER_WINDOW_DRY=dry, ISSUE_TRACKER_TEST_PLATFORM="darwin")
+        p = subprocess.run([PY, "-I", "-B", lib, "--root", self.root, "--tree", tree, "--state", state], capture_output=True,
+                           text=True, env=env, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        argv = read_lines(dry)[0]["argv"]
+        self.assertEqual(argv[argv.index("--tree") + 1], tree)
+        self.assertNotIn("--data", argv)
+        bad = subprocess.run([PY, "-I", "-B", lib, "--root", self.root, "--tree", tree], capture_output=True, text=True,
+                             env=env, timeout=30)
+        self.assertEqual(bad.returncode, 2)                          # --tree 에는 --state 가 같이 와야 한다
+
     def test_missing_window_files_are_told(self):
         code, text = self.launch(_js=os.path.join(self.tmp, "none.js"))
         self.assertEqual(code, 1)
