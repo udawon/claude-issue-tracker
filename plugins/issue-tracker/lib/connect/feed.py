@@ -22,6 +22,7 @@ import os
 import re
 import sys
 import tempfile
+import unicodedata
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -75,6 +76,32 @@ def _owned_for_path(path: str, env):
     return {"kind": r["owned"]["kind"], "cfg": r["owned"]["cfg"]} if r.get("owned") else None
 
 
+def stored_path(path: str) -> str:
+    """창이 넘긴 폴더 경로를 디스크에 적힌 글자 모양으로 되돌린다. 맥 창(osascript)은 자료 입구를 NSTask 로 부르는데 NSTask 는
+    인자를 분해형(NFD)으로 바꿔 넘긴다 — 한글 폴더의 열쇠(경로 sha256)·이름이 훅(Claude Code 가 준 모양)과 갈려 이슈가 있는데
+    0건이 보였다(2026-12-01 격리 설치 실측 「분기보고서」). 영문·숫자만인 칸은 그대로, 못 읽는 자리부터는 받은 그대로 둔다."""
+    try:
+        real = os.path.realpath(path)
+    except (TypeError, ValueError, OSError):
+        return path
+    comps = [c for c in real.split(os.sep) if c]
+    out = os.sep
+    for i, comp in enumerate(comps):
+        if all(ord(ch) < 128 for ch in comp):
+            out = os.path.join(out, comp)
+            continue
+        try:
+            names = os.listdir(out)
+        except OSError:
+            return os.path.join(out, *comps[i:])
+        if comp not in names:
+            want = unicodedata.normalize("NFC", comp)
+            hit = sorted(n for n in names if unicodedata.normalize("NFC", n) == want)
+            comp = hit[0] if hit else comp
+        out = os.path.join(out, comp)
+    return out
+
+
 def resolve(data_dir: str, state_dir: str, root, env) -> dict:
     """→ {src, key, name, pinned, following}"""
     pin = get_pin(state_dir) if state_dir else None
@@ -88,7 +115,7 @@ def resolve(data_dir: str, state_dir: str, root, env) -> dict:
     elif cur:
         key, name, following = cur["key"], cur["name"], True
     elif root:
-        path = registry.project_root(root)
+        path = registry.project_root(stored_path(root))
         key, name = registry.folder_key(path), registry.folder_name(path)
     conn = registry.get_by_key(data_dir, key) if key else None
     if conn and conn.get("kind") in KINDS and conn.get("kind") != "plugin_store":

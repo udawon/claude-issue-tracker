@@ -288,6 +288,7 @@ claude 는 위로 세 단계까지만 찾습니다(실제로는 「claude, 셸, 
 | 맥 · 사람이 연 세션에서만 창을 저절로 띄움(헤드리스 · 담당 · 대화 요약 · /clear · 끄는 값 · 시험용 기록 자리는 안 띄움 · 맥이 아니면 안내 한 줄 한 번) · 훅은 떼어 맡기고 기다리지 않음(출력 관을 물려주지 않음) · PM 폴더에서도 창은 띄우되 글은 없음 | chk_window `AutoOpenRules` · `HookStartsTheWindow` |
 | 「떠 있나」 = 이 사용자의 osascript 가운데 issue_window.js 를 돌리는 것(PMCC 켜는 대본의 창 포함 · 창 시험 대본·다른 프로그램은 아님) · ps 를 못 돌리면 번호 파일 · 떠 있으면 세션 시작은 아무것도 안 하고 명령은 앞으로 꺼냄 · 둘을 거의 같이 불러도 하나만 · 창 입구에 이 설치본 기록 자리를 넘김 | chk_window `FindingTheWindow` · `Launching` |
 | `/issue-tracker:window` · 도구 issue_window(자동 허용 · PM 폴더에서도 거절 안 함) · 터미널 window · 창의 탭 고정(feed --set-pin) | chk_window `WindowCommand` · `FeedPin` |
+| 창이 분해형(NFD)으로 넘긴 한글 폴더 경로도 같은 폴더로 봄(열쇠 · 이름) | chk_window `KoreanFolderRoot` |
 | 창 본체의 판단(다시 그리기 억제 · 그리기 실패 뒤 다시 · 고정 뒤 새로 읽기 · 크기·자리 기억 · 넓힌 만큼 큰 고리) | chk_window_body(PMCC 저장소에서 옮겨 온 시험 · osascript 로 화면 없이 돈다) |
 | 팀원이 읽는 화면 글에 줄표·「나무」·「잊힌」·「살아 있는」 없음 · 카드에 PMCC 은어 없음 | chk_entry `test_team_screen_texts_follow_the_tone_rules` · chk_onboard `Texts` |
 | 시험이 만든 임시 폴더는 시험이 지움 | chk_entry `test_temp_folders_only_through_support` |
@@ -326,6 +327,7 @@ python3 -I -B <이 폴더>/lib/connect/feed.py --set-pin <폴더 열쇠>|auto --
 ```
 
 `--set-pin` 은 창의 탭 고정·풀기입니다(이 플러그인이 띄운 창이 직접 부름 · 폴더 열쇠 꼴이 아니면 종료 2).
+`--root` 로 받은 폴더 경로는 디스크에 적힌 글자 모양으로 되돌려 봅니다. 맥 창은 자료 입구를 부를 때 인자를 분해형(NFD)으로 바꿔 넘겨, 한글 폴더 이름이 훅이 적은 이름과 갈렸습니다(2026-12-01 실측 · 이슈 3건이 0건으로 보임).
 
 **4판 창 내보내기**(이 추적기 기록만):
 

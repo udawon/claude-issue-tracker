@@ -412,6 +412,34 @@ class FeedPin(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(state, "issue_window_pin.json")))
 
 
+class KoreanFolderRoot(unittest.TestCase):
+    def test_root_handed_over_decomposed_still_finds_the_folder(self):
+        """실측(2026-12-01 격리 설치): 창(osascript)이 자료 입구에 넘기는 인자는 맥 NSTask 가 분해형(NFD)으로 바꾼다.
+        한글 폴더 「분기보고서」의 열쇠·이름이 훅(Claude Code 가 준 모양)과 갈려 이슈 3건이 있는데 창에 0건이 보였다."""
+        import unicodedata
+        tmp = support.tmpdir("it-win-", self)
+        data = os.path.join(tmp, "data")
+        name = unicodedata.normalize("NFC", "분기보고서")
+        work = os.path.join(tmp, name)
+        os.makedirs(work)
+        os.makedirs(data)
+        db = {"v": 1, "seq": 1, "roots": 1, "welcomed": "2026-11-01T00:00:00+00:00", "issues": {
+            "1": {"n": 1, "code": "A", "title": "지어낸 일", "st": "진행", "t0": "2026-11-28T01:00:00+00:00",
+                  "t1": "2026-11-28T01:00:00+00:00", "pa": None, "proj": name}}}
+        with open(os.path.join(data, "issues.json"), "w", encoding="utf-8") as fh:
+            json.dump(db, fh, ensure_ascii=False)
+        nfd = unicodedata.normalize("NFD", os.path.realpath(work))
+        self.assertNotEqual(nfd, os.path.realpath(work))
+        p = subprocess.run([PY, "-I", "-B", FEED, "--root", nfd, "--data", data, "--state", os.path.join(tmp, "st"),
+                            "--today", "2026-11-30"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        meta = json.loads(p.stdout)["meta"]
+        import registry
+        self.assertEqual(meta["counts"]["issues"], 1)
+        self.assertEqual(meta["source"]["key"], registry.folder_key(work))
+        self.assertEqual(meta["source"]["folder_name"], name)
+
+
 class WindowFilesAndDocs(unittest.TestCase):
     def read(self, *parts):
         with open(os.path.join(*parts), encoding="utf-8") as fh:
