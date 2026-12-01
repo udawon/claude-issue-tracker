@@ -453,14 +453,37 @@ def session_alive(db, sess, _start=proc_start):
 
 
 # ─── 이슈에 잇기(㉤) ──────────────────────────────────────────
-def link_issue(text, explicit=None, data_dir=None, proj=None, at=None):
-    """→ (이슈, 어떻게). 차례: 직접 준 것 > 글 속 이슈 번호 > 같은 폴더에서 6시간 안에 마지막으로 다룬 열린 이슈."""
+def owned(data_dir, starts):
+    """이 폴더의 이슈가 이 추적기 기록에 없는 자리(PM 폴더 · PM 이슈 파일·Mindshare·md 폴더·할 일 파일·GitHub 에 연결된 폴더)면 True.
+    그런 자리에서는 「최근 이슈」로 잇지 않는다(이 추적기 기록의 이슈를 PMCC·Mindshare 예약에 붙이면 엉뚱한 번호가 보인다)."""
+    starts = [x for x in (starts or ()) if isinstance(x, str) and x]
+    if not starts:
+        return False
+    try:
+        import registry
+        return registry.write_refusal(data_dir, *starts) is not None
+    except Exception:  # noqa: BLE001 — 연결 부분이 깨지면 PM 폴더만이라도
+        try:
+            import issues_core as ic
+            return bool(ic.pm_refusal(*starts))
+        except Exception:  # noqa: BLE001
+            return True                   # 못 가리면 잇지 않는 쪽(틀린 번호보다 빈칸이 낫다)
+
+
+def starts_of(payload, env):
+    return (env.get("CLAUDE_PROJECT_DIR"), payload.get("cwd") if isinstance(payload, dict) else None)
+
+
+def link_issue(text, explicit=None, data_dir=None, proj=None, at=None, starts=None):
+    """→ (이슈, 어떻게). 차례: 직접 준 것 > 글 속 이슈 번호 > 같은 폴더에서 6시간 안에 마지막으로 다룬 열린 이슈.
+    번호는 줄이지 않고 그대로 보인다(이 추적기 ISS-YYMMDD-이름 · PMCC ISS-YYYY-MM-DD-이름 · MISC-… · Claude 가 준 Mindshare AB-3 등).
+    마지막 차례(최근 이슈)는 이 추적기 기록을 쓰는 폴더에서만 — starts(폴더)를 주면 PM·연결된 폴더인지 가린다."""
     if explicit:
         return str(explicit)[:80], "직접"
     m = ISSUE_RE.search(str(text or ""))
     if m:
         return m.group(0), "글"
-    if data_dir and proj and at:
+    if data_dir and proj and at and not owned(data_dir, starts):
         try:
             with open(os.path.join(data_dir, "issues.json"), encoding="utf-8") as fh:
                 issues = json.load(fh).get("issues", {})
@@ -527,14 +550,15 @@ def wants(payload):
     return name.startswith("mcp__") and ("schedul" in low or "remind" in low)
 
 
-def _cron_row(db, rid, nid, prompt, cron, recurring, at, sess, proj, kind_tool, nxt=None, max_age_ms=None, data_dir=None):
+def _cron_row(db, rid, nid, prompt, cron, recurring, at, sess, proj, kind_tool, nxt=None, max_age_ms=None, data_dir=None,
+              starts=None):
     it = db["items"].get(rid) or {}
     created = it.get("created") or iso(at)
     ph = fp(db, (prompt or "").strip())
     if it.get("ph") and it["ph"] != ph:   # 같은 자리에 다른 글(ScheduleWakeup 이 새 글로 다시 깨움): 제목·이슈를 새로
         for k in ("title", "ctitle", "issue", "issue_via"):
             it.pop(k, None)
-    issue, via = (it.get("issue"), it.get("issue_via")) if it.get("issue") else link_issue(prompt, None, data_dir, proj, at)
+    issue, via = (it.get("issue"), it.get("issue_via")) if it.get("issue") else link_issue(prompt, None, data_dir, proj, at, starts)
     age_days = (max_age_ms / 86400000.0) if isinstance(max_age_ms, (int, float)) and max_age_ms > 0 else (
         SESSION_MAX_AGE_DAYS if kind_tool == "CronCreate" else WAKEUP_MAX_AGE_DAYS)
     it.update({"kind": "session", "nid": nid, "tool": kind_tool, "title": it.get("title") or summarize(prompt),
@@ -580,7 +604,7 @@ def post_tool(data_dir, payload, env=None, at=None, pid=None):
         return None
     if name.startswith(OWN_PREFIX):
         return None
-    proj = proj_of(payload, env)
+    proj, starts = proj_of(payload, env), starts_of(payload, env)
     if name in SESSION_TOOLS:
         if isinstance(res, list):        # MCP 꼴 응답이 오면 글 안의 JSON 을 꺼낸다(내장 도구는 dict 로 온다 · 실측)
             res = _json_in(res)
@@ -593,7 +617,8 @@ def post_tool(data_dir, payload, env=None, at=None, pid=None):
                 rid = "session:%s:%s" % (sess, res["id"])
                 nudge = title_nudge(rid, _cron_row(db, rid, res["id"], inp.get("prompt"), inp.get("cron"),
                                                    inp.get("recurring", True) is not False, at, sess, proj, "CronCreate",
-                                                   nxt=res.get("nextFireAt"), max_age_ms=res.get("maxAgeMs"), data_dir=data_dir))
+                                                   nxt=res.get("nextFireAt"), max_age_ms=res.get("maxAgeMs"), data_dir=data_dir,
+                                                   starts=starts))
             elif name == "ScheduleWakeup":
                 if inp.get("stop"):
                     for it in db["items"].values():
@@ -605,7 +630,7 @@ def post_tool(data_dir, payload, env=None, at=None, pid=None):
                     rid = "session:%s:wakeup" % sess
                     nudge = title_nudge(rid, _cron_row(db, rid, "wakeup", inp.get("prompt") or inp.get("reason") or "스스로 다시 깨우기(/loop)",
                                                        None, True, at, sess, proj, "ScheduleWakeup", nxt=iso(nxt) if nxt else None,
-                                                       data_dir=data_dir))
+                                                       data_dir=data_dir, starts=starts))
             elif name == "CronDelete":
                 nid = inp.get("id")
                 it = db["items"].get("session:%s:%s" % (sess, nid))
@@ -617,16 +642,16 @@ def post_tool(data_dir, payload, env=None, at=None, pid=None):
                     if isinstance(j, dict) and j.get("id"):
                         rid = "session:%s:%s" % (sess, j["id"])
                         it = _cron_row(db, rid, j["id"], j.get("prompt"), j.get("cron"), j.get("recurring", False) is True,
-                                       at, sess, proj, "CronCreate", nxt=j.get("nextFireAt"), data_dir=data_dir)
+                                       at, sess, proj, "CronCreate", nxt=j.get("nextFireAt"), data_dir=data_dir, starts=starts)
                         it["touched"] = iso(at)            # 사람이 목록을 청해 봤다 = 다룬 것
         return nudge
     if name == CLOUD_TOOL:
-        return _cloud(data_dir, inp, res, at, proj)
+        return _cloud(data_dir, inp, res, at, proj, starts)
     if name.startswith(DESKTOP_PREFIX):  # 앱 예약 도구: 목록은 창이 파일로 읽는다. 여기서는 어느 이슈 때문인지만 이어 둔다
         if name.endswith(("create_scheduled_task", "update_scheduled_task")):
             tid = inp.get("taskId") or inp.get("id") or _json_in(res).get("id") or _json_in(res).get("taskId")
             text = " ".join(str(inp.get(k) or "") for k in ("prompt", "description", "displayName", "name"))
-            issue, via = link_issue(text, None, data_dir, proj, at)
+            issue, via = link_issue(text, None, data_dir, proj, at, starts)
             if tid:
                 with tx(data_dir) as db:
                     it = db["items"].get("desktop:" + str(tid)) or {"created": iso(at)}
@@ -641,7 +666,7 @@ def post_tool(data_dir, payload, env=None, at=None, pid=None):
         if when is not None:
             with tx(data_dir) as db:
                 rid = "outside:%s" % fp(db, name + "|" + str(when) + "|" + text)
-                issue, via = link_issue(text, None, data_dir, proj, at)
+                issue, via = link_issue(text, None, data_dir, proj, at, starts)
                 db["items"][rid] = {"kind": "outside", "nid": rid, "title": summarize(text) or name.split("__")[-1],
                                     "via": name.split("__")[1] if name.count("__") >= 2 else name, "fire_at": iso(parse_t(when)),
                                     "proj": proj, "issue": issue, "issue_via": via, "created": iso(at), "touched": iso(at)}
@@ -683,7 +708,7 @@ def _triggers(obj, out):
             _triggers(v, out)
 
 
-def _cloud(data_dir, inp, res, at, proj):
+def _cloud(data_dir, inp, res, at, proj, starts=None):
     action = str(inp.get("action") or "")
     body = res if isinstance(res, dict) else _json_in(res)
     raw = body.get("json")
@@ -702,7 +727,7 @@ def _cloud(data_dir, inp, res, at, proj):
             seen_ids.add(rid)
             it = db["items"].get(rid) or {"created": iso(at)}
             text = " ".join(str(t.get(k) or "") for k in ("name", "description", "prompt"))
-            issue, via = (it.get("issue"), it.get("issue_via")) if it.get("issue") else link_issue(text, None, data_dir, proj, at)
+            issue, via = (it.get("issue"), it.get("issue_via")) if it.get("issue") else link_issue(text, None, data_dir, proj, at, starts)
             it.update({"kind": "cloud", "nid": t["id"], "title": _cut(mask(t.get("name") or "")) or summarize(text),
                        "cron": t.get("cron_expression") or None, "fire_at": iso(parse_t(t.get("run_once_at"))),
                        "next": iso(parse_t(t.get("next_run_at"))), "enabled": t.get("enabled", True) is not False,
@@ -728,7 +753,7 @@ def on_stop(data_dir, payload, env=None, at=None, pid=None):
     if not crons and (db0 is None or not any(it.get("kind") == "session" and not it.get("gone") for it in db0["items"].values())):
         return                            # 예약이 없는 보통 턴: 파일을 건드리지 않는다
     at = at or now(env)
-    proj = proj_of(payload, env)
+    proj, starts = proj_of(payload, env), starts_of(payload, env)
     with tx(data_dir) as db:
         sess = fp(db, sid)
         mine = {rid: it for rid, it in db["items"].items() if it.get("kind") == "session" and it.get("sess") == sess}
@@ -746,7 +771,7 @@ def on_stop(data_dir, payload, env=None, at=None, pid=None):
                 old["seen"] = iso(at)
             else:                         # 기록에 없던 것(플러그인을 켜기 전에 건 것 · 기록이 지워진 것 · 되살아난 것)
                 _cron_row(db, rid, c["id"], c.get("prompt"), c.get("schedule"), c.get("recurring", False) is True,
-                          at, sess, proj, "CronCreate", data_dir=data_dir)
+                          at, sess, proj, "CronCreate", data_dir=data_dir, starts=starts)
         for rid, it in mine.items():
             if rid in live or it.get("gone"):
                 continue
@@ -808,8 +833,8 @@ TOOL = {
 }
 
 
-def note(data_dir, args, env=None, proj=None, at=None):
-    """→ 돌려줄 글. 틀린 값이면 ValueError(까닭 글)."""
+def note(data_dir, args, env=None, proj=None, at=None, starts=None):
+    """→ 돌려줄 글. 틀린 값이면 ValueError(까닭 글). starts = 도구 서버가 선 폴더(PM·연결된 폴더면 「최근 이슈」로 잇지 않음)."""
     env = os.environ if env is None else env
     at = at or now(env)
     args = args if isinstance(args, dict) else {}
@@ -845,7 +870,7 @@ def note(data_dir, args, env=None, proj=None, at=None):
         fire = parse_t(when)
         if not fire:
             raise ValueError("when 을 읽지 못했습니다: 'YYYY-MM-DD HH:MM' 또는 cron 식으로 주세요.")
-    issue, via = link_issue(title, args.get("issue"), data_dir, proj, at)
+    issue, via = link_issue(title, args.get("issue"), data_dir, proj, at, starts)
     with tx(data_dir) as db:
         key = _just_made(db, cron, fire, proj, at)
         if key:                           # id 를 빼고 방금 건 세션 예약의 cron 식·시각을 when 으로 준 것: 새 줄 대신 그 예약의 제목으로

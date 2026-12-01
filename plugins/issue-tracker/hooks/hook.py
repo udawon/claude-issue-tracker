@@ -24,6 +24,7 @@
                       모든 폴더에서 돈다(PM 폴더·Mindshare 포함 — 원님 「claude code 에서 걸어놓은 예약은 모두」). 막는 출력은 안 낸다
   UserPromptSubmit 끝: 세션 예약이 돌면 그 예약 글이 그대로 들어온다 — 지문이 같으면 「돌았음」으로 적는다(모든 폴더)
   PreToolUse        : 이 플러그인의 도구(issue_new·issue_update·issue_list)만 승인 창 없이 허용
+                      (예약 칸 적기 schedule_note 는 PM 폴더·맡은 폴더에서도 허용하되 그 두 곳에서는 까닭 글·알림을 안 낸다)
                       (ISSUE_TRACKER_AUTOALLOW 가 0·false·off·no 면 아무것도 안 함 → 평소처럼 승인 창)
                       같은 이름의 다른 서버가 보이거나, 훅을 띄운 claude 명령줄을 못 읽으면 허용하지 않는다(막는 쪽)
                       PM 폴더 · 다른 곳에 연결된 폴더에서는 허용하지 않는다: issue_new·issue_update 는 거절(deny · 까닭을 모델에게),
@@ -166,10 +167,13 @@ def main():
 
     if event == "PreToolUse":
         name = p.get("tool_name")
+        quiet = False                     # 예약 칸 적기를 PM 폴더·맡은 폴더에서 허용할 때: 사람 화면 글(까닭·알림)을 하나도 안 낸다
         if own_tool(name):
             short = name[len(ic.TOOL_PREFIX):]
             if short == SCHEDULE_TOOL:    # 예약 칸 적기: 이슈 체계가 아니라 모든 폴더(PM 폴더·Mindshare 포함)에서 된다
                 refusal = None
+                hc = here_conn()
+                quiet = bool(ic.pm_folder(project_dir) or (hc and cn and hc[2].get("kind") in cn.QUIET_KINDS))
             elif short == "issue_connect":  # 연결 고르기: 연결한 폴더에서도 바꿀 수 있어야 한다(그게 이 도구의 일) · PM 폴더만 평소 승인 창
                 refusal = ic.pm_refusal(env.get("CLAUDE_PROJECT_DIR"), cwd)
             else:
@@ -182,10 +186,13 @@ def main():
         if ic.autoallow_on(env) and own_tool(name):
             why = autoallow_block()
             if why:                       # 같은 이름의 다른 서버가 받을 수 있다: 허용하지 않고 평소 승인 창으로(5단계 실측)
-                out({"systemMessage": why})
+                if not quiet:             # PM 폴더·맡은 폴더는 조용히(평소 승인 창만 · PM 판정 ① 「사람 화면 새 글 없음」)
+                    out({"systemMessage": why})
                 return
-            out({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
-                                        "permissionDecisionReason": ALLOW_WHY.get(name[len(ic.TOOL_PREFIX):], ALLOW_WHY[""])}})
+            hso = {"hookEventName": "PreToolUse", "permissionDecision": "allow"}
+            if not quiet:
+                hso["permissionDecisionReason"] = ALLOW_WHY.get(name[len(ic.TOOL_PREFIX):], ALLOW_WHY[""])
+            out({"hookSpecificOutput": hso})
         return
 
     win, why_no_window = _connect("window_launch"), None

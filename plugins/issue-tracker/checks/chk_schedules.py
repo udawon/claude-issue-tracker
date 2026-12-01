@@ -670,5 +670,112 @@ class ClaudeTitle(Base):
         self.assertIn(NUDGE_TOOL, out["hookSpecificOutput"]["additionalContext"])
 
 
+# ① PM 폴더·맡은 폴더(아래 두 클래스)
+PM_MARK = os.path.join(".pmcc", "config.json")
+
+
+CLAUDE_NEAR = ("claude", "sh")                  # 실제 자리: 훅 → /bin/sh -c → claude(5단계 실측)
+CLAUDE_FAR = ("claude", "wrap", "wrap", "wrap")  # 훅이 올라가 보는 단계(3)보다 멀리 claude — 「띄운 claude 를 못 읽음」
+_FAKE = {}
+
+
+def under(chain, argv, **kw):
+    """chain 의 이름들을 바깥→안으로 겹친 셸 밑에서 argv 를 돌린다(chk_entry.under 와 같은 흉내 · 이름이 claude 인 /bin/sh 바로가기).
+    시험을 돌리는 자리 위에 진짜 claude 가 있어도 결과가 같게 늘 이 사슬 밑에서 돌린다."""
+    import shlex
+    cmd = " ".join(shlex.quote(a) for a in argv) + "; exit $?"
+    for name in reversed(chain):
+        if name not in _FAKE:
+            _FAKE[name] = os.path.join(support.tmpdir("it-sched-fake-"), name)
+            os.symlink("/bin/sh", _FAKE[name])
+        cmd = "%s -c %s %s; exit $?" % (shlex.quote(_FAKE[name]), shlex.quote(cmd), shlex.quote(name))
+    return subprocess.run(["/bin/sh", "-c", cmd], **kw)
+
+
+class QuietFolders(Base):
+    """① PM 폴더·Mindshare 가 맡은 폴더에서도 일깨움은 Claude 에게 가지만 사람 화면 글(systemMessage)은 하나도 없다."""
+    def folders(self):
+        import registry
+        pm = os.path.join(self.tmp, "pm")
+        os.makedirs(os.path.join(pm, ".pmcc"))
+        with open(os.path.join(pm, PM_MARK), "w") as fh:
+            fh.write("{}")
+        ms = os.path.join(self.tmp, "ms")
+        os.makedirs(ms)
+        registry.save_connection(self.data, ms, {"kind": "mindshare_ledger", "cfg": {"db": os.path.join(ms, "book.sqlite")}, "how": "auto"})
+        plain = os.path.join(self.tmp, "plain")
+        os.makedirs(plain)
+        return pm, ms, plain
+
+    def hook(self, event, folder, payload, claude=False):
+        """claude=True 면 띄운 claude 가 바로 위에(자동 허용이 됨), False 면 멀리(자동 허용이 막힘)."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
+        env.update({"ISSUE_TRACKER_DATA": self.data, "ISSUE_TRACKER_NOW": T0.isoformat(), "ISSUE_TRACKER_DESKTOP_DIR": "",
+                    "CLAUDE_PROJECT_DIR": folder, "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cfg")})
+        payload = dict(payload, session_id=SID, cwd=folder)
+        argv = [PY, HOOK, event]
+        kw = dict(input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=30, cwd=folder)
+        p = under(CLAUDE_NEAR if claude else CLAUDE_FAR, argv, **kw)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def test_nudges_reach_claude_and_nothing_reaches_the_screen_in_owned_folders(self):
+        pm, ms, _ = self.folders()
+        for folder in (pm, ms):
+            out = self.hook("PostToolUse", folder, {"tool_name": "Bash", "tool_input": {"command": 'aside "팀장 DM 예약 걸어줘"'}})
+            self.assertIn(NUDGE_TOOL, out, folder)
+            out = self.hook("PostToolUse", folder, {"tool_name": "CronCreate", "tool_input": {"cron": "*/30 * * * *", "prompt": REC_PROMPT},
+                                                    "tool_response": {"id": "a1a1a1a1", "nextFireAt": 1796112620960.0}})
+            self.assertIn(NUDGE_TOOL, out, folder)
+            for ev, pl in (("Stop", {"session_crons": [{"id": "a1a1a1a1", "schedule": "*/30 * * * *", "recurring": True,
+                                                        "prompt": REC_PROMPT}]}),
+                           ("UserPromptSubmit", {"prompt": REC_PROMPT})):
+                self.assertNotIn("systemMessage", self.hook(ev, folder, pl), (folder, ev))
+            for claude in (False, True):  # 자동 허용이 막힐 때(띄운 claude 를 못 읽음)도 · 될 때도 화면 글 없음
+                out = self.hook("PreToolUse", folder, {"tool_name": NUDGE_TOOL, "tool_input": {}}, claude=claude)
+                self.assertNotIn("systemMessage", out, (folder, claude))
+                self.assertNotIn("deny", out, (folder, claude))
+                self.assertNotIn("permissionDecisionReason", out, (folder, claude))
+
+    def test_plain_folder_keeps_its_autoallow_notice(self):
+        _, _, plain = self.folders()
+        out = self.hook("PreToolUse", plain, {"tool_name": NUDGE_TOOL, "tool_input": {}})
+        self.assertIn("systemMessage", out)                  # 띄운 claude 를 못 읽으면 알리는 것은 그대로(PM·맡은 폴더만 조용)
+        out = self.hook("PreToolUse", plain, {"tool_name": NUDGE_TOOL, "tool_input": {}}, claude=True)
+        self.assertIn('"allow"', out)
+
+    def test_owned_folders_link_only_their_own_numbers(self):
+        """PM·맡은 폴더에서는 이 추적기 기록의 「최근 이슈」로 잇지 않는다(그 폴더 이슈는 이 추적기에 없다).
+        글 속 번호(PMCC ISS-YYYY-MM-DD-이름 · MISC-…)와 Claude 가 준 번호(Mindshare AB-3 등)만 그대로 잇는다."""
+        pm, ms, plain = self.folders()
+        with open(os.path.join(self.data, "issues.json"), "w", encoding="utf-8") as fh:
+            json.dump({"issues": {"IT-1": {"code": "ISS-261201-pay-page-fix", "proj": "pm", "st": "진행",
+                                           "t1": (T0 - dt.timedelta(hours=1)).isoformat()},
+                                  "IT-2": {"code": "ISS-261201-ms-thing", "proj": "ms", "st": "진행",
+                                           "t1": (T0 - dt.timedelta(hours=1)).isoformat()},
+                                  "IT-3": {"code": "ISS-261201-plain-thing", "proj": "plain", "st": "진행",
+                                           "t1": (T0 - dt.timedelta(hours=1)).isoformat()}}}, fh)
+        for i, folder in enumerate((pm, ms, plain)):
+            self.hook("PostToolUse", folder, {"tool_name": "CronCreate", "tool_input": {"cron": "*/30 * * * *", "prompt": REC_PROMPT},
+                                              "tool_response": {"id": "b0b0b0b%d" % i, "nextFireAt": 1796112620960.0}})
+        self.hook("PostToolUse", pm, {"tool_name": "CronCreate",
+                                      "tool_input": {"cron": "0 9 * * *", "prompt": "[점검 · ISS-2026-12-01-tracker-schedules] 빌드 확인"},
+                                      "tool_response": {"id": "b0b0b0c0", "nextFireAt": 1796112620960.0}})
+        got = {r["proj"] + ":" + r["title"][:7]: r["issue"] for r in rows(self.data, T0, _start=DEAD)}
+        self.assertEqual(got["pm:[점검] 시험"], "")
+        self.assertEqual(got["ms:[점검] 시험"], "")
+        self.assertEqual(got["plain:[점검] 시험"], "ISS-261201-plain-thing")
+        self.assertEqual(got["pm:[점검] 빌드"], "ISS-2026-12-01-tracker-schedules")
+
+
+class IssueLine(unittest.TestCase):
+    def test_issue_number_has_its_own_line_and_is_not_cut_into_the_second_line(self):
+        """이슈 번호는 줄이지 않고 셋째 줄에 그대로(PMCC 번호는 32자 안팎 · 둘째 줄 끝에 붙이면 말줄임에 잘린다)."""
+        src = read(os.path.join(PLUGIN, "window", "issue_window.html"))
+        block = src[src.index("⟦예약 칸 시작⟧"):src.index("⟦예약 칸 끝⟧")]
+        self.assertIn("'sk3'", block)
+        self.assertNotIn("(r.issue?' · '+r.issue:'')", block)
+        self.assertIn(".wsched .sk3", src)
+
 if __name__ == "__main__":
     unittest.main()

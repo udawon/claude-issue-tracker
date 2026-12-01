@@ -389,6 +389,7 @@ html[data-theme="dark"] .wsched .skd.unk{background:#FF9F0A}
 .wsched .sk2{font-size:11px;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wsched .sk2 .w{color:var(--forg-ink)}
 .wsched .sk2 .fg{color:var(--forg-ink);font-weight:600}
+.wsched .sk3{font-size:11px;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
 </style>
 </head>
 <body>
@@ -1013,12 +1014,14 @@ Sticky.prototype.drawSched=function(){
     var bad=SCHED_DOT[r.state]==='bad'||r.state==='모름';   /* 도는 중인데 만료 임박·잊힘이면 오른쪽은 그대로 다음 시각 */
     a.appendChild(el('span','skn'+(bad?' w':''),bad?r.state:(r.next?('다음 '+r.next):(r.last?('마지막 '+r.last):r.state))));
     x.appendChild(a);
-    /* 둘째 줄: 살펴볼 것이면 까닭을 맨 앞(빨강) · 그다음 종류 · 언제 · 이슈 · (평소 까닭은 끝에) */
+    /* 둘째 줄: 살펴볼 것이면 까닭을 맨 앞(빨강) · 그다음 종류 · 언제 · (평소 까닭은 끝에) */
     var b=el('div','sk2'),bits=[r.kind_label];if(r.when)bits.push(r.when);if(bad&&r.next)bits.push('다음 '+r.next);
     if(r.alert&&r.why){b.appendChild(el('span','w',r.why));b.appendChild(document.createTextNode(' · '));}
     if(r.forg)b.appendChild(el('span','fg',r.forg+(r.days?' '+r.days+'일':'')+' · '));
-    b.appendChild(document.createTextNode(bits.join(' · ')+(r.issue?' · '+r.issue:'')+(!r.alert&&r.why?' · '+r.why:'')));
+    b.appendChild(document.createTextNode(bits.join(' · ')+(!r.alert&&r.why?' · '+r.why:'')));
     x.appendChild(b);
+    /* 셋째 줄: 이슈 번호를 줄이지 않고 그대로(PMCC 번호는 32자 안팎이라 둘째 줄 끝에 붙이면 말줄임에 잘린다 · 없으면 줄도 없음) */
+    if(r.issue)x.appendChild(el('div','sk3','이슈 '+r.issue));
     li.title=[r.title,r.state+(r.why?' · '+r.why:''),r.kind_label+(r.when?' · '+r.when:''),r.next?'다음 '+r.next:'',r.last?'마지막 '+r.last:'',r.issue,r.proj?'프로젝트 '+r.proj:''].filter(Boolean).join('\n');
     li.appendChild(x);ul.appendChild(li);
   });
