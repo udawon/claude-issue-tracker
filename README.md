@@ -2,6 +2,7 @@
 
 Claude Code 에서 「이 일 이슈로 만들어 줘」라고 하면 할 일을 적어 두고, 오래 손대지 않은 일을 알려 주는 플러그인입니다.
 처음 여는 폴더에 이슈를 적어 둔 곳(이슈 폴더 · 할 일 파일 · GitHub 이슈 등)이 있으면 한 번 묻고 그곳에 연결합니다(자세한 것은 플러그인 폴더의 README).
+이슈 번호는 `ISS-261201-quarter-report` 처럼 **ISS-날짜-이름** 꼴입니다(이름은 Claude 가 제목을 보고 영어로 짓습니다). 이어 볼 곳을 바꾸려면 `/issue-tracker:connect` 를 입력합니다.
 기록은 내 맥 안의 파일에만 남습니다. GitHub 이슈를 연결한 폴더에서만 `gh` 로 그 저장소의 이슈를 읽어 옵니다(읽기만).
 맥에서는 `claude` 를 열 때 화면 위에 늘 떠 있는 작은 **이슈 창**이 저절로 뜹니다(다시 켜기 `/issue-tracker:window` · 끄기 `ISSUE_TRACKER_WINDOW=0` · 맥 전용 · 자세한 것은 [docs/install.md](docs/install.md) 「이슈 창」).
 
@@ -17,6 +18,7 @@ claude plugin install issue-tracker@claude-issue-tracker --scope user
 이 저장소는 비공개입니다. 관리자에게 내 GitHub 아이디를 알려 초대를 받고, GitHub 에서 온 초대 메일을 수락한 뒤 설치합니다.
 설치 뒤 처음 여는 폴더에서는 「이 폴더를 믿는지」 묻는 창이 뜹니다. 기본 선택이 `No, exit` 라서 엔터만 누르면 꺼집니다. 아래 화살표(↓)로 `Yes, I trust this folder` 를 고른 뒤 엔터를 누릅니다.
 처음 설치하는 분은 [docs/install.md](docs/install.md) 를 따라 합니다. 준비물, 비공개 저장소 로그인, 설치가 됐는지 확인하는 법이 있습니다.
+지울 때는 적어 둔 이슈를 남기는 `--keep-data` 를 붙입니다(빼면 이슈 기록까지 지워짐 · [docs/install.md](docs/install.md) 「지우기」).
 
 ## 들어 있는 것
 
