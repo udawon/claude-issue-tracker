@@ -13,7 +13,7 @@ ISS-2026-12-01-tracker-schedules 2단계 시제품. 지시 글·이름은 모두
   Cloud*      RemoteTrigger 응답(json 글) 속 예약을 찾고, 목록 보기에 없으면 지워진 것으로
   Desktop*    앱 scheduled-tasks.json(앱 2026-11-21 판 모양) · 앱이 꺼지면 「멈춤」 · 꺼 둔 것은 「꺼짐」
   Outside*    schedule_note 로 적은 바깥 예약: 시각 전 「예정」 → 지나면 「확인 필요」 → 결과를 적으면 끝남/실패
-  Mac*        Bash 로 launchctl load 한 것: launchctl print 로 상태 · 종료 코드가 0 이 아니면 「실패」
+  Mac*        Bash 로 launchctl load 한 것: launchctl print 로 상태 · 종료 코드가 0 이 아니면 「실패」 · 맥에 없으면 「끝남」
   Forgotten*  오래 도는 예약을 8일·15일 넘게 아무도 안 다루면 잊혀져가는·잊혀진
   Feed*       창 자료에 meta.schedules 가 실리고, 예약이 바뀌면 지문(meta.sig)이 바뀐다 · 칸 안에 "sig" 열쇠가 없다(창이 첫 "sig" 를 지문으로 읽는다)
 """
@@ -378,10 +378,10 @@ class Mac(Base):
         self.assertIn("schedule_note", n)
         ok = lambda lb: ("state = not running\n\truns = 12\n\tlast exit code = 0\n", 0)  # noqa: E731
         bad = lambda lb: ("state = not running\n\truns = 12\n\tlast exit code = 1\n", 0)  # noqa: E731
-        gone = lambda lb: ("", 113)  # noqa: E731
+        gone = lambda lb: ("", 113)  # noqa: E731                   # 113 = 그 이름이 맥에 없음(반증 S2: 끝나는 규칙)
         self.assertEqual(rows(self.data, T0, launch_runner=ok)[0]["state"], "도는 중")
         self.assertEqual(rows(self.data, T0, launch_runner=bad)[0]["state"], "실패")
-        self.assertEqual(rows(self.data, T0, launch_runner=gone)[0]["state"], "멈춤")
+        self.assertEqual(rows(self.data, T0, launch_runner=gone)[0]["state"], "끝남")
 
 
 class Forgotten(Base):
@@ -896,6 +896,83 @@ class TurnEndListShape(Base):
         stop(self.data, [], T0 + dt.timedelta(minutes=3))                    # 진짜 빈 목록이면 맞춘다
         r = rows(self.data, T0 + dt.timedelta(minutes=4), _start=ALIVE)[0]
         self.assertEqual((r["state"], r["why"]), ("끝남", "지움"))
+
+
+class MacRegistration(Base):
+    """반증 S2: 맥 정기 작업 줄은 명령의 머리가 실제로 등록하는 꼴일 때만 · 이름을 알 때만 만든다 · 맥에 없으면 끝난다."""
+    NOT_REG = ("grep -rn crontab docs/", "git commit -m 'docs: launchctl load 안내를 고친다'", 'echo "launchctl load a.plist"',
+               "cat crontab.txt", "launchctl list", "launchctl print gui/501/com.example.a", "crontab -l", "man crontab",
+               "crontab -r", "rg 'launchctl bootstrap' lib/",
+               "cat > notes.md <<'EOF'\nlaunchctl load ~/Library/LaunchAgents/com.example.a.plist\ncrontab my.cron\nEOF\nwc -l notes.md")
+
+    def post(self, cmd):
+        return S().post_tool(self.data, {"tool_name": "Bash", "tool_input": {"command": cmd}}, env={}, at=T0, pid=0)
+
+    def test_words_in_arguments_or_quotes_make_no_row_and_no_nudge(self):
+        for cmd in self.NOT_REG:
+            self.assertIsNone(self.post(cmd), cmd)
+        self.assertFalse(os.path.exists(os.path.join(self.data, "schedules.json")))
+
+    def test_real_registrations_make_a_row_with_a_name(self):
+        for cmd, label in (("launchctl load ~/Library/LaunchAgents/com.example.a.plist", "com.example.a"),
+                           ("sudo launchctl bootstrap gui/501 ~/Library/LaunchAgents/com.example.b.plist", "com.example.b"),
+                           ("mkdir -p x && launchctl load -w ~/Library/LaunchAgents/com.example.c.plist", "com.example.c"),
+                           ("launchctl enable gui/501/com.example.d", "com.example.d"),
+                           ("launchctl submit -l com.example.e -- /usr/bin/true", "com.example.e")):
+            self.assertIn("schedule_note", self.post(cmd) or "", cmd)
+            self.assertIn("mac:" + label, read(os.path.join(self.data, "schedules.json")), cmd)
+
+    def test_unknown_name_gets_only_the_nudge(self):
+        self.assertIn("schedule_note", self.post('launchctl load "$PLIST"') or "")
+        self.assertFalse(os.path.exists(os.path.join(self.data, "schedules.json")))
+
+    def test_crontab_install_makes_one_crontab_row_that_ends_when_the_crontab_is_empty(self):
+        for cmd in ('(crontab -l; echo "0 9 * * * /usr/bin/true") | crontab -', "crontab my.cron"):
+            self.assertIn("schedule_note", self.post(cmd) or "", cmd)
+        items = json.loads(read(os.path.join(self.data, "schedules.json")))["items"]
+        self.assertEqual([k for k in items if k.startswith("mac:")], ["mac:crontab"])
+        has = lambda argv: ("0 9 * * * /usr/bin/true\n", 0) if argv[0].endswith("crontab") else ("", 113)  # noqa: E731
+        none = lambda argv: ("", 1) if argv[0].endswith("crontab") else ("", 113)                          # noqa: E731
+        self.assertEqual(rows(self.data, T0, launch_runner=has)[0]["state"], "도는 중")
+        r = rows(self.data, T0, launch_runner=none)[0]
+        self.assertEqual((r["state"], r["alert"]), ("끝남", False))
+
+    def test_a_job_that_is_not_on_the_mac_ends_and_drops_after_a_day(self):
+        self.post("launchctl load ~/Library/LaunchAgents/com.example.a.plist")
+        gone = lambda argv: ('Could not find service "com.example.a" in domain for user gui: 501\n', 113)  # noqa: E731
+        r = rows(self.data, T0 + dt.timedelta(hours=1), launch_runner=gone)
+        self.assertEqual((r[0]["state"], r[0]["alert"]), ("끝남", False))
+        self.assertIn("등록돼 있지 않음", r[0]["why"])
+        self.assertEqual(rows(self.data, T0 + dt.timedelta(hours=25), launch_runner=gone), [])
+        odd = lambda argv: ("", 5)  # noqa: E731                      # 못 읽음(다른 까닭)은 「모름」 그대로
+        self.assertEqual(rows(self.data, T0 + dt.timedelta(hours=1), launch_runner=odd)[0]["state"], "모름")
+
+
+class OutsideNudgeHead(Base):
+    """반증 S2 의 일깨움 오탐: 도구 이름이 명령의 머리일 때만(인자·따옴표 속 낱말은 아님) · slack 명령줄 도구의 목록 보기와
+    osascript 의 지금 띄우는 알림은 예약이 아니다. 예약 꼴 낱말은 명령 어디에 있어도 된다(aside 에 넘기는 글은 here 문서에 많다 · 실측)."""
+    def nudged(self, cmd):
+        return "schedule_note" in (S().post_tool(self.data, {"tool_name": "Bash", "tool_input": {"command": cmd}},
+                                                 env={}, at=T0, pid=0) or "")
+
+    def test_reading_and_notifying_are_not_schedules(self):
+        for cmd in ("slack-cli chat schedule-message list",
+                    "osascript -e 'display notification \"예약 발송 끝\"'", "git commit -m 'aside 예약 발송 문구 고침'",
+                    "grep -rn '예약 발송' lib/ | head  # aside", "echo 'slack DM 예약 걸어줘'"):
+            self.assertFalse(self.nudged(cmd), cmd)
+
+    def test_aside_prompts_nudge_even_with_reading_words(self):
+        """aside 에 넘기는 글은 사람 말이라 「목록」 같은 낱말로 보기만 하는지 못 가린다 — 이 맥의 실제 예약 발송 aside 명령 3건 중
+        1건에 그런 낱말이 있었다(2026-12-01 실측). 그래서 aside 는 보기만 하는 글이어도 일깨운다(일깨움은 「아니면 무시」라고 말한다)."""
+        self.assertTrue(self.nudged("aside eval 'slack 예약 메시지 목록 보기'"))
+
+    def test_real_schedule_commands_still_nudge(self):
+        for cmd in ('aside "내일 아침 8시에 팀장에게 회의 자료 DM 예약 발송해줘"', 'fake-aside "테스트채널 DM 예약 걸어줘"',
+                    "{ cat <<'EOF'\n팀장에게 내일 8시 DM 예약 발송해줘\nEOF\n} > /tmp/p.txt; aside \"$(cat /tmp/p.txt)\" < /dev/null > /tmp/a.log 2>&1",
+                    "cd /tmp && aside '슬랙 chat.scheduleMessage 로 예약 발송'",
+                    "curl -s -X POST https://slack.com/api/chat.scheduleMessage -d post_at=1796119440",
+                    "slack-cli chat schedule-message --channel C1 --post-at 1796119440 'hi'"):
+            self.assertTrue(self.nudged(cmd), cmd)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,8 @@ Claude 를 통해 걸어 둔 예약을 한곳에 모아 예약마다 ⓐ 지금 
   desktop 앱 예약    창이 읽을 때마다 데스크톱 앱의 scheduled-tasks.json 을 읽음         enabled + 앱이 떠 있나(앱이 꺼지면 안 돈다 · 문서)
   outside 바깥 예약  도구 schedule_note(Claude 가 직접 적음) · 그런 일로 보이는 Bash·  알 길 없음 → 걸 시각이 지나면 「확인 필요」
                      연결 도구 뒤에는 「적어 주세요」 한 줄(PostToolUse additionalContext)
-  mac 맥 정기 작업   PostToolUse: Bash 의 launchctl load·bootstrap·submit · crontab 쓰기  launchctl print 의 state · last exit code
+  mac 맥 정기 작업   PostToolUse: 명령 머리가 launchctl load·bootstrap·submit·enable ·   launchctl print 의 state · last exit code ·
+                     crontab 설치인 Bash(인자·따옴표 속 낱말은 아님 · 이름을 알 때만 줄)  맥에 없으면(113 · crontab 빔) 「끝남」
 
 남기는 곳: <기록 자리>/schedules.json(600 · 폴더 700). 예약 글 원문은 남기지 않는다 — 요약 한 줄(비밀값·연락처·주소 가림)과
 소금 친 지문(발화 맞추기용)만. 세션 번호도 소금 친 지문으로만 남긴다. 프로세스 번호와 그 시작 시각은 남긴다(살아 있나를 보려고).
@@ -28,6 +29,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -55,6 +57,7 @@ KIND_LABEL = {"session": "세션 예약", "cloud": "클라우드 예약", "deskt
 DESKTOP_GLOBS = ("claude-code-sessions/*/*/scheduled-tasks.json", "local-agent-mode-sessions/*/*/scheduled-tasks.json")
 APP_PROC = "Claude.app/Contents/MacOS/Claude"
 LAUNCHCTL = "/bin/launchctl"
+CRONTAB = "/usr/bin/crontab"
 PS = "/bin/ps"
 DESKTOP_MAX = 2_000_000
 
@@ -503,14 +506,21 @@ def link_issue(text, explicit=None, data_dir=None, proj=None, at=None, starts=No
 
 
 # ─── 훅이 부르는 곳 ───────────────────────────────────────────
-# 바깥 예약 일깨움은 「도구 낱말 + 예약 발송 꼴 낱말」이 둘 다 있을 때만(실측 2026-12-01: 이 맥 대화 기록 Bash 50,510건에 대 보니
-# 때 낱말까지 넓히면 341건 · 이 꼴이면 28건이고, 실제 Slack 예약 발송(chat.scheduleMessage) aside 명령 9건은 9건 다 잡음)
+# 바깥 예약 일깨움은 「도구가 명령의 머리 + 예약 발송 꼴 낱말」일 때만(outside_cmd). 2026-12-01 반증 뒤 다시 잼: 이 맥 대화 기록
+# Bash 42,065건에서 낱말만 보던 옛 판단 22건 → 6건(전부 aside 가 머리). chat.scheduleMessage 가 든 명령 10건 가운데 실제로 aside 를 불러
+# 예약한 3건은 3건 다 잡고, 나머지 7건(aside 에 넘길 글 준비 · 메모 · 로그 보기 · 기록 줄)은 일깨우지 않는다)
 OUTSIDE_WORDS = re.compile(r"예약\s*(?:발송|전송|메시지|보내|해|걸|설정)|(?:DM|메시지|메일|발송|전송|보내기)\s*예약|"
                            r"schedule(?:d)?[\s_-]*(?:send|message|msg|mail|email)|send[_ -]?(?:at|later)|post[_ -]?at", re.I)
 OUTSIDE_TOOLS = re.compile(r"\b(aside|osascript|sendmail|mail|gmail|slack[\w-]*)\b", re.I)
-MAC_REG = re.compile(r"(?:^|[\s;&|(])(?:sudo\s+)?launchctl\s+(load|bootstrap|submit|enable)\b|(?:^|[\s;&|(])crontab\s+(?!-l\b|-r\b)(-e\b|-\s|\S+)")
-MAC_LABEL = (re.compile(r"LaunchAgents/([A-Za-z0-9._@-]+)\.plist"), re.compile(r"gui/\S+?/([A-Za-z0-9._@-]+)"),
-             re.compile(r"launchctl\s+submit\s+-l\s+([A-Za-z0-9._@-]+)"))
+# 반증 S2: 낱말이 명령 어디에 있든 잡던 것을 「명령의 머리」로 가린다. grep·git commit·echo 의 인자·따옴표 속 낱말은 등록이 아니다.
+MAC_WORDS = re.compile(r"launchctl|crontab")
+NET_HEADS = ("curl", "wget", "http", "https", "xh")      # Slack API 를 직접 부르는 꼴(chat.scheduleMessage)
+WRAP_HEADS = ("sudo", "env", "nohup", "command", "exec", "time", "nice", "caffeinate")
+LABEL_OK = re.compile(r"^[A-Za-z0-9._@-]+$")
+CLI_READ = re.compile(r"\s(?:list|ls|history)\s")      # slack 명령줄 도구의 목록 보기(aside 는 사람 말이라 이 낱말로 못 가린다)
+NOTIFY_NOW = re.compile(r"\bdisplay\s+(?:notification|dialog|alert)\b", re.I)    # osascript 의 지금 띄우는 알림
+MAKE_NEW = re.compile(r"\bmake\s+new\b", re.I)
+HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
 # 「확인한 뒤에라도」: aside 처럼 결과를 나중에(로그 파일로) 읽는 도구는 이 말이 닿을 때 Claude 가 아직 결과를 모른다
 # (2026-12-01 격리 실측 5회차: 결과를 못 본 채 끝나 적지 않음) → 확인한 뒤에 적어도 되게 한다
 NUDGE = ("이슈 추적기: 방금 Claude Code 밖에서 나중에 실행되는 일(예약 발송·알림·정기 작업)을 건 것으로 보입니다. 그렇다면 "
@@ -536,6 +546,103 @@ def title_nudge(rid, it):
     return TITLE_NUDGE % (OWN_PREFIX, rid, "" if it.get("issue") else ISSUE_ASK)
 
 
+def _commands(cmd):
+    """셸 명령 → 단순 명령마다 (머리 이름, 인자 목록). 따옴표를 풀고 ; && || | & ( ) 로 나눈다 · 넘겨주기(> <) 뒤 파일 이름은 뺀다 ·
+    here 문서 본문은 명령이 아니므로 뺀다 · 앞의 VAR=값 과 sudo·env 같은 감싸개는 건너뛴다. 못 읽으면(따옴표가 안 닫힘) 빈 목록."""
+    lines, keep, i = cmd.split("\n"), [], 0
+    while i < len(lines):
+        keep.append(lines[i])
+        tags = [m.group(2) for m in HEREDOC.finditer(lines[i])]
+        i += 1
+        for tag in tags:
+            while i < len(lines) and lines[i].strip() != tag:
+                i += 1
+            i += 1
+    try:
+        lx = shlex.shlex(" ; ".join(keep), posix=True, punctuation_chars=";&|()<>")
+        lx.whitespace_split = True
+        toks = list(lx)
+    except ValueError:
+        return []
+    out, cur, skip = [], [], False
+    for t in toks + [";"]:
+        if t and set(t) <= set(";&|()<>"):
+            if set(t) & set("<>"):
+                skip = True               # 넘겨주기: 다음 낱말은 파일 이름
+                continue
+            if cur:
+                out.append(cur)
+            cur = []
+            continue
+        if skip:
+            skip = False
+            continue
+        cur.append(t)
+    res = []
+    for c in out:
+        j = 0
+        while j < len(c):
+            b = os.path.basename(c[j])
+            if re.match(r"^[A-Za-z_]\w*=", c[j]):
+                j += 1
+            elif b in WRAP_HEADS:
+                j += 1
+                while j < len(c) and c[j].startswith("-"):
+                    j += 2 if c[j] in ("-u", "-g") else 1
+            else:
+                res.append((b, c[j + 1:]))
+                break
+    return res
+
+
+def mac_regs(cmd):
+    """맥 정기 작업을 실제로 거는 명령이면 [(종류, 이름 또는 None), …]. 종류 = launchd · crontab."""
+    if not MAC_WORDS.search(cmd):
+        return []
+    out = []
+    for head, args in _commands(cmd):
+        if head == "launchctl" and args and args[0] in ("load", "bootstrap", "enable", "submit"):
+            names = [os.path.basename(a)[:-6] for a in args[1:] if a.endswith(".plist")]
+            if args[0] == "enable":
+                names += [a.split("/")[-1] for a in args[1:] if re.match(r"^(?:gui|user|login)/[^/]+/.+|^system/.+", a)]
+            if args[0] == "submit" and "-l" in args[:-1]:
+                names.append(args[args.index("-l") + 1])
+            names = [n for n in names if LABEL_OK.match(n)]
+            if names:
+                out.extend(("launchd", n) for n in names)
+            else:
+                out.append(("launchd", None))
+        elif head == "crontab":
+            rest, k = [], 0
+            while k < len(args):
+                if args[k] == "-u":
+                    k += 2
+                    continue
+                rest.append(args[k])
+                k += 1
+            if rest and not any(a in ("-l", "-r") for a in rest):
+                out.append(("crontab", "crontab"))
+    return out
+
+
+def outside_cmd(cmd):
+    """Claude Code 밖에 예약을 거는 명령으로 보이나: 바깥 도구(aside·slack…·osascript·메일)가 명령의 머리이거나 Slack 을 부르는 curl 류가
+    머리이고, 예약 발송 꼴 낱말이 명령 어딘가에 있다(aside 에 넘기는 글은 here 문서에 있는 일이 많다 · 실측).
+    grep·git commit·echo 의 인자·따옴표 속 도구 이름은 도구가 아니다. slack 명령줄 도구의 목록 보기와 osascript 의 지금 띄우는 알림은 아니다."""
+    if not (OUTSIDE_TOOLS.search(cmd) and OUTSIDE_WORDS.search(cmd)):
+        return False
+    for head, args in _commands(cmd):
+        text = " %s " % " ".join(args)
+        if not (OUTSIDE_TOOLS.search(head) or (head in NET_HEADS and OUTSIDE_TOOLS.search(text))):
+            continue
+        if head == "osascript" and NOTIFY_NOW.search(text) and not MAKE_NEW.search(text):
+            continue
+        if head.lower().startswith("slack") and CLI_READ.search(text):
+            continue
+        return True
+    return False
+
+
 def wants(payload):
     """PostToolUse 를 받을 만한가 — 파일을 열기 전에 가린다(Bash 는 거의 모든 턴에 불린다)."""
     name = payload.get("tool_name") if isinstance(payload, dict) else None
@@ -546,7 +653,7 @@ def wants(payload):
     if name == "Bash":
         inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
         cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
-        return bool(MAC_REG.search(cmd) or (OUTSIDE_TOOLS.search(cmd) and OUTSIDE_WORDS.search(cmd)))
+        return bool(mac_regs(cmd) or outside_cmd(cmd))
     low = name.lower()
     return name.startswith("mcp__") and ("schedul" in low or "remind" in low)
 
@@ -595,20 +702,21 @@ def post_tool(data_dir, payload, env=None, at=None, pid=None):
     at = at or now(env)
     if name == "Bash":
         cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
-        reg = MAC_REG.search(cmd)
-        if reg:
-            labels = sorted({m for rx in MAC_LABEL for m in rx.findall(cmd)})
-            with tx(data_dir) as db:
-                for lb in labels or ["(이름 모름)"]:
-                    rid = "mac:" + lb
-                    it = db["items"].get(rid) or {"created": iso(at)}
-                    it.update({"kind": "mac", "nid": lb, "title": it.get("title") or ("맥 정기 작업 " + lb)[:TITLE_MAX],
-                               "proj": proj_of(payload, env), "touched": iso(at)})
-                    db["items"][rid] = it
+        regs = mac_regs(cmd)
+        if regs:
+            names = sorted({n for _, n in regs if n})
+            if names:                     # 이름을 모르면 줄을 만들지 않는다(가짜 「이름 모름」 줄) · 일깨움으로 Claude 가 적게 한다
+                with tx(data_dir) as db:
+                    for lb in names:
+                        rid = "mac:" + lb
+                        it = db["items"].get(rid) or {"created": iso(at)}
+                        it.update({"kind": "mac", "nid": lb, "title": it.get("title") or (
+                            "맥 crontab 정기 작업" if lb == "crontab" else "맥 정기 작업 " + lb)[:TITLE_MAX],
+                            "proj": proj_of(payload, env), "touched": iso(at)})
+                        it.pop("gone", None)
+                        db["items"][rid] = it
             return NUDGE
-        if OUTSIDE_TOOLS.search(cmd) and OUTSIDE_WORDS.search(cmd):
-            return NUDGE
-        return None
+        return NUDGE if outside_cmd(cmd) else None
     if name.startswith(OWN_PREFIX):
         return None
     proj, starts = proj_of(payload, env), starts_of(payload, env)
@@ -752,7 +860,7 @@ def _cloud(data_dir, inp, res, at, proj, starts=None):
 
 def crons_ok(crons):
     """턴 끝 목록이 믿을 만한 모양인가: 목록이고 줄마다 글자 번호(id)가 있다. 칸이 없거나 null 이거나 모양이 다르면 False
-    (「칸 없음」 ≠ 「빈 목록」 — 2.1.332 는 예약이 없어도 빈 목록을 보낸다 · 판이 칸을 빼거나 바꾸면 맞추지 않는다)."""
+    (「칸 없음」 ≠ 「빈 목록」 · 2.1.332 는 예약이 없어도 빈 목록을 보낸다 · 판이 칸을 빼거나 바꾸면 맞추지 않는다)."""
     return isinstance(crons, list) and all(isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"] for c in crons)
 
 
@@ -1009,17 +1117,24 @@ def app_running(ps_text=None):
 
 
 def mac_status(label, runner=None):
-    """launchctl print gui/<uid>/<label> → {'loaded', 'running', 'exit', 'runs'} · 못 읽으면 None."""
+    """launchctl print gui/<uid>/<label> (crontab 이면 crontab -l) → {'loaded', 'running', 'exit', 'runs'} · 못 읽으면 None.
+    읽기만 한다. 맥에 없음 = launchctl 113(Could not find service · 실측) · crontab 이 비었거나 없음. crontab 줄 내용은 남기지 않는다."""
+    argv = [CRONTAB, "-l"] if label == "crontab" else [LAUNCHCTL, "print", "gui/%d/%s" % (os.getuid(), label)]
     try:
         if runner:
-            out, rc = runner(label)
+            out, rc = runner(argv)
         else:
-            p = subprocess.run([LAUNCHCTL, "print", "gui/%d/%s" % (os.getuid(), label)], capture_output=True, text=True, timeout=3)
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=3)
             out, rc = p.stdout, p.returncode
     except (OSError, subprocess.SubprocessError):
         return None
-    if rc != 0:
+    if label == "crontab":
+        lines = [ln for ln in (out or "").splitlines() if ln.strip() and not ln.lstrip().startswith("#")] if rc == 0 else []
+        return {"loaded": bool(lines), "running": False, "exit": None, "runs": None}
+    if rc == 113:
         return {"loaded": False}
+    if rc != 0:
+        return None
     st = re.search(r"\n\s*state = ([^\n]+)", out)
     ex = re.search(r"last exit code = (-?\d+)", out)
     rn = re.search(r"\n\s*runs = (\d+)", out)
@@ -1193,11 +1308,20 @@ def _rows_for(rid, it, db, at, keep, _start, launch_runner):
         return [r]
     if kind == "mac":
         lb = it.get("nid")
-        st = mac_status(lb, launch_runner) if lb and lb != "(이름 모름)" else None
+        if not lb or lb == "(이름 모름)":            # 옛 기록의 이름 모를 줄은 보이지 않는다(반증 S2)
+            return []
+        st = mac_status(lb, launch_runner)
         if st is None:
             return [_row("mac", title, "모름", True, "상태를 못 읽음 (이름 %s)" % lb, at, issue=issue, proj=proj, sort=4, rid=rid)]
-        if not st.get("loaded"):
-            return [_row("mac", title, "멈춤", True, "맥에 등록돼 있지 않음", at, issue=issue, proj=proj, sort=1, rid=rid)]
+        if not st.get("loaded"):                   # 맥에 없음 = 끝남 · 마지막으로 건 때부터 하루 뒤 칸에서 빠짐
+            reg = parse_t(it.get("touched")) or parse_t(it.get("created"))
+            if reg and reg < keep:
+                return []
+            return [_row("mac", title, "끝남", False, "crontab 이 비어 있음" if lb == "crontab" else "맥에 등록돼 있지 않음", at,
+                         issue=issue, proj=proj, sort=9, rid=rid)]
+        if lb == "crontab":
+            return [_row("mac", title, "도는 중", False, "crontab 에 걸려 있음 · 맥이 켜져 있는 동안 돎", at, issue=issue, proj=proj,
+                         touched=it.get("touched"), sort=3, rid=rid, long_running=True)]
         if st.get("exit") not in (None, 0):
             return [_row("mac", title, "실패", True, "마지막 종료 코드 %s" % st["exit"], at, issue=issue, proj=proj, sort=0, rid=rid,
                          when="실행 %s회" % st.get("runs") if st.get("runs") is not None else "")]
