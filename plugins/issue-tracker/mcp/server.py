@@ -185,7 +185,7 @@ def run_tool_inner(store, name, args, at, pj):
         return text
     if SC and name == SC.TOOL_NAME:       # 예약 칸 적기: 이슈 기록과 따로(schedules.json) · 모든 폴더에서 된다
         try:
-            return SC.note(store.dir, args, proj=pj, at=at, starts=(os.environ.get("CLAUDE_PROJECT_DIR"), here()))
+            return SC.note(store.dir, args, proj=pj, at=at)
         except ValueError as e:
             raise ic.TrackerError("이슈 추적기: " + str(e))
     if name == "issue_list":

@@ -395,16 +395,22 @@ class Forgotten(Base):
 
 
 class IssueLink(Base):
-    def test_issue_from_text_then_recent_issue_in_same_folder(self):
+    def test_issue_only_from_a_given_number_or_the_text_never_a_guess(self):
+        """반증 S3ⓐ: 같은 폴더 6시간 안 열린 이슈로 짐작해 잇지 않는다(틀린 번호보다 빈칸) · 직접 준 번호 > 글 속 번호만."""
         s = S()
         self.assertEqual(s.link_issue("[점검] ISS-261201-login-error-fix 빌드 확인"), ("ISS-261201-login-error-fix", "글"))
+        self.assertEqual(s.link_issue("빌드 확인", "AB-3"), ("AB-3", "직접"))
         with open(os.path.join(self.data, "issues.json"), "w", encoding="utf-8") as fh:
             json.dump({"issues": {"IT-1": {"code": "ISS-261201-pay-page-fix", "proj": "app", "st": "진행",
-                                           "t1": (T0 - dt.timedelta(hours=1)).isoformat()},
-                                  "IT-2": {"code": "ISS-261120-old-thing", "proj": "app", "st": "진행",
-                                           "t1": (T0 - dt.timedelta(days=3)).isoformat()}}}, fh)
-        self.assertEqual(s.link_issue("빌드 확인", None, self.data, "app", T0), ("ISS-261201-pay-page-fix", "최근"))
-        self.assertEqual(s.link_issue("빌드 확인", None, self.data, "other", T0), (None, None))
+                                           "t1": (T0 - dt.timedelta(hours=1)).isoformat()}}}, fh)
+        self.assertEqual(s.link_issue("빌드 확인"), (None, None))
+        # 훅 길(세션 예약 · 바깥 예약 · 다른 연결 도구 예약)도 짐작하지 않는다
+        create(self.data, "abcd0001", "[점검] 뉴스레터 구독자 수 확인", "0 9 * * *", pid=0)
+        s.note(self.data, {"title": "서버 디스크 확인 메일", "when": "2026-12-02 08:00", "via": "Gmail 예약 발송"}, env={}, proj="app", at=T0)
+        s.post_tool(self.data, {"cwd": "/w/app", "tool_name": "mcp__someslack__slack_schedule_message",
+                                "tool_input": {"message": "회의 안내", "post_at": int((T0 + dt.timedelta(hours=3)).timestamp())}},
+                    env={}, at=T0, pid=0)
+        self.assertEqual([r["issue"] for r in rows(self.data, T0, _start=ALIVE)], ["", "", ""])
 
 
 class Never(Base):
@@ -745,7 +751,7 @@ class QuietFolders(Base):
         self.assertIn('"allow"', out)
 
     def test_owned_folders_link_only_their_own_numbers(self):
-        """PM·맡은 폴더에서는 이 추적기 기록의 「최근 이슈」로 잇지 않는다(그 폴더 이슈는 이 추적기에 없다).
+        """어느 폴더에서도 이 추적기 기록의 「최근 이슈」로 잇지 않는다(반증 S3ⓐ).
         글 속 번호(PMCC ISS-YYYY-MM-DD-이름 · MISC-…)와 Claude 가 준 번호(Mindshare AB-3 등)만 그대로 잇는다."""
         pm, ms, plain = self.folders()
         with open(os.path.join(self.data, "issues.json"), "w", encoding="utf-8") as fh:
@@ -764,7 +770,7 @@ class QuietFolders(Base):
         got = {r["proj"] + ":" + r["title"][:7]: r["issue"] for r in rows(self.data, T0, _start=DEAD)}
         self.assertEqual(got["pm:[점검] 시험"], "")
         self.assertEqual(got["ms:[점검] 시험"], "")
-        self.assertEqual(got["plain:[점검] 시험"], "ISS-261201-plain-thing")
+        self.assertEqual(got["plain:[점검] 시험"], "")                      # 보통 폴더도 짐작하지 않는다(반증 S3ⓐ)
         self.assertEqual(got["pm:[점검] 빌드"], "ISS-2026-12-01-tracker-schedules")
 
 
