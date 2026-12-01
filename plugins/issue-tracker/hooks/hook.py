@@ -17,12 +17,13 @@
   UserPromptSubmit  : 따라가기 신호(follow.json · 사람 말일 때만 · PM 폴더에서도) · 연결 카드에 대한 짧은 답(번호·예·나중에)과
                       「고쳐서 …」를 훅이 받아 정함(그 밖의 말은 카드 답이 아님) · (GUIDE 에 turn 이 있을 때만) 짧은 알림 + 이 폴더의 열린 이슈
   PostToolUse·Stop  : 「예약」 칸(lib/schedules · ISS-2026-12-01-tracker-schedules)만 — 세션 예약(CronCreate·CronDelete·CronList·
-                      ScheduleWakeup)·클라우드 예약(RemoteTrigger)·앱 예약 도구·맥 정기 작업(Bash 의 launchctl·crontab)을 적고, Stop 의
-                      session_crons(그 세션의 진짜 목록)와 맞춘다. 바깥 예약처럼 보이는 Bash·연결 도구 뒤에는 「schedule_note 로 적어
+                      ScheduleWakeup)·클라우드 예약(RemoteTrigger)·앱 예약 도구·맥 정기 작업(Bash 의 launchctl·crontab)·타이머(백그라운드
+                      Bash 의 기다리기·알리기만 1분 이상)를 적고, Stop 의 session_crons(그 세션의 진짜 목록)·background_tasks(진행 중 목록)와 맞춘다. 바깥 예약처럼 보이는 Bash·연결 도구 뒤에는 「schedule_note 로 적어
                       주세요」 한 줄, 세션 예약(CronCreate·ScheduleWakeup)을 건 순간에는 「요약 제목을 지어 그 id 로 적어 주세요」 한 줄
                       (둘 다 additionalContext · Claude 에게만). 이슈 기록은 읽지도 않고, 예약과 상관없는 도구는 파일을 열지도 않는다.
                       모든 폴더에서 돈다(PM 폴더·Mindshare 포함 — 원님 「claude code 에서 걸어놓은 예약은 모두」). 막는 출력은 안 낸다
-  UserPromptSubmit 끝: 세션 예약이 돌면 그 예약 글이 그대로 들어온다 — 지문이 같으면 「돌았음」으로 적는다(모든 폴더)
+  UserPromptSubmit 끝: 세션 예약이 돌면 그 예약 글이 그대로 들어온다 — 지문이 같으면 「돌았음」으로 적는다(모든 폴더) ·
+                      백그라운드 일이 끝났다는 알림(<task-notification>)이면 그 번호의 타이머를 끝낸다
   PreToolUse        : 이 플러그인의 도구(issue_new·issue_update·issue_list)만 승인 창 없이 허용
                       (예약 칸 적기 schedule_note 는 PM 폴더·맡은 폴더에서도 허용하되 그 두 곳에서는 까닭 글·알림을 안 낸다)
                       (ISSUE_TRACKER_AUTOALLOW 가 0·false·off·no 면 아무것도 안 함 → 평소처럼 승인 창)

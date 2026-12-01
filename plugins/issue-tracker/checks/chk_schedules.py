@@ -16,6 +16,10 @@ ISS-2026-12-01-tracker-schedules 2단계 시제품. 지시 글·이름은 모두
   Mac*        Bash 로 launchctl load 한 것: launchctl print 로 상태 · 종료 코드가 0 이 아니면 「실패」 · 맥에 없으면 「끝남」
   Forgotten*  오래 도는 예약을 8일·15일 넘게 아무도 안 다루면 잊혀져가는·잊혀진
   Feed*       창 자료에 meta.schedules 가 실리고, 예약이 바뀌면 지문(meta.sig)이 바뀐다 · 칸 안에 "sig" 열쇠가 없다(창이 첫 "sig" 를 지문으로 읽는다)
+  Timer*      백그라운드 Bash 타이머(기다리기와 알리기만 · 1분 이상 · 본 세션): 걸면 「도는 중」(다음 = 시작 + N초) · 끝 알림·턴 끝 목록에서
+              빠지면 끝남(울림 / 울리기 전에 멈춤) · 세션이 닫히면 「멈춤(다시 열어도 안 이어짐)」 · 울린 뒤 곧 같은 길이로 다시 걸면 한 줄 ·
+              제목은 알릴 글(echo 등) · 없으면 Bash 설명 · 없으면 길이 ·
+              폴링 반복·빌드 기다리기·전경·담당 세션·번호 없는 응답은 줄을 안 만든다
   Folder*     줄마다 건 폴더 이름(DEC-20261201-245): 모르면 빈칸(짐작 안 함) · 합친 꼴(NFC) · 앱 예약은 도는 폴더 다음 만든 폴더 ·
               클라우드는 만든 동작의 폴더만 · 창 둘째 줄 오른쪽에 따로(지금 폴더 줄에도 · 40% 까지 말줄임)
 """
@@ -1103,6 +1107,325 @@ class FolderOnTheSecondLine(unittest.TestCase):
             self.assertIn(k, css[".wsched .skf"], k)
         for k in ("min-width:0", "text-overflow:ellipsis"):
             self.assertIn(k, css[".wsched .sk2t"], k)
+
+
+# ─── 타이머(백그라운드 sleep) · 2026-12-01 원님 손 시험: 「3분 뒤에 알려줘」에 Claude 가 CronCreate 대신 Bash `sleep 180` 을
+# 백그라운드로 걸어 예약 칸에 아무것도 안 생겼다. 훅 입력 모양은 2026-12-01 격리 claude 2.1.332 실측 그대로다:
+#   PostToolUse Bash: tool_input {command, description, run_in_background: true} · tool_response {…, backgroundTaskId}
+#   Stop: background_tasks [{id, type: "shell", status: "running", description, command}] (없으면 빈 목록)
+#   끝나면 UserPromptSubmit 의 prompt 가 <task-notification> 글(<task-id> · <status>completed</status>)
+TASK = "bnwxhyq1q"
+TIMER_CMD = "date '+%H:%M:%S 시작'; sleep 180; date '+%H:%M:%S 종료'"
+
+
+def bg_bash(data, cmd, task=TASK, desc="3분 타이머 실행", at=T0, sid=SID, cwd="/w/app", bg=True, extra=None, response=None):
+    p = {"session_id": sid, "cwd": cwd, "hook_event_name": "PostToolUse", "tool_name": "Bash",
+         "tool_input": {"command": cmd, "description": desc, "run_in_background": bg},
+         "tool_response": response if response is not None else {
+             "stdout": "", "stderr": "", "interrupted": False, "isImage": False, "noOutputExpected": False, "backgroundTaskId": task},
+         "tool_use_id": "toolu_0000000000000000000000aa", "duration_ms": 700}
+    if desc is None:
+        del p["tool_input"]["description"]
+    p.update(extra or {})
+    return S().post_tool(data, p, env={}, at=at, pid=0)
+
+
+def notice(task=TASK, status="completed", desc="3분 타이머 실행"):
+    return ("<task-notification>\n<task-id>%s</task-id>\n<tool-use-id>toolu_0000000000000000000000aa</tool-use-id>\n"
+            "<output-file>/private/tmp/claude-501/x/tasks/%s.output</output-file>\n<status>%s</status>\n"
+            "<summary>Background command \"%s\" %s (exit code 0)</summary>\n</task-notification>") % (task, task, status, desc, status)
+
+
+def shell(task=TASK, cmd=TIMER_CMD):
+    return {"id": task, "type": "shell", "status": "running", "description": "3분 타이머 실행", "command": cmd}
+
+
+class TimerShape(unittest.TestCase):
+    """예약으로 볼 꼴(54일 기록 실측으로 정함): 백그라운드로 건 명령이 기다리기(sleep)와 알리기(date·echo·printf·say·알림 띄우기)만으로
+    되어 있고 합이 1분 이상. 폴링 반복(while·until·for) · 빌드·서버를 기다렸다 확인하는 명령 · 길이를 모르는 sleep 은 아니다."""
+    def test_only_waiting_and_telling_a_minute_or_more_is_a_timer(self):
+        s = S()
+        timers = {
+            "sleep 180": 180,
+            TIMER_CMD: 180,
+            'sleep 1800; echo "30분 진행 보고 시간"': 1800,
+            "sleep 2m && osascript -e 'display notification \"회의 자료\" with title \"알림\"'": 120,
+            "sleep 60 && say 시간이 됐어요": 60,
+            "sleep 90; sleep 30; printf '\\a'": 120,
+            "caffeinate -i sleep 600; echo 끝": 600,
+            "sleep 1.5m; echo 끝 >> done.log": 90,
+            'sleep 300; echo "$(date +%H:%M) 끝"': 300,
+            "cd /w/app && sleep 120 && echo 끝": 120,                                   # cd 는 기다리지도 확인하지도 않음
+        }
+        for cmd, secs in timers.items():
+            self.assertEqual(s.timer_secs(cmd), secs, cmd)
+        not_timers = (
+            "sleep 59; echo 끝",                                                         # 1분 아래
+            "sleep 5 && npm run build",                                                  # 기다렸다 진짜 일을 함(빌드)
+            "sleep 600 && git push",                                                     # 미뤄 둔 명령은 이번 꼴이 아님
+            "until curl -sf http://localhost:9001/health; do sleep 5; done",             # 서버 기다리기(폴링)
+            "while true; do sleep 1800; echo 보고; done",                                # 반복문은 기다리기만 해도 아님
+            "while true\ndo\n  sleep 1800\n  echo 보고\ndone",                           # 여러 줄 반복문(sleep 이 줄 머리)
+            "for i in 1 2 3\ndo\n  sleep 600\n  say 보고\ndone",
+            "sleep 120; sleep $DELAY; echo 끝",                                          # 일부 길이 모름 = 울릴 시각 모름
+            "for i in $(seq 1 40); do curl -s https://example.com/ | grep -q build && break; sleep 30; done",
+            "npm run build; sleep 120; curl -s http://localhost:9001/",                  # 가운데 sleep
+            "sleep $DELAY; echo 끝",                                                     # 길이 모름
+            "sleep $((3*60)); echo 끝",
+            "sleep 300 | tee wait.log",
+            "cd /w/app && npm run build && sleep 120",
+            "osascript -e 'tell application \"Mail\" to make new outgoing message'; sleep 120",
+            "timeout 300 tail -f build.log",
+            "python3 -c 'import time; time.sleep(300)'",
+            "echo sleep 300",                                                            # 낱말일 뿐
+            'sleep 120; echo "$(curl -s http://localhost:9001/)"',                       # 끝에 확인하는 명령이 숨어 있음
+            "gh run watch 123 --interval 60",
+            "sleep 'abc'", "", None,
+        )
+        for cmd in not_timers:
+            self.assertIsNone(s.timer_secs(cmd), cmd)
+
+    def test_wants_only_a_background_timer_of_the_main_session(self):
+        s = S()
+
+        def p(cmd, bg=True, **kw):
+            d = {"tool_name": "Bash", "tool_input": {"command": cmd, "run_in_background": bg}}
+            d.update(kw)
+            return d
+        self.assertTrue(s.wants(p(TIMER_CMD)))
+        self.assertFalse(s.wants(p(TIMER_CMD, bg=False)))                                   # 전경 sleep 은 턴 안에서 끝난다
+        self.assertFalse(s.wants(p(TIMER_CMD, agent_id="a1b2c3", agent_type="general-purpose")))   # 담당 세션의 기다림
+        self.assertFalse(s.wants(p("until test -f done.flag; do sleep 5; done")))
+        self.assertFalse(s.wants(p("sleep 5 && npm run build")))
+
+
+class Timer(Base):
+    def test_a_background_timer_shows_running_with_its_ring_time_and_no_nudge(self):
+        n = bg_bash(self.data, TIMER_CMD)
+        self.assertIsNone(n)                                                                # Claude 에게 더 말하지 않는다(턴이 안 늘어남)
+        self.alive_session()
+        r = rows(self.data, T0 + dt.timedelta(minutes=1), _start=ALIVE)
+        self.assertEqual(len(r), 1)
+        r = r[0]
+        self.assertEqual((r["kind"], r["kind_label"], r["state"], r["alert"]), ("timer", "타이머", "도는 중", False))
+        self.assertEqual(r["title"], "3분 타이머 실행")                                     # Claude 가 Bash 에 붙인 설명
+        self.assertEqual(r["next"], S().when_text(T0 + dt.timedelta(seconds=180 - 0.7), T0))   # 시작(훅 시각 - 걸린 시간) + 180초
+        self.assertEqual(r["proj"], "app")
+        self.assertEqual(r["issue"], "")                                                    # 짐작하지 않는다
+        self.assertIn("3분", r["when"])
+
+    def test_the_command_and_session_are_not_stored(self):
+        secret = "xo" "xb-1234567890-abcdefghijklmn"
+        bg_bash(self.data, 'sleep 120; echo "회의 자료 %s"' % secret, desc="회의 자료 알림 " + secret)
+        raw = read(os.path.join(self.data, "schedules.json"))
+        self.assertNotIn(secret, raw)
+        self.assertNotIn("회의 자료 xo", raw)
+        self.assertNotIn("sleep 120", raw)
+        self.assertNotIn(SID, raw)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.data, "schedules.json")).st_mode), 0o600)
+
+    def test_title_falls_back_to_the_length_and_issue_comes_only_from_its_own_text(self):
+        bg_bash(self.data, "sleep 1800; echo 보고", task="b0000001", desc=None)
+        bg_bash(self.data, "sleep 600", task="b0000002", desc="ISS-2026-12-01-sample-work 진행 보고 타이머")
+        bg_bash(self.data, 'sleep 900; echo "MISC-2026-12-01-sample 점검 시간"', task="b0000003", desc="15분 점검 타이머")
+        self.alive_session()
+        got = {r["title"]: r["issue"] for r in rows(self.data, T0, _start=ALIVE)}
+        self.assertEqual(got, {"30분 타이머": "", "진행 보고 타이머": "ISS-2026-12-01-sample-work",
+                               "점검 시간": "MISC-2026-12-01-sample"})
+
+    def test_the_words_it_will_say_come_before_the_description(self):
+        """알릴 글(echo·printf·say·알림 띄우기)이 곧 「지시 내용」이다(원님 2번 「지시 내용은 요약본으로」). 이 맥 실측 타이머 13건 중
+        12건에 알릴 글이 있었고 설명보다 내용을 담았다(설명은 영어 「Timer for 30-minute progress report」 · 알릴 글은 「30분 진행 보고 시간」).
+        알릴 글이 짧거나(끝·done) 때만 담으면 설명으로."""
+        cases = [('sleep 1800; echo "30분 진행 보고 시간"', "Timer for 30-minute progress report", "30분 진행 보고 시간"),
+                 ("sleep 120 && echo \"격리 시험 알림\"", "Wait 2 minutes then print reminder", "격리 시험 알림"),
+                 ("sleep 180; osascript -e 'display notification \"회의 자료 챙기기\" with title \"알림\"'", "3분 알림", "회의 자료 챙기기"),
+                 ("sleep 180; echo done", "3분 알림 타이머", "3분 알림 타이머"),
+                 ('sleep 120; echo "$(date +%H:%M) 끝"', "2분 알림", "2분 알림"),
+                 ("sleep 300; say -v Yuna 점심 약속 출발", "5분 알림", "점심 약속 출발"),
+                 (TIMER_CMD, "3분 타이머 실행", "3분 타이머 실행")]
+        for i, (cmd, desc, _) in enumerate(cases):
+            bg_bash(self.data, cmd, task="c000000%d" % i, desc=desc, sid="s-%d" % i)
+        got = sorted(r["title"] for r in rows(self.data, T0, _start=ALIVE))
+        self.assertEqual(got, sorted(t for _, _, t in cases))
+
+    def test_the_end_notice_ends_it_and_other_notices_do_not_write(self):
+        s = S()
+        bg_bash(self.data, TIMER_CMD)
+        self.alive_session()
+        path = os.path.join(self.data, "schedules.json")
+        before = (os.stat(path).st_mtime_ns, read(path))
+        self.assertFalse(s.on_prompt(self.data, {"session_id": SID, "prompt": notice("zzzzzzzzz")}, env={}, at=T0, pid=0))
+        self.assertFalse(s.on_prompt(self.data, {"session_id": "other-session", "prompt": notice()}, env={}, at=T0, pid=0))
+        self.assertFalse(s.on_prompt(self.data, {"session_id": SID, "prompt": "3분 뒤에 알려줘"}, env={}, at=T0, pid=0))
+        self.assertEqual((os.stat(path).st_mtime_ns, read(path)), before)
+        self.assertTrue(s.on_prompt(self.data, {"session_id": SID, "prompt": notice()}, env={},
+                                    at=T0 + dt.timedelta(minutes=3), pid=0))
+        r = rows(self.data, T0 + dt.timedelta(minutes=4), _start=ALIVE)[0]
+        self.assertEqual((r["state"], r["alert"]), ("끝남", False))
+        self.assertIn("울림", r["why"])
+        self.assertEqual(r["last"], s.when_text(T0 + dt.timedelta(minutes=3), T0))
+        self.assertEqual(rows(self.data, T0 + dt.timedelta(hours=25), _start=ALIVE), [])     # 끝난 줄은 하루 뒤 빠진다
+
+    def test_notices_bundled_in_one_prompt_each_end_their_own_timer(self):
+        s = S()
+        bg_bash(self.data, "sleep 120", task="b0000001", desc="2분 알림")
+        bg_bash(self.data, "sleep 600", task="b0000002", desc="10분 알림")
+        bg_bash(self.data, "sleep 900", task="b0000003", desc="15분 알림")
+        self.alive_session()
+        self.assertTrue(s.on_prompt(self.data, {"session_id": SID, "prompt": notice("b0000001") + "\n" + notice("b0000002", "killed")},
+                                    env={}, at=T0 + dt.timedelta(minutes=3), pid=0))
+        got = {r["title"]: (r["state"], r["why"]) for r in rows(self.data, T0 + dt.timedelta(minutes=3), _start=ALIVE)}
+        self.assertEqual(got["2분 알림"], ("끝남", "울림"))
+        self.assertEqual(got["10분 알림"], ("끝남", "울리기 전에 멈춤"))
+        self.assertEqual(got["15분 알림"][0], "도는 중")
+
+    def test_a_killed_notice_says_it_stopped_before_ringing(self):
+        s = S()
+        bg_bash(self.data, TIMER_CMD)
+        self.alive_session()
+        self.assertTrue(s.on_prompt(self.data, {"session_id": SID, "prompt": notice(status="killed")}, env={},
+                                    at=T0 + dt.timedelta(minutes=1), pid=0))
+        r = rows(self.data, T0 + dt.timedelta(minutes=1), _start=ALIVE)[0]
+        self.assertEqual(r["state"], "끝남")
+        self.assertIn("울리기 전에 멈춤", r["why"])
+
+    def test_turn_end_list_is_the_truth_and_a_missing_or_odd_list_changes_nothing(self):
+        s = S()
+        bg_bash(self.data, TIMER_CMD)
+        self.alive_session()
+        at = T0 + dt.timedelta(minutes=1)
+        for bad in ({}, {"background_tasks": None}, {"background_tasks": "x"}, {"background_tasks": [{"id": 5}]},
+                    {"background_tasks": [{"type": "shell"}]}):
+            s.on_stop(self.data, dict({"session_id": SID, "cwd": "/w/app", "session_crons": []}, **bad), env={}, at=at, pid=0)
+            self.assertEqual(rows(self.data, at, _start=ALIVE)[0]["state"], "도는 중", bad)
+        s.on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": [shell()]}, env={}, at=at, pid=0)
+        self.assertEqual(rows(self.data, at, _start=ALIVE)[0]["state"], "도는 중")
+        # 세션 예약 목록(session_crons) 칸이 없어도 타이머는 맞춘다 · 빈 목록이면 끝남(시각 전이면 울리기 전에 멈춤)
+        s.on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": []}, env={}, at=at, pid=0)
+        r = rows(self.data, at, _start=ALIVE)[0]
+        self.assertEqual(r["state"], "끝남")
+        self.assertIn("울리기 전에 멈춤", r["why"])
+
+    def test_turn_end_after_the_ring_time_says_it_rang(self):
+        s = S()
+        bg_bash(self.data, TIMER_CMD)
+        self.alive_session()
+        s.on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": []}, env={},
+                  at=T0 + dt.timedelta(seconds=180), pid=0)
+        r = rows(self.data, T0 + dt.timedelta(minutes=4), _start=ALIVE)[0]
+        self.assertEqual(r["state"], "끝남")
+        self.assertIn("울림", r["why"])
+        self.assertNotIn("멈춤", r["why"])
+
+    def test_a_turn_end_without_timers_or_crons_does_not_write(self):
+        S().on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": [], "session_crons": []},
+                    env={}, at=T0, pid=0)
+        self.assertFalse(os.path.exists(os.path.join(self.data, "schedules.json")))
+
+    def test_closed_session_stops_it_and_says_reopening_does_not_bring_it_back(self):
+        bg_bash(self.data, TIMER_CMD)
+        self.alive_session()
+        r = rows(self.data, T0 + dt.timedelta(minutes=1), _start=DEAD)[0]
+        self.assertEqual((r["state"], r["alert"]), ("멈춤", True))
+        self.assertTrue(r["why"].startswith("세션이 닫혀 멈춤 · 다시 열어도 안 이어짐"), r["why"])   # 340 폭에서 잘려도 앞은 보이게
+        self.assertEqual(r["next"], "")
+        r = rows(self.data, T0 + dt.timedelta(hours=2), _start=DEAD)[0]
+        self.assertEqual((r["state"], r["alert"]), ("멈춤", True))
+        self.assertIn("안 울림", r["why"])
+        self.assertEqual(rows(self.data, T0 + dt.timedelta(hours=26), _start=DEAD), [])      # 울릴 시각 하루 뒤 빠진다
+
+    def test_unknown_process_is_said_not_guessed(self):
+        bg_bash(self.data, TIMER_CMD)
+        self.assertEqual(rows(self.data, T0 + dt.timedelta(minutes=1), _start=ALIVE)[0]["state"], "모름")
+
+    def test_alive_but_past_the_ring_time_without_any_word_shows_ended(self):
+        bg_bash(self.data, TIMER_CMD)
+        self.alive_session()
+        r = rows(self.data, T0 + dt.timedelta(minutes=10), _start=ALIVE)[0]
+        self.assertEqual((r["state"], r["alert"]), ("끝남", False))
+        self.assertIn("시각이 지남", r["why"])
+
+    def test_no_row_for_foreground_subagent_polling_or_without_a_task_number(self):
+        bg_bash(self.data, TIMER_CMD, bg=False)
+        bg_bash(self.data, TIMER_CMD, extra={"agent_id": "a1b2c3", "agent_type": "general-purpose"})
+        bg_bash(self.data, "until test -f done.flag; do sleep 5; done", desc="빌드 끝날 때까지 기다리기")
+        bg_bash(self.data, "sleep 5 && npm run build", desc="빌드")
+        bg_bash(self.data, TIMER_CMD, response={"stdout": "", "stderr": ""})
+        self.assertFalse(os.path.exists(os.path.join(self.data, "schedules.json")))
+
+    def test_a_claude_title_with_the_task_number_replaces_the_description(self):
+        s = S()
+        bg_bash(self.data, TIMER_CMD)
+        s.note(self.data, {"id": TASK, "title": "'예약 시험' 알림"}, env={}, at=T0)
+        self.alive_session()
+        r = rows(self.data, T0, _start=ALIVE)
+        self.assertEqual([(x["kind"], x["title"]) for x in r], [("timer", "'예약 시험' 알림")])
+        self.assertIn("sleep", s.TOOL["description"])                 # 저절로 잡히니 새로 적지 말라고 도구 설명에 적혀 있다
+
+
+class TimerRearm(Base):
+    """2026-11-01 Mindshare 실측: 「30분 진행 보고」 타이머를 울릴 때마다 다시 걸어 6시간에 12번. 줄이 12개(끝남 11)가 되지 않게
+    같은 세션에서 울린 뒤 곧 같은 길이로 다시 건 것은 한 줄로 잇는다."""
+    def test_rearming_after_the_ring_keeps_one_row_with_the_last_time(self):
+        s = S()
+        bg_bash(self.data, 'sleep 1800; echo "30분 진행 보고 시간"', task="t0000001", desc="Timer for 30-minute progress report")
+        self.alive_session()
+        rang = T0 + dt.timedelta(minutes=30)
+        s.on_prompt(self.data, {"session_id": SID, "prompt": notice("t0000001")}, env={}, at=rang, pid=0)
+        bg_bash(self.data, 'sleep 1800; echo "30분 진행 보고 시간"', task="t0000002", desc="Timer for next 30-minute progress report",
+                at=rang + dt.timedelta(minutes=12))
+        r = rows(self.data, rang + dt.timedelta(minutes=13), _start=ALIVE)
+        self.assertEqual(len(r), 1)
+        self.assertEqual((r[0]["state"], r[0]["last"]), ("도는 중", s.when_text(rang, T0)))
+        self.assertIn("30분마다", r[0]["when"])
+        s.on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": [shell("t0000002")]}, env={},
+                  at=rang + dt.timedelta(minutes=13), pid=0)
+        self.assertEqual(rows(self.data, rang + dt.timedelta(minutes=14), _start=ALIVE)[0]["state"], "도는 중")
+
+    def test_a_different_length_or_one_still_running_is_its_own_row(self):
+        s = S()
+        bg_bash(self.data, "sleep 1800", task="t0000001", desc="30분 보고")
+        self.alive_session()
+        bg_bash(self.data, "sleep 300", task="t0000002", desc="5분 알림", at=T0 + dt.timedelta(minutes=1))   # 앞 것이 아직 돈다
+        s.on_prompt(self.data, {"session_id": SID, "prompt": notice("t0000002")}, env={}, at=T0 + dt.timedelta(minutes=6), pid=0)
+        bg_bash(self.data, "sleep 900", task="t0000003", desc="15분 알림", at=T0 + dt.timedelta(minutes=7))  # 길이가 다르다
+        r = rows(self.data, T0 + dt.timedelta(minutes=8), _start=ALIVE)
+        self.assertEqual(sorted((x["title"], x["state"]) for x in r),
+                         [("15분 알림", "도는 중"), ("30분 보고", "도는 중"), ("5분 알림", "끝남")])
+
+
+class TimerHook(Base):
+    def run_hook(self, event, payload):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
+        env.update({"ISSUE_TRACKER_DATA": self.data, "ISSUE_TRACKER_NOW": T0.isoformat(), "ISSUE_TRACKER_DESKTOP_DIR": ""})
+        return subprocess.run([PY, HOOK, event], input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=30)
+
+    def payload(self, cmd, **kw):
+        p = {"session_id": SID, "cwd": self.tmp, "hook_event_name": "PostToolUse", "tool_name": "Bash",
+             "tool_input": {"command": cmd, "description": "3분 타이머 실행", "run_in_background": True},
+             "tool_response": {"stdout": "", "stderr": "", "interrupted": False, "isImage": False, "noOutputExpected": False,
+                               "backgroundTaskId": TASK}, "tool_use_id": "toolu_x", "duration_ms": 700}
+        p.update(kw)
+        return p
+
+    def test_real_hook_writes_a_timer_quietly_and_polling_writes_nothing(self):
+        p = self.run_hook("PostToolUse", self.payload("until curl -sf http://localhost:9001/; do sleep 5; done"))
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, ""))
+        self.assertFalse(os.path.exists(os.path.join(self.data, "schedules.json")))
+        p = self.run_hook("PostToolUse", self.payload(TIMER_CMD))
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, ""))            # 사람 화면 글도 Claude 일깨움도 없다
+        db = json.loads(read(os.path.join(self.data, "schedules.json")))
+        self.assertEqual([it["kind"] for it in db["items"].values()], ["timer"])
+        p = self.run_hook("UserPromptSubmit", {"session_id": SID, "cwd": self.tmp, "hook_event_name": "UserPromptSubmit",
+                                               "prompt": notice()})
+        self.assertEqual(p.returncode, 0)
+        db = json.loads(read(os.path.join(self.data, "schedules.json")))
+        self.assertTrue(list(db["items"].values())[0].get("gone"))
+        p = self.run_hook("Stop", {"session_id": SID, "cwd": self.tmp, "hook_event_name": "Stop", "stop_hook_active": False,
+                                   "background_tasks": [], "session_crons": []})
+        self.assertEqual(p.returncode, 0)
+        self.assertNotIn("decision", p.stdout)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,9 @@ Claude 를 통해 걸어 둔 예약을 한곳에 모아 예약마다 ⓐ 지금 
                      연결 도구 뒤에는 「적어 주세요」 한 줄(PostToolUse additionalContext)
   mac 맥 정기 작업   PostToolUse: 명령 머리가 launchctl load·bootstrap·submit·enable ·   launchctl print 의 state · last exit code ·
                      crontab 설치인 Bash(인자·따옴표 속 낱말은 아님 · 이름을 알 때만 줄)  맥에 없으면(113 · crontab 빔) 「끝남」
+  timer 타이머       PostToolUse: 백그라운드 Bash 가 기다리기(sleep)·알리기만으로 1분 이상  건 세션이 살아 있나(세션 예약과 같은 길). 닫히면 「멈춤」
+                     (backgroundTaskId) · Stop: background_tasks(진행 중 목록) ·           (다시 열어도 안 이어짐 · 2026-12-01 실측: 끄면 sleep 도 죽음)
+                     UserPromptSubmit: <task-notification> 의 <task-id>·<status>          울릴 시각이 지났는데 아무 말이 없으면 「끝남(시각이 지남)」
 
 남기는 곳: <기록 자리>/schedules.json(600 · 폴더 700). 예약 글 원문은 남기지 않는다 — 요약 한 줄(비밀값·연락처·주소 가림)과
 소금 친 지문(발화 맞추기용)만. 세션 번호도 소금 친 지문으로만 남긴다. 프로세스 번호와 그 시작 시각은 남긴다(살아 있나를 보려고).
@@ -54,7 +57,11 @@ SOON_DAYS = 3                            # 만료 며칠 전부터 알리나
 KEEP_ENDED_HOURS = 24                    # 끝난 예약을 칸에 남겨 두는 시간
 CHECK_AFTER_HOURS = 0                    # 바깥 예약: 걸 시각이 지나면 곧바로 「확인 필요」
 TITLE_MAX = 36
-KIND_LABEL = {"session": "세션 예약", "cloud": "클라우드 예약", "desktop": "앱 예약", "outside": "바깥 예약", "mac": "맥 정기 작업"}
+KIND_LABEL = {"session": "세션 예약", "cloud": "클라우드 예약", "desktop": "앱 예약", "outside": "바깥 예약", "mac": "맥 정기 작업",
+              "timer": "타이머"}
+TIMER_MIN_SECS = 60                      # 타이머로 볼 가장 짧은 기다림(사람이 「N분 뒤」로 시키는 가장 작은 단위 · 이 맥 10/07~12/01 실측: 기다리기만 하는 백그라운드 sleep 은 짧아도 90초)
+TIMER_GRACE = 5                          # 울릴 시각 앞뒤 몇 초까지 「울림」으로 보나(훅 시각이 sleep 시작보다 늦다 · 걸린 시간 실측 0.7초)
+TIMER_REARM_MIN = 15 * 60                # 울린 뒤 이 안에(또는 그 타이머 길이 안에) 같은 길이로 다시 걸면 한 줄로 잇는다(실측 최대 12분)
 DESKTOP_GLOBS = ("claude-code-sessions/*/*/scheduled-tasks.json", "local-agent-mode-sessions/*/*/scheduled-tasks.json")
 APP_PROC = "Claude.app/Contents/MacOS/Claude"
 LAUNCHCTL = "/bin/launchctl"
@@ -615,6 +622,165 @@ def outside_cmd(cmd):
     return False
 
 
+# ─── 타이머(백그라운드 sleep · 2026-12-01 원님 손 시험) ─────────────────────────
+# 「3분 뒤에 알려줘」에 Claude 가 CronCreate 대신 백그라운드 Bash `sleep 180` 을 걸었고 예약 칸이 못 잡았다. 무엇을 타이머로 보나는
+# 이 맥 대화 기록(10/07~12/01)을 세어 정했다: sleep 이 든 Bash 953건 가운데 백그라운드는 129건 · 그중 반복문(while·until·for)
+# 99건은 전부 무엇이 끝나길 기다리는 폴링 · sleep 뒤에 진짜 명령이 붙은 8건은 전부 빌드·서버·검사 기다리기 · 기다리기와 알리기만
+# 있는 22건 중 담당 세션 8건은 전부 다른 담당 기다리기이고 본 세션 14건 중 13건이 사람을 위한 타이머(3분 알림 · 30분 진행 보고).
+# 그래서 「본 세션 · 백그라운드 · 반복문 없음 · 기다리기(sleep)와 알리기(date·echo·printf·say·알림 띄우기 등)만 · 합 1분 이상」만 잡는다.
+# 사람 말(「N분 뒤」)과 잇는 규칙은 쓰지 않는다: 진짜 타이머 13건 중 직전 사람 말에 그런 낱말이 있던 것은 2건뿐(나머지는 울린 뒤
+# Claude 가 스스로 다시 건 것)이다.
+TIMER_TELL = ("date", "echo", "printf", "true", ":", "say", "afplay", "terminal-notifier", "tput",
+              "cd")                       # cd 는 기다리지도 확인하지도 않는다(Claude 가 명령 앞에 자주 붙인다)
+_SLEEP_ARG = re.compile(r"^(\d+(?:\.\d+)?)([smhd]?)$")
+_SUBST = re.compile(r"\$\((?!\s*date[\s)])|`")   # 명령 바꿔 넣기 $( … ) · 백틱 안에서 다른 명령이 돌 수 있다($(date …) 만 됨)
+
+
+def timer_secs(cmd):
+    """기다리기와 알리기만으로 된 명령이면 기다리는 초(합 · 1분 이상), 아니면 None."""
+    if not isinstance(cmd, str) or "sleep" not in cmd or _SUBST.search(cmd):
+        return None
+    total, seen = 0.0, False
+    for head, args in _commands(cmd):
+        if head == "sleep":
+            if not args:
+                return None
+            for a in args:
+                m = _SLEEP_ARG.match(a)
+                if not m:
+                    return None           # 길이를 모름($DELAY 등)
+                total += float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
+            seen = True
+        elif head == "osascript":
+            text = " %s " % " ".join(args)
+            if not NOTIFY_NOW.search(text) or MAKE_NEW.search(text):
+                return None
+        elif head not in TIMER_TELL:
+            return None                   # 반복문(while·until·for·do·done) · 빌드·확인 명령 · 파이프 받는 쪽 등
+    return total if seen and total >= TIMER_MIN_SECS else None
+
+
+_TELL_NOTE = re.compile(r"display\s+(?:notification|dialog|alert)\s+\"([^\"]*)\"")
+_TELL_PLAIN = {"done", "ok", "waited", "finished", "complete", "completed", "끝", "완료", "종료", "알림", "타이머"}
+
+
+def tell_text(cmd):
+    """타이머가 울릴 때 알릴 글(echo·printf·say 의 글 · 알림 띄우기의 글) → 한 줄. 짧거나(끝·done) 때만 담으면 빈 글.
+    원님 2번 「지시 내용은 요약본으로」: 이 맥 실측 타이머 13건 중 12건에 알릴 글이 있었고 설명보다 내용을 담았다."""
+    bits = []
+    for head, args in _commands(cmd):
+        if head in ("echo", "printf", "say"):
+            words, k = [], 0
+            while k < len(args):          # 옵션은 뺀다(echo -n · say -v 목소리 · printf -v 변수)
+                if args[k].startswith("-") and len(args[k]) > 1:
+                    k += 2 if args[k] in ("-v", "-r", "-o", "-f", "-a", "-i", "-n") and head != "echo" else 1
+                    continue
+                words.append(args[k])
+                k += 1
+            bits.append(" ".join(words))
+        elif head == "osascript":
+            m = _TELL_NOTE.search(" ".join(args))
+            if m:
+                bits.append(m.group(1))
+    text = re.sub(r"\$\([^)]*\)|\\[abfnrtv]|%[sdif]", " ", " ".join(bits))
+    t = clean_title(text)
+    core = re.sub(r"[\W_]+", "", t)
+    return t if len(core) >= 4 and t.lower().strip(" .!") not in _TELL_PLAIN else ""
+
+
+def _task_id(res):
+    v = res.get("backgroundTaskId") if isinstance(res, dict) else None
+    return v if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", v) else None
+
+
+def _is_timer_call(payload):
+    """백그라운드로 건 본 세션(담당 세션 아님)의 타이머면 (명령, 초), 아니면 None."""
+    inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    if inp.get("run_in_background") is not True or payload.get("agent_id") or payload.get("agentId"):
+        return None
+    cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
+    secs = timer_secs(cmd)
+    return (cmd, secs) if secs else None
+
+
+def dur_text(secs):
+    s = int(round(float(secs)))
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    if h:
+        return "%d시간" % h + (" %d분" % m if m else "")
+    if m:
+        return "%d분" % m + (" %d초" % sec if sec else "")
+    return "%d초" % sec
+
+
+def _timer(db, payload, secs, at, proj):
+    """타이머 한 줄을 적는다. 울린 뒤 곧 같은 길이로 다시 건 것(같은 세션)이면 그 줄을 이어 쓴다."""
+    inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    tid = _task_id(payload.get("tool_response"))
+    if not tid:
+        return                            # 번호가 없으면 끝을 맞출 길이 없다(판이 칸을 바꾸면 잡지 않는다 · 한계에 적음)
+    sess = fp(db, payload.get("session_id")) if payload.get("session_id") else None
+    ms = payload.get("duration_ms")
+    start = at - dt.timedelta(milliseconds=float(ms)) if isinstance(ms, (int, float)) and 0 <= ms < 60000 else at
+    fire = start + dt.timedelta(seconds=secs)
+    desc = inp.get("description") if isinstance(inp.get("description"), str) else ""
+    title = tell_text(str(inp.get("command") or "")) or (clean_title(desc) if desc.strip() else "")
+    issue, via = link_issue(desc + " " + str(inp.get("command") or ""))   # 직접 준 번호가 없으니 그 타이머 글(설명·명령) 속 번호만
+    rid = "timer:%s:%s" % (sess, tid)
+    prev = None
+    if rid not in db["items"]:
+        for k, it in db["items"].items():
+            if it.get("kind") != "timer" or it.get("sess") != sess:
+                continue
+            end = parse_t(it.get("gone")) if it.get("gone") else parse_t(it.get("fire_at"))
+            rang = it.get("gone_why") == "울림" if it.get("gone") else (end is not None and end <= at + dt.timedelta(seconds=TIMER_GRACE))
+            old = float(it.get("secs") or 0)
+            if rang and end and dt.timedelta(0) <= at - end <= dt.timedelta(seconds=max(TIMER_REARM_MIN, old)) and \
+                    abs(old - secs) <= max(60.0, old * 0.1):
+                prev = k
+                break
+    if prev:                              # 다시 걸기: 줄은 하나 · 번호·시각을 지금 것으로 · 마지막 울린 때를 남김
+        it = db["items"].pop(prev)
+        if not it.get("gone"):            # 알림·턴 끝 목록 없이 시각만 지난 것: 그 시각에 울린 것으로
+            it["last"], it["fires"] = it.get("fire_at"), int(it.get("fires") or 0) + 1
+        it["rearmed"] = True
+    else:
+        it = db["items"].get(rid) or {"created": iso(at)}
+    it.update({"kind": "timer", "nid": tid, "tool": "Bash", "sess": sess, "proj": proj or it.get("proj"), "secs": secs,
+               "fire_at": iso(fire), "seen": iso(at), "touched": iso(at)})
+    if not it.get("ctitle"):              # Claude 가 schedule_note 로 지은 제목이 있으면 그대로 · 없으면 알릴 글 · Bash 설명(Claude 가 쓴 것) · 길이
+        it["title"] = title or "%s 타이머" % dur_text(secs)
+    if issue and not (it.get("issue") and it.get("issue_via") == "직접"):
+        it["issue"], it["issue_via"] = issue, via
+    it.pop("gone", None)
+    it.pop("gone_why", None)
+    db["items"][rid] = it
+
+
+def _end_timer(it, at, why, last=None):
+    it["gone"], it["gone_why"] = iso(at), why
+    if why == "울림":
+        it["last"] = iso(last or at)
+        it["fires"] = int(it.get("fires") or 0) + 1
+
+
+_NOTICE_ID = re.compile(r"<task-id>\s*([A-Za-z0-9_-]{1,64})\s*</task-id>")
+_NOTICE_ST = re.compile(r"<status>\s*([a-z_]+)\s*</status>")
+
+
+def notices(prompt):
+    """<task-notification> 글 → {번호: 상태}. 한 글에 알림이 여럿 묶여 와도 하나씩."""
+    out = {}
+    for block in str(prompt or "").split("<task-notification>")[1:]:
+        block = block.split("</task-notification>", 1)[0]
+        m = _NOTICE_ID.search(block)
+        if m:
+            st = _NOTICE_ST.search(block)
+            out[m.group(1)] = st.group(1) if st else ""
+    return out
+
+
 def wants(payload):
     """PostToolUse 를 받을 만한가 — 파일을 열기 전에 가린다(Bash 는 거의 모든 턴에 불린다)."""
     name = payload.get("tool_name") if isinstance(payload, dict) else None
@@ -625,7 +791,7 @@ def wants(payload):
     if name == "Bash":
         inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
         cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
-        return bool(mac_regs(cmd) or outside_cmd(cmd))
+        return bool(mac_regs(cmd) or outside_cmd(cmd) or _is_timer_call(payload))
     low = name.lower()
     return name.startswith("mcp__") and ("schedul" in low or "remind" in low)
 
@@ -673,6 +839,15 @@ def post_tool(data_dir, payload, env=None, at=None, pid=None):
     at = at or now(env)
     if name == "Bash":
         cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
+        tm = _is_timer_call(payload)
+        if tm:                            # 타이머: 적기만 하고 Claude 에게 더 말하지 않는다(제목은 알릴 글·Claude 가 쓴 설명 · 턴이 안 늘어남)
+            if not _task_id(res):
+                return None               # 번호가 없으면 끝을 맞출 길이 없다(판이 칸을 바꾸면 잡지 않는다 · 한계에 적음)
+            with tx(data_dir) as db:
+                _timer(db, payload, tm[1], at, proj_of(payload, env))
+                if payload.get("session_id"):
+                    _note_session(db, fp(db, payload["session_id"]), pid if pid is not None else claude_pid(), at, proj_of(payload, env))
+            return None
         regs = mac_regs(cmd)
         if regs:
             names = sorted({n for _, n in regs if n})
@@ -851,6 +1026,39 @@ def _wake_of(db, wakes, c):
     return None
 
 
+def tasks_ok(tasks):
+    """턴 끝 진행 중 목록(background_tasks)이 믿을 만한 모양인가 — crons_ok 와 같은 규칙(칸 없음 ≠ 빈 목록)."""
+    return crons_ok(tasks)
+
+
+def _stop_timers(data_dir, payload, sid, env, at, pid):
+    """Stop 의 background_tasks(이 세션에서 아직 도는 백그라운드 일)에 없는 타이머는 끝난 것이다. 울릴 시각이 지났으면 「울림」,
+    전이면 「울리기 전에 멈춤」. 칸이 없거나 모양이 다르면 맞추지 않는다. 이 세션에 도는 타이머가 없으면 파일을 건드리지 않는다."""
+    tasks = payload.get("background_tasks")
+    if "background_tasks" not in payload or not tasks_ok(tasks):
+        return
+    db0 = load(data_dir)
+    if db0 is None:
+        return
+    sess0 = fp(db0, sid)
+    if not any(it.get("kind") == "timer" and it.get("sess") == sess0 and not it.get("gone") for it in db0["items"].values()):
+        return
+    env = os.environ if env is None else env
+    at = at or now(env)
+    running = {t["id"] for t in tasks}
+    with tx(data_dir) as db:
+        sess = fp(db, sid)
+        _note_session(db, sess, pid if pid is not None else claude_pid(), at, proj_of(payload, env))
+        for it in db["items"].values():
+            if it.get("kind") != "timer" or it.get("sess") != sess or it.get("gone") or it.get("nid") in running:
+                continue
+            fa = parse_t(it.get("fire_at"))
+            if fa and fa <= at + dt.timedelta(seconds=TIMER_GRACE):
+                _end_timer(it, at, "울림", last=min(fa, at))
+            else:
+                _end_timer(it, at, "울리기 전에 멈춤")
+
+
 def on_stop(data_dir, payload, env=None, at=None, pid=None):
     """Stop: session_crons 가 그 세션의 진짜 목록이다. 기록과 맞춘다. 막는 출력은 내지 않는다.
     다시 깨우기(ScheduleWakeup)도 이 목록에 새로 뽑은 번호로 실린다(2026-12-01 격리 실측) → 그 번호와 잇는다."""
@@ -860,6 +1068,7 @@ def on_stop(data_dir, payload, env=None, at=None, pid=None):
     sid = payload.get("session_id")
     if not isinstance(sid, str) or not sid:
         return
+    _stop_timers(data_dir, payload, sid, env, at, pid)
     if "session_crons" not in payload or not crons_ok(payload["session_crons"]):
         return                            # 칸 없음·모양 다름: 맞추지 않는다(살아 있는 예약을 「지움」으로 만들지 않는다)
     crons = payload["session_crons"]
@@ -916,6 +1125,8 @@ def on_prompt(data_dir, payload, env=None, at=None, pid=None):
     db0 = load(data_dir)
     if db0 is None:
         return False
+    if prompt.lstrip().startswith("<task-notification"):     # 백그라운드 일이 끝났다는 알림: 그 번호의 타이머만 끝낸다
+        return _notice_timer(data_dir, db0, payload, prompt, sid, env, at, pid)
     sess, ph = fp(db0, sid), fp(db0, prompt.strip())
     if not any(it.get("ph") == ph and it.get("sess") == sess for it in db0["items"].values()):
         return False
@@ -932,12 +1143,35 @@ def on_prompt(data_dir, payload, env=None, at=None, pid=None):
     return True
 
 
+def _notice_timer(data_dir, db0, payload, prompt, sid, env, at, pid):
+    """<task-notification> 의 <task-id> 가 이 세션의 도는 타이머면 끝낸다(completed = 울림 · 그 밖 = 울리기 전에 멈춤).
+    맞는 타이머가 없으면 파일을 건드리지 않는다."""
+    ends = notices(prompt)
+    sess0 = fp(db0, sid)
+    if not any(it.get("kind") == "timer" and it.get("sess") == sess0 and it.get("nid") in ends and not it.get("gone")
+               for it in db0["items"].values()):
+        return False
+    at = at or now(env)
+    hit = False
+    with tx(data_dir) as db:
+        sess = fp(db, sid)
+        for it in db["items"].values():
+            if it.get("kind") == "timer" and it.get("sess") == sess and it.get("nid") in ends and not it.get("gone"):
+                fa = parse_t(it.get("fire_at"))
+                rang = ends[it["nid"]] == "completed" or (fa is not None and fa <= at + dt.timedelta(seconds=TIMER_GRACE))
+                _end_timer(it, at, "울림" if rang else "울리기 전에 멈춤")    # 끝 명령이 실패해도 시각이 지났으면 울린 것
+                hit = True
+        _note_session(db, sess, pid if pid is not None else claude_pid(), at, proj_of(payload, env))
+    return hit
+
+
 # ─── 도구 schedule_note ───────────────────────────────────────
 TOOL = {
     "name": TOOL_NAME,
     "description": ("Claude Code 밖에서 나중에 실행되는 일을 걸었을 때 그 예약을 이슈 창 「예약」 칸에 적는다(보기용 기록만 · 실제 예약은 "
                     "건드리지 않음). 예: aside·브라우저로 건 Slack 예약 발송, 메일 예약 발송, 캘린더 알림, 맥 정기 작업(launchd·crontab), "
-                    "그 밖의 도구로 건 예약. CronCreate·ScheduleWakeup·RemoteTrigger·데스크톱 앱 예약은 저절로 잡히므로 새로 적지 않는다. "
+                    "그 밖의 도구로 건 예약. CronCreate·ScheduleWakeup·RemoteTrigger·데스크톱 앱 예약·백그라운드 Bash 의 sleep 타이머는 저절로 "
+                    "잡히므로 새로 적지 않는다. "
                     "다만 세션 예약을 건 직후 훅이 id 를 알려 주며 제목을 청하면 그 id 와 title 만 주어 한 번 부른다(새 줄 없이 제목만 바뀜 · "
                     "id 를 빼면 그 예약에 붙지 않고 새 바깥 예약으로 적힌다). "
                     "예약이 나갔는지 확인했거나 취소했으면 같은 id 로 result 를 준다. 사용자가 「예약 칸에 적어」라고 하지 않아도 예약을 건 "
@@ -1010,7 +1244,7 @@ def _find(db, rid):
     for k in (rid, "outside:" + rid):
         if k in items and items[k].get("kind") != "desktop-link":
             return k
-    hits = [k for k, it in items.items() if it.get("nid") == rid and it.get("kind") in ("session", "cloud", "outside", "mac")
+    hits = [k for k, it in items.items() if it.get("nid") == rid and it.get("kind") in ("session", "cloud", "outside", "mac", "timer")
             and not it.get("gone")]
     return hits[0] if len(hits) == 1 else None
 
@@ -1223,6 +1457,8 @@ def _rows_for(rid, it, db, at, keep, _start, launch_runner):
         else:
             why = "세션이 닫혀 멈춤 · 다시 열면 이어짐" + ((" (%s 만료)" % when_text(exp, at)) if exp else "")
         return [_row("session", title, "멈춤", True, why, at, nxt=None, last=last, issue=issue, proj=proj, when=when, sort=1, rid=rid)]
+    if kind == "timer":
+        return _timer_rows(rid, it, db, at, keep, _start)
     if kind == "cloud":
         when = cloud_when(it.get("cron"), at) if it.get("cron") else "한 번"
         seen = parse_t(it.get("seen"))
@@ -1282,6 +1518,38 @@ def _rows_for(rid, it, db, at, keep, _start, launch_runner):
         return [_row("mac", title, "도는 중", False, "맥이 켜져 있는 동안 돎" + (" · 실행 %s회" % st["runs"] if st.get("runs") else ""), at,
                      issue=issue, proj=proj, touched=it.get("touched"), sort=3, rid=rid, long_running=True)]
     return []
+
+
+def _timer_rows(rid, it, db, at, keep, _start):
+    """타이머 줄. 끝남(알림·턴 끝 목록) · 도는 중 · 세션이 닫혀 멈춤(다시 열어도 안 이어짐) · 모름 · 울릴 시각이 지났는데 아무 말이
+    없으면 끝남(시각이 지남). 울릴 시각 하루 뒤에는 칸에서 빠진다(한 번짜리라 더 할 일이 없다)."""
+    title, issue, proj = it.get("title"), it.get("issue"), it.get("proj")
+    secs = float(it.get("secs") or 0)
+    when = ("%s마다 반복" % dur_text(secs)) if it.get("rearmed") else ("%s 뒤 한 번" % dur_text(secs))
+    last, fa = parse_t(it.get("last")), parse_t(it.get("fire_at"))
+    if it.get("gone"):
+        return [_row("timer", title, "끝남", False, it.get("gone_why", ""), at, last=last, issue=issue, proj=proj, when=when,
+                     sort=9, rid=rid)]
+    if fa and fa < keep:
+        return []
+    alive = session_alive(db, it.get("sess"), _start)
+    if alive and fa and fa <= at:
+        return [_row("timer", title, "끝남", False, "시각이 지남", at, last=last or fa, issue=issue, proj=proj, when=when,
+                     sort=9, rid=rid)]
+    if alive:
+        return [_row("timer", title, "도는 중", False, "세션이 열려 있는 동안 돎", at, nxt=fa, last=last, issue=issue, proj=proj,
+                     when=when, sort=2, rid=rid)]
+    if alive is None:
+        return [_row("timer", title, "모름", True, "세션이 열려 있는지 못 읽음", at, nxt=fa if fa and fa > at else None, last=last,
+                     issue=issue, proj=proj, when=when, sort=4, rid=rid)]
+    seen = parse_t((db.get("sessions", {}).get(it.get("sess")) or {}).get("seen"))
+    if fa and fa <= at and seen and seen >= fa:
+        return [_row("timer", title, "끝남", False, "시각이 지남", at, last=last or fa, issue=issue, proj=proj, when=when,
+                     sort=9, rid=rid)]
+    # 340 폭 창에서 둘째 줄이 잘려도 앞은 보이게 「다시 열어도 안 이어짐」(세션 예약의 「다시 열면 이어짐」과 갈리는 점)을 앞에 둔다(2026-12-01 실물 그림)
+    why = ("세션이 닫혀 %s 에 안 울림" % when_text(fa, at)) if fa and fa <= at else \
+        ("세션이 닫혀 멈춤 · 다시 열어도 안 이어짐" + (" · %s 에 안 울림" % when_text(fa, at) if fa else ""))
+    return [_row("timer", title, "멈춤", True, why, at, nxt=None, last=last, issue=issue, proj=proj, when=when, sort=1, rid=rid)]
 
 
 def sig(data_dir, at=None, env=None):
