@@ -50,8 +50,10 @@ TITLE_MAX = 200
 DEFAULT_DIR_NAME = "issue-tracker-inline"
 LINE_PX, HEADER_PX = 24, 48          # 3판 tree_build 와 같은 가정값
 TOOL_PREFIX = "mcp__plugin_issue-tracker_tracker__"
-TOOL_NAMES = ("issue_new", "issue_update", "issue_list", "issue_window")   # issue_window: 맥 이슈 창 켜기(2026-12-01)
+TOOL_NAMES = ("issue_new", "issue_update", "issue_list", "issue_window", "issue_connect")   # issue_window: 맥 이슈 창 켜기 ·
+#   issue_connect: 이 폴더의 이슈를 어디와 이어 볼지 저장(데스크톱 앱 연결 질문의 답 · /issue-tracker:connect) — 둘 다 2026-12-01
 WRITE_TOOLS = ("issue_new", "issue_update")        # 기록을 바꾸는 도구 — PM 폴더에서는 거절한다(issue_list 는 보기만)
+DESKTOP_ENTRIES = ("claude-desktop", "claude-desktop-3p")   # Claude 데스크톱 앱(Code 화면)이 띄운 Claude Code 의 진입점 이름
 NOT_HUMAN_PREFIX = ("<task-notification", "<scheduled-task", "<cron", "<peer-message", "<teammate-message",
                     "<agent-message", "<local-command", "<command-")
 AUTOALLOW_OFF = ("0", "false", "off", "no")
@@ -67,7 +69,18 @@ _ALIASES = {
     "취소": ST_CANCEL, "cancel": ST_CANCEL, "cancelled": ST_CANCEL, "canceled": ST_CANCEL, "drop": ST_CANCEL,
 }
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_CODE_RE = re.compile(r"^[A-Za-z]+(?:-\d+)*$")
+_OLD_CODE_RE = re.compile(r"^[A-Za-z]+(?:-\d+)*$")           # 옛 글자 번호(A · A-1 · A-1-1) — 읽고 바꾸기만(뒤 호환)
+_NEW_CODE_RE = re.compile(r"^ISS-\d{6}-[a-z][a-z0-9]*(?:-[a-z0-9]+)+$")   # 새 이름 ISS-YYMMDD-코드명(끝의 -2 포함)
+_CODE_RE = re.compile(r"^(?:[A-Za-z]+(?:-\d+)*|ISS-\d{6}-[a-z][a-z0-9]*(?:-[a-z0-9]+)+)$")
+
+# 새 이름(2026-12-01 원님 「ISS-YYMMDD-코드명」): 날짜 = 이 맥 현지 날짜(YYMMDD) · 코드명 = 영어 소문자 낱말 2~4개를 붙임표로
+# (첫 낱말은 글자로 시작 · 숫자 낱말은 둘째부터 · 32자까지). 같은 이름이 이미 있으면 끝에 -2, -3. 계층은 이름에 넣지 않고 부모 칸이 맡는다.
+NAME_PREFIX = "ISS"
+NAME_MAX = 32
+NAME_WORDS = (2, 4)
+_NAME_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+){1,3}$")
+NAME_EXAMPLE = "login-error-fix"
+LEGACY = object()          # new_issue 의 name 기본값 = 옛 글자 번호(시험·옛 자료용 · 제품 코드는 name= 을 반드시 준다)
 
 
 class TrackerError(Exception):
@@ -576,6 +589,8 @@ def usable_issue(key, it):
         return False
     if any(it.get(k) is not None and not _ok_time(it[k]) for k in ("end", "det")):
         return False
+    if it.get("dfrom") is not None and not isinstance(it["dfrom"], str):
+        return False
     kids = it.get("kids")
     if kids is not None and (type(kids) is not int or kids < 0):
         return False
@@ -609,6 +624,8 @@ def _rebuild_counters(db, every):
         db["roots"] = top
     tail = {}
     for c in codes:
+        if not _OLD_CODE_RE.match(c):        # 새 이름 끝의 -2 는 자식 번호가 아니다(같은 이름의 두 번째)
+            continue
         head, _, last = c.rpartition("-")
         if head and last.isdigit():
             tail[head.upper()] = max(tail.get(head.upper(), 0), int(last))
@@ -753,26 +770,112 @@ def letters(i):
     return s
 
 
+def _by_name(db, ref):
+    """코드명만 준 경우(login-error-fix · 끝의 -2 포함) 그 코드명을 가진 새 이름 이슈들(날짜만 다른 것 포함)."""
+    r = str(ref or "").strip().lower()
+    if not re.match(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$", r):
+        return []
+    return [it for it in db["issues"].values()
+            if re.match(r"^iss-\d{6}-" + re.escape(r) + "$", it["code"].lower())]
+
+
 def find(db, ref):
+    """번호(n · #n · IT-n) · 전체 이름(대소문자 무시 · 옛 글자 번호 포함) · 코드명만(같은 이름이 하나일 때). 없거나 여럿이면 None."""
     r = str(ref or "").strip()
     if not r:
         return None
     m = re.match(r"^(?:#|IT-)?(\d+)$", r, re.I)
     if m:
         return db["issues"].get(str(int(m.group(1))))
-    if _CODE_RE.match(r):
-        up = r.upper()
-        for it in db["issues"].values():
-            if it["code"] == up:
-                return it
-    return None
+    up = r.upper()
+    for it in db["issues"].values():
+        if it["code"].upper() == up:
+            return it
+    hits = _by_name(db, r)
+    return hits[0] if len(hits) == 1 else None
 
 
 def _need(db, ref):
     it = find(db, ref)
     if it is None:
+        hits = _by_name(db, ref)
+        if len(hits) > 1:
+            raise TrackerError("코드명 %r 인 이슈가 %d개입니다: %s. 전체 이름으로 주세요."
+                               % (ref, len(hits), " · ".join("%s 「%s」" % (i["code"], i["title"]) for i in hits)))
         raise TrackerError("그런 이슈가 없습니다: %r" % ref)
     return it
+
+
+# ─── 새 이름 ──────────────────────────────────────────────────
+def _name_error(raw, why):
+    return TrackerError(
+        "이슈 코드명(name)은 영어 소문자 낱말 2~4개를 붙임표로 이은 꼴입니다(예: %s · 첫 낱말은 글자로 시작 · %d자까지). "
+        "%s 받은 값: %r. 제목을 보고 그 꼴로 지어 name 에 다시 주세요(사용자가 이름을 말했으면 그 이름을 그 꼴로)."
+        % (NAME_EXAMPLE, NAME_MAX, why, raw))
+
+
+def normalize_name(raw):
+    """사람·Claude 가 준 코드명 → 맞는 꼴(대소문자 · 밑줄 · 빈칸 · 겹친 붙임표는 고쳐 받음 · ISS-YYMMDD- 를 붙여 주면 뗌).
+    그 밖에 틀린 꼴(낱말 수 · 영어 아닌 글자 · 숫자로 시작 · 너무 김)은 TrackerError(무엇이 틀렸는지 · 예시)."""
+    s = str(raw if raw is not None else "").strip().lower()
+    s = re.sub(r"^iss-\d{6}-", "", s)
+    s = re.sub(r"[\s_]+", "-", s)
+    s = re.sub(r"-{2,}", "-", s).strip("-")
+    if not s:
+        raise _name_error(raw, "비어 있습니다.")
+    if re.search(r"[^a-z0-9-]", s):
+        raise _name_error(raw, "영어 소문자·숫자·붙임표 밖의 글자가 있습니다.")
+    words = s.split("-")
+    if not NAME_WORDS[0] <= len(words) <= NAME_WORDS[1]:
+        raise _name_error(raw, "낱말이 %d개입니다." % len(words))
+    if not words[0][0].isalpha():
+        raise _name_error(raw, "첫 낱말이 숫자로 시작합니다.")
+    if len(s) > NAME_MAX:
+        raise _name_error(raw, "%d자입니다." % len(s))
+    if not _NAME_RE.match(s):
+        raise _name_error(raw, "꼴이 맞지 않습니다.")
+    return s
+
+
+def name_from_text(text, max_words=NAME_WORDS[1]):
+    """글(제목 등) 속 영어·숫자 낱말로 코드명을 짓는다(앞에서부터 4개까지 · 첫 낱말은 글자로 시작하는 것부터 · 32자 안).
+    영어 낱말이 2개보다 적으면 None(지어내지 않는다)."""
+    words = re.findall(r"[a-z0-9]+", str(text or "").lower())
+    while words and not words[0][0].isalpha():
+        words.pop(0)
+    words = words[:max_words]
+    while len(words) > NAME_WORDS[0] and len("-".join(words)) > NAME_MAX:
+        words.pop()
+    if len(words) < NAME_WORDS[0]:
+        return None
+    s = "-".join(words)
+    if len(s) > NAME_MAX:
+        return None
+    return s if _NAME_RE.match(s) else None
+
+
+def pick_name(name, title):
+    """새 이슈의 코드명: 주면 그것(꼴을 고쳐 받거나 거절) · 안 주면 제목의 영어 낱말 2개 이상으로 · 그것도 안 되면 거절."""
+    if name not in (None, ""):
+        return normalize_name(name)
+    got = name_from_text(title)
+    if got:
+        return got
+    raise TrackerError("이슈 코드명(name)이 없습니다. 제목에 영어 낱말이 모자라 지을 수 없습니다. 제목을 보고 영어 소문자 낱말 "
+                       "2~4개를 붙임표로 이은 코드명(예: %s)을 name 에 주세요. 사용자가 이름을 말했으면 그 이름을 씁니다."
+                       % NAME_EXAMPLE)
+
+
+def new_code(db, name, at):
+    """ISS-YYMMDD-코드명(날짜 = 이 맥 현지 날짜). 이미 있는 이름이면(건너뛴 이슈 포함 · 대소문자 무시) 끝에 -2, -3 …"""
+    base = "%s-%s-%s" % (NAME_PREFIX, local_date(at).strftime("%y%m%d"), name)
+    taken = {str(it.get("code") or "").upper() for it in list(db["issues"].values()) + list((db.get("skipped") or {}).values())
+             if isinstance(it, dict)}
+    code, k = base, 1
+    while code.upper() in taken:
+        k += 1
+        code = "%s-%d" % (base, k)
+    return code
 
 
 def kid_index(db):
@@ -822,8 +925,10 @@ def _touch_above(ups, stamp):
         p["t1"] = stamp
 
 
-def new_issue(db, title, at, parent=None, proj=None, later=False, until=None):
-    """→ (이슈, 새로 만들었나). 같은 부모 밑에 같은 제목의 열린 이슈가 있으면 그것을 돌려준다(중복 방지)."""
+def new_issue(db, title, at, parent=None, proj=None, later=False, until=None, name=LEGACY):
+    """→ (이슈, 새로 만들었나). 같은 부모 밑에 같은 제목의 열린 이슈가 있으면 그것을 돌려준다(중복 방지 · 코드명은 안 봄).
+    name: 새 이름의 코드명(→ ISS-YYMMDD-코드명). None 이면 제목의 영어 낱말로 짓고, 못 지으면 거절(아무것도 안 바뀜).
+    name 을 아예 안 주면(기본값 LEGACY) 옛 글자 번호(A · A-1)다 — 시험·옛 자료용. 제품 코드는 name= 을 반드시 준다(시험이 지킴)."""
     t = clean_title(title)
     if not t:
         raise TrackerError("제목이 비었습니다.")
@@ -846,9 +951,12 @@ def new_issue(db, title, at, parent=None, proj=None, later=False, until=None):
             it["t1"] = iso(at)                          # 같은 일을 다시 꺼냄 = 도구로 실제로 다룸(열린 이슈만 여기 온다)
             _touch_above(_open_ancestors(db, it), iso(at))
             return it, False
+    picked = None if name is LEGACY else pick_name(name, t)      # 틀리면 여기서 거절(아직 아무것도 안 바꿈)
     db["seq"] += 1
     n = db["seq"]
-    if pa is None:
+    if picked is not None:
+        code = new_code(db, picked, at)
+    elif pa is None:
         code = letters(db["roots"])
         db["roots"] += 1
     else:
@@ -893,7 +1001,10 @@ def _subtree(db, n):
     return out
 
 
-def _detach(it, at):
+def _detach(db, it, at):
+    p = db["issues"].get(str(it.get("pa"))) if it.get("pa") is not None else None
+    if p is not None:
+        it["dfrom"] = p["code"]   # 옛 부모 이름(새 이름에는 부모가 안 들어 있어 이름에서 읽을 수 없다)
     it["pa"] = None
     it["det"] = iso(at)
     h = it.get("hold")
@@ -923,7 +1034,7 @@ def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, 
             changes.append("서브 %d개 같이 %s" % (len(live), new_st))
         elif live and subs == "detach":
             for d in live:
-                _detach(d, at)
+                _detach(db, d, at)
             changes.append("서브 떼어 냄: " + ", ".join(d["code"] for d in live))
     if title not in (None, ""):
         t = clean_title(title)
@@ -946,13 +1057,28 @@ def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, 
         it["hold"] = {"until": until, "t": stamp}
         changes.append("기다릴 날 " + until)
     if detach and it.get("pa") is not None:
-        _detach(it, at)
+        _detach(db, it, at)
         changes.append("떼어 냄")
     if it["st"] not in CLOSED:          # 열린 이슈만 — 끝난 이슈의 손댄 날은 어떤 길로도 옮기지 않는다(5단계)
         it["t1"] = stamp
     if was_open or it["st"] not in CLOSED:   # 열려 있던(또는 다시 연) 서브를 다룸 = 위 메인도 다룸. 끝난 서브 제목만 고친 것은 아님
         _touch_above(ups, stamp)
     return it, changes
+
+
+def make_mains(store, items, at, proj):
+    """처음 켤 때 제안한 후보를 메인 이슈로 만든다(카드 「예」 · 연결 도구 「예」 둘 다 이것 하나로). items = [(제목, 코드명)].
+    → 만든 것 글 목록 「ISS-… 「제목」」. 코드명이 틀리면 그 후보는 제목에서 다시 짓고, 그래도 안 되면 「first-issue」로 짓는다."""
+    made = []
+    with store.tx() as db:
+        for title, name in items:
+            try:
+                nm = normalize_name(name)
+            except TrackerError:
+                nm = name_from_text(title) or "first-issue"
+            it, created = new_issue(db, title, at, proj=proj, name=nm)
+            made.append("%s 「%s」%s" % (it["code"], it["title"], "" if created else "(이미 있던 이슈)"))
+    return made
 
 
 def touch(db, refs, at):
@@ -1152,8 +1278,13 @@ def _label(st):
 
 
 def detached_from(it):
-    """떼어 낸 이슈의 옛 부모 자리 번호 — 번호는 안 바뀌므로 자리 번호에서 읽는다(A-1 → A)."""
-    if it.get("det") and it.get("pa") is None and "-" in it["code"]:
+    """떼어 낸 이슈의 옛 부모 이름. 떼어 낼 때 적어 둔 dfrom(이 판부터) → 없으면 옛 글자 번호에서 읽는다(A-1 → A).
+    새 이름(ISS-YYMMDD-코드명)에는 부모가 안 들어 있어 이름에서 읽지 않는다."""
+    if not it.get("det") or it.get("pa") is not None:
+        return None
+    if isinstance(it.get("dfrom"), str) and it["dfrom"]:
+        return it["dfrom"]
+    if "-" in it["code"] and _OLD_CODE_RE.match(it["code"]):
         return it["code"].rsplit("-", 1)[0]
     return None
 
@@ -1163,12 +1294,16 @@ def _from(it):
     return " (%s 에서 떼어 냄)" % f if f else ""
 
 
-def _line(it, depth, st, width=44):
+def _line(it, depth, st, width=44, title_min=24):
+    """한 줄: 들여쓰기 + 이름 + 제목. 길면 제목만 자른다 — 이름(ISS-YYMMDD-코드명은 46자까지)은 자르지 않고, 제목은 적어도
+    title_min 자는 남긴다(긴 이름 때문에 제목이 안 보이지 않게)."""
     pad = "  " * depth + ("└ " if depth else "")
-    head = "%s%-6s %s%s" % (pad, it["code"], it["title"], _from(it))
-    if len(head) > width + 20:
-        head = head[:width + 19] + "…"
-    return "%s  [%s]" % (head, _label(st))
+    lead = "%s%-6s " % (pad, it["code"])
+    body = "%s%s" % (it["title"], _from(it))
+    room = max(width + 20 - len(lead), title_min)
+    if len(body) > room:
+        body = body[:room - 1] + "…"
+    return "%s%s  [%s]" % (lead, body, _label(st))
 
 
 START_HINT = ("아직 이슈가 없습니다. Claude 에게 「이슈로 만들어」라고 하거나 /issue-tracker:new <제목> 으로 만드세요.")
@@ -1343,16 +1478,18 @@ WELCOME = ("이슈 추적기가 켜졌습니다. 「이슈로 만들어」라고
 def guide_text(status_mode="tell", tools="mcp"):
     """「파생 제안」 지시문 — 어느 자리(도구 서버 안내·세션 시작·매 턴)에 넣을지는 ISSUE_TRACKER_GUIDE 로 고른다."""
     if tools == "cli":
-        new, upd, lst = ('Bash 로 `issue-tracker new "<제목>"`', 'Bash 로 `issue-tracker set <번호> ...`',
+        new, upd, lst = ('Bash 로 `issue-tracker new "<제목>" --name <코드명>`', 'Bash 로 `issue-tracker set <번호> ...`',
                          "`issue-tracker list`")
-        sub, later = '`issue-tracker new "<제목>" --parent <번호>`', "`--later` 를 붙여"
-        root = '`issue-tracker new "<제목>"`'
+        sub, later = '`issue-tracker new "<제목>" --name <코드명> --parent <번호>`', "`--later` 를 붙여"
+        root = '`issue-tracker new "<제목>" --name <코드명>`'
         close = "`--subs close|detach`"
+        name_arg = "--name"
     else:
         new, upd, lst = "issue_new", "issue_update", "issue_list"
-        sub, later = "issue_new(parent=<번호>)", "later=true 로"
-        root = "issue_new(parent 없이)"
+        sub, later = "issue_new(parent=<번호>, name=<코드명>)", "later=true 로"
+        root = "issue_new(parent 없이, name=<코드명>)"
         close = "subs=close|detach"
+        name_arg = "name"
     status_rule = (
         "사용자가 어떤 이슈가 끝났다(또는 그만둔다)고 분명히 말하면 바로 %s 로 끝남(또는 취소)으로 바꾸고 "
         "「<번호> 끝남으로 바꿨습니다」 한 줄로 알린다. 애매하면 바꾸지 않는다." % upd
@@ -1363,6 +1500,9 @@ def guide_text(status_mode="tell", tools="mcp"):
         "1. 만들기: 사용자가 「이슈로 만들어」(비슷한 말 포함)라고 하면 %s 로 메인 이슈를 만든다. 제목은 20자 안팎으로 네가 "
         "짧게 지어 바로 만들고, 번호와 제목을 한 줄로 알린다. 사용자가 제목을 고치면 %s 로 고친다. "
         "이슈 도구는 직접 부른다. /issue-tracker:… 명령은 사용자가 치는 것이라 Skill 로 부르지 않는다." % (new, upd),
+        "   · 이름: 이슈마다(서브도) %s 에 코드명을 준다. 제목을 보고 영어 소문자 낱말 2~4개를 붙임표로 이어 짓는다"
+        "(예: %s). 사용자가 이름을 말하면 그것을 그 꼴로 쓴다. 번호는 ISS-YYMMDD-코드명으로 붙는다(같은 날 같은 이름이면 끝에 -2). "
+        "이슈를 가리킬 때는 그 번호를 쓰고, 코드명만 써도 같은 이름이 하나면 된다." % (name_arg, NAME_EXAMPLE),
         "2. 파생 제안(사용자가 꺼낸 일만 묻는다): 지금 다루는 이슈가 있을 때, 사용자가 하겠다·해야 한다·챙겨야 한다고 말한 "
         "별개의 일(다른 대상·다른 결과물·마감이 있는 일·나중에 하겠다는 일)이 나오면 답 끝에 한 번만 묻는다.",
         "   · 지금 이슈를 하다가 생긴 일(지금 이슈 때문에 알게 된 일 · 범위가 더 넓어도 여기) → "
@@ -1432,6 +1572,21 @@ def pm_refusal(*starts):
         if pm_folder(s):
             return PM_REFUSAL_TEXT
     return None
+
+
+def desktop(env=None):
+    """Claude 데스크톱 앱(Code 화면)이 띄운 세션인가 — Claude Code 가 훅에 주는 진입점(CLAUDE_CODE_ENTRYPOINT)으로 가른다.
+    2026-12-01 원님 맥 실측: 앱 Code 화면 세션 4개가 모두 claude-desktop. claude-desktop-3p 는 Claude Code 설치본 글자에서 찾은 같은
+    앱의 다른 판 이름(실물 시험 안 함). 앱은 훅의 사람 화면 글(systemMessage)을 「Claude Code 알림」으로 접는다."""
+    env = os.environ if env is None else env
+    return (env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip() in DESKTOP_ENTRIES
+
+
+def desktop_first_line_text(line):
+    """앱에서 첫 화면 한 줄(켜졌습니다 · 잊힘 알림)을 Claude 첫 답 맨 앞에 싣게 하는 지시(앱은 사람 화면 글을 접는다)."""
+    return ("[이슈 추적기 · 첫 답 맨 앞 한 줄] 이 사용자는 Claude 데스크톱 앱을 씁니다. 앱은 세션 시작 알림을 접어서 보여 줍니다. "
+            "당신의 이번 첫 답 맨 앞에 아래 한 줄을 고치지 말고 그대로 한 줄로 보여 주고, 그다음 줄부터 사용자의 말에 답하세요. "
+            "첫 답 뒤로는 이 줄을 다시 꺼내지 마세요.\n" + line)
 
 
 def guide_places(env=None):

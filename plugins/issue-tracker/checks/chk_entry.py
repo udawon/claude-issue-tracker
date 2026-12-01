@@ -124,7 +124,7 @@ class HooksNeverBlock(unittest.TestCase):
         self.assertNotIn("systemMessage", json.loads(p2.stdout or "{}"))
 
     def test_session_start_notice_and_context(self):
-        cli(["new", "오래된 일"], self.data, cwd=self.tmp, ISSUE_TRACKER_NOW="2026-11-01T03:00:00+00:00")
+        cli(["new", "오래된 일", "--name", "old-work"], self.data, cwd=self.tmp, ISSUE_TRACKER_NOW="2026-11-01T03:00:00+00:00")
         p = hook("SessionStart", {"session_id": "s1", "cwd": self.tmp, "source": "startup"}, self.data,
                  ISSUE_TRACKER_GUIDE="start")
         out = json.loads(p.stdout)
@@ -135,7 +135,7 @@ class HooksNeverBlock(unittest.TestCase):
         self.assertIn("오래된 일", ctx)
 
     def test_guide_placement_switch(self):
-        cli(["new", "일"], self.data, cwd=self.tmp)
+        cli(["new", "일", "--name", "some-work"], self.data, cwd=self.tmp)
         p = hook("SessionStart", {"session_id": "s1", "cwd": self.tmp, "source": "startup"}, self.data,
                  ISSUE_TRACKER_GUIDE="turn")
         ctx = json.loads(p.stdout or "{}").get("hookSpecificOutput", {}).get("additionalContext", "")
@@ -156,12 +156,13 @@ class HooksNeverBlock(unittest.TestCase):
             [PY, SERVER], input="\n".join(json.dumps({"jsonrpc": "2.0", "id": i + 1, "method": "tools/call",
                                                       "params": {"name": n, "arguments": a}}) for i, (n, a) in enumerate(args)) + "\n",
             capture_output=True, text=True, env=base_env(self.data, ISSUE_TRACKER_NOW=now, CLAUDE_PROJECT_DIR=self.tmp), timeout=30)
-        talk([("issue_new", {"title": "메인 응대"}), ("issue_new", {"title": "미룬 서브", "parent": "A", "later": True})], day1)
+        talk([("issue_new", {"title": "메인 응대", "name": "main-reply"}),
+              ("issue_new", {"title": "미룬 서브", "parent": "main-reply", "later": True, "name": "held-sub"})], day1)
         for resp in ("[A] 메인", "[A-1] 서브"):
             hook("PostToolUse", {"session_id": "LONG", "cwd": self.tmp, "tool_name": "mcp__plugin_issue-tracker_tracker__issue_new",
                                  "tool_input": {"title": "t", "parent": "A"}, "tool_response": [{"type": "text", "text": resp}]},
                  self.data, ISSUE_TRACKER_NOW=day1)
-        talk([("issue_update", {"code": "A", "status": "끝남", "subs": "detach"})], "2026-11-02T03:00:00+00:00")
+        talk([("issue_update", {"code": "main-reply", "status": "끝남", "subs": "detach"})], "2026-11-02T03:00:00+00:00")
         path = os.path.join(self.data, "issues.json")
         before, ino = load(self.data), os.stat(path).st_ino
         for k in range(3, 33):
@@ -173,11 +174,11 @@ class HooksNeverBlock(unittest.TestCase):
         self.assertEqual(os.stat(path).st_ino, ino)                       # 파일을 다시 쓰지도 않는다
         note = cli(["notice"], self.data, cwd=self.tmp, ISSUE_TRACKER_NOW="2026-12-02T03:00:00+00:00").stdout
         self.assertIn("잊혀진 1", note)
-        self.assertIn("A-1 미룬 서브", note)
+        self.assertIn("held-sub 미룬 서브", note)
 
     def test_turn_reminder_skips_machine_messages(self):
         """매 턴 알림(GUIDE=turn)은 사람이 한 말에만 — 작업 알림·담당 보고에는 넣지 않는다."""
-        cli(["new", "일"], self.data, cwd=self.tmp)
+        cli(["new", "일", "--name", "some-work"], self.data, cwd=self.tmp)
         for prompt in ("<task-notification>끝</task-notification>", "  <agent-message from=x>보고</agent-message>"):
             p = hook("UserPromptSubmit", {"session_id": "s1", "prompt": prompt, "cwd": self.tmp}, self.data,
                      ISSUE_TRACKER_GUIDE="turn")
@@ -187,7 +188,7 @@ class HooksNeverBlock(unittest.TestCase):
         self.assertIn("사용자가 꺼낸 일만", p.stdout)
 
     def test_compact_does_not_repeat_notice(self):
-        cli(["new", "오래된 일"], self.data, cwd=self.tmp, ISSUE_TRACKER_NOW="2026-11-01T03:00:00+00:00")
+        cli(["new", "오래된 일", "--name", "old-work"], self.data, cwd=self.tmp, ISSUE_TRACKER_NOW="2026-11-01T03:00:00+00:00")
         hook("SessionStart", {"session_id": "s0", "cwd": self.tmp, "source": "startup"}, self.data)
         p = hook("SessionStart", {"session_id": "s1", "cwd": self.tmp, "source": "compact"}, self.data)
         out = json.loads(p.stdout or "{}")
@@ -220,8 +221,8 @@ class HooksNeverBlock(unittest.TestCase):
         here = os.path.join(self.tmp, "here-app")
         os.makedirs(other)
         os.makedirs(here)
-        cli(["new", "다른폴더-비밀-제목"], self.data, cwd=other, ISSUE_TRACKER_NOW="2026-11-01T03:00:00+00:00")
-        cli(["new", "이 폴더 일"], self.data, cwd=here)
+        cli(["new", "다른폴더-비밀-제목", "--name", "other-secret"], self.data, cwd=other, ISSUE_TRACKER_NOW="2026-11-01T03:00:00+00:00")
+        cli(["new", "이 폴더 일", "--name", "here-work"], self.data, cwd=here)
         seen_notice = False
         for places in ("mcp", "start", "turn", "start,turn,mcp", "none"):
             p = hook("SessionStart", {"session_id": "s1", "cwd": here, "source": "startup"}, self.data,
@@ -246,7 +247,7 @@ class HooksNeverBlock(unittest.TestCase):
         self.assertNotIn("다른폴더-비밀-제목", srv)
 
     def test_agent_session_start_is_quiet(self):
-        cli(["new", "오래된 일"], self.data, cwd=self.tmp, ISSUE_TRACKER_NOW="2026-11-01T03:00:00+00:00")
+        cli(["new", "오래된 일", "--name", "old-work"], self.data, cwd=self.tmp, ISSUE_TRACKER_NOW="2026-11-01T03:00:00+00:00")
         p = hook("SessionStart", {"session_id": "s1", "cwd": self.tmp, "source": "startup", "agent_type": "Explore"},
                  self.data)
         self.assertEqual(p.stdout.strip(), "")
@@ -301,7 +302,7 @@ class HooksNeverBlock(unittest.TestCase):
         self.assertIn("진짜 이슈", out["systemMessage"])                  # 나머지는 평소대로(잊혀진 알림)
         self.assertIn("진짜 이슈", out["hookSpecificOutput"]["additionalContext"])
         req = lambda i, n, a: json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": n, "arguments": a}})
-        srv = subprocess.run([PY, SERVER], input="\n".join([req(1, "issue_list", {}), req(2, "issue_new", {"title": "새 이슈"}),
+        srv = subprocess.run([PY, SERVER], input="\n".join([req(1, "issue_list", {}), req(2, "issue_new", {"title": "새 이슈", "name": "new-issue"}),
                                                             req(3, "issue_update", {"code": "A", "status": "끝남"})]) + "\n",
                              capture_output=True, text=True, env=base_env(self.data, CLAUDE_PROJECT_DIR="/x/proj"), timeout=30)
         res = [json.loads(l)["result"] for l in srv.stdout.splitlines()]
@@ -441,7 +442,7 @@ class HooksNeverBlock(unittest.TestCase):
         """팀원 배포 준비: pmcc-core 와 함께 켜도 한 폴더에 「이슈」 체계가 둘이 되지 않게 — PM 폴더에서는
         세션 시작·매 턴·도구 서버 안내에서 아무 말도 하지 않는다."""
         pm, other, _ = self.pm_setup()
-        cli(["new", "오래된 일"], self.data, cwd=other, ISSUE_TRACKER_NOW="2026-10-01T03:00:00+00:00")
+        cli(["new", "오래된 일", "--name", "old-work"], self.data, cwd=other, ISSUE_TRACKER_NOW="2026-10-01T03:00:00+00:00")
         for where, quiet in ((pm, True), (os.path.join(pm, "notes"), True), (other, False)):
             os.makedirs(where, exist_ok=True)
             p = hook("SessionStart", {"session_id": "s1", "cwd": where, "source": "startup"}, self.data,
@@ -484,7 +485,7 @@ class HooksNeverBlock(unittest.TestCase):
         """도구 서버 자체가 PM 폴더에서 만들기·바꾸기를 거절한다(훅을 꺼도 · 사람이 /issue-tracker:new 로 불러도 같다 —
         명령도 같은 도구를 부르므로 서버는 둘을 가를 수 없다). 보기(issue_list)는 된다 — 다른 폴더의 잊힌 이슈를 볼 길."""
         pm, other, product = self.pm_setup()
-        cli(["new", "다른 폴더 일"], self.data, cwd=other)
+        cli(["new", "다른 폴더 일", "--name", "other-work"], self.data, cwd=other)
         before = load(self.data)
         init = {"jsonrpc": "2.0", "id": 0, "method": "initialize",
                 "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}
@@ -517,7 +518,7 @@ class HooksNeverBlock(unittest.TestCase):
         self.assertIn("다른 폴더 일", out[1]["result"]["content"][0]["text"])
         self.assertFalse(out[2]["result"].get("isError"))
         for where in (other, product):                                                          # PM 폴더 밖은 그대로
-            out = talk(where, where, call(7, "issue_new", {"title": "여기 일 " + os.path.basename(where)}))
+            out = talk(where, where, call(7, "issue_new", {"title": "여기 일 " + os.path.basename(where), "name": "here-work"}))
             self.assertFalse(out[1]["result"].get("isError"), out[1])
             self.assertIn("만들었습니다", out[1]["result"]["content"][0]["text"])
 
@@ -564,7 +565,8 @@ class ToolServer(unittest.TestCase):
         self.assertEqual(out[0]["result"]["protocolVersion"], "2025-03-26")
         self.assertIn("tools", out[0]["result"]["capabilities"])
         names = sorted(t["name"] for t in out[1]["result"]["tools"])
-        self.assertEqual(names, ["issue_list", "issue_new", "issue_update", "issue_window"])   # issue_window: 맥 이슈 창(2026-12-01)
+        self.assertEqual(names, ["issue_connect", "issue_list", "issue_new", "issue_update", "issue_window"])   # issue_window: 맥 이슈 창 ·
+        # issue_connect: 이 폴더의 이슈를 어디와 이어 볼지 고르기(둘 다 2026-12-01)
         for t in out[1]["result"]["tools"]:
             self.assertEqual(t["inputSchema"]["type"], "object")
 
@@ -576,19 +578,19 @@ class ToolServer(unittest.TestCase):
 
     def test_create_sub_close_flow(self):
         out = self.talk([self.init(),
-                         self.call(1, "issue_new", {"title": "AA 회사 CS 응대"}),
-                         self.call(2, "issue_new", {"title": "말투 보정", "parent": "A", "later": True}),
-                         self.call(3, "issue_update", {"code": "A", "status": "끝남"}),
-                         self.call(4, "issue_update", {"code": "A", "status": "끝남", "subs": "detach"}),
+                         self.call(1, "issue_new", {"title": "AA 회사 CS 응대", "name": "aa-cs-reply"}),
+                         self.call(2, "issue_new", {"title": "말투 보정", "parent": "aa-cs-reply", "later": True, "name": "tone-fix"}),
+                         self.call(3, "issue_update", {"code": "aa-cs-reply", "status": "끝남"}),
+                         self.call(4, "issue_update", {"code": "aa-cs-reply", "status": "끝남", "subs": "detach"}),
                          self.call(5, "issue_list", {})])
         texts = {o["id"]: o["result"]["content"][0]["text"] for o in out if o["id"]}
-        self.assertTrue(texts[1].startswith("[A]"), texts[1])
-        self.assertTrue(texts[2].startswith("[A-1]"))
+        self.assertRegex(texts[1], r"^\[ISS-\d{6}-aa-cs-reply\] ")
+        self.assertRegex(texts[2], r"^\[ISS-\d{6}-tone-fix\] ")         # 서브도 같은 꼴(계층은 부모 칸)
         self.assertTrue(out[3]["result"]["isError"])
         self.assertIn("①", texts[3])
-        self.assertIn("A-1", texts[3])
+        self.assertIn("-tone-fix", texts[3])
         self.assertFalse(out[4]["result"].get("isError"))
-        self.assertIn("A-1", texts[5])
+        self.assertIn("-tone-fix", texts[5])
         db = load(self.data)
         self.assertEqual(db["issues"]["1"]["proj"], "my-project")
         self.assertEqual(db["issues"]["1"]["st"], "끝남")
@@ -601,11 +603,12 @@ class ToolServer(unittest.TestCase):
         work, look = os.path.join(self.tmp, "work"), os.path.join(self.tmp, "look")
         for d in (work, look):
             self.data = d
-            self.talk([self.call(1, "issue_new", {"title": "분기 보고서 작성"})], ISSUE_TRACKER_NOW=day(0))
+            self.talk([self.call(1, "issue_new", {"title": "분기 보고서 작성", "name": "quarter-report"})], ISSUE_TRACKER_NOW=day(0))
         for k in range(1, 9):
             self.data = work
-            self.talk([self.call(1, "issue_new", {"title": "표 %d 고치기" % k, "parent": "A"}),
-                       self.call(2, "issue_update", {"code": "A-%d" % k, "status": "끝남"})], ISSUE_TRACKER_NOW=day(k))
+            self.talk([self.call(1, "issue_new", {"title": "표 %d 고치기" % k, "parent": "quarter-report",
+                                                  "name": "table-fix-%d" % k}),
+                       self.call(2, "issue_update", {"code": "table-fix-%d" % k, "status": "끝남"})], ISSUE_TRACKER_NOW=day(k))
             self.data = look
             self.talk([self.call(1, "issue_list", {}), self.call(2, "issue_list", {"view": True, "all": True})],
                       ISSUE_TRACKER_NOW=day(k))
@@ -615,15 +618,15 @@ class ToolServer(unittest.TestCase):
     def test_tool_says_when_it_set_a_broken_file_aside(self):
         os.makedirs(self.data)
         open(os.path.join(self.data, "issues.json"), "w").write("{깨짐")
-        out = self.talk([self.call(1, "issue_new", {"title": "새 일"})])
+        out = self.talk([self.call(1, "issue_new", {"title": "새 일", "name": "new-work"})])
         text = out[0]["result"]["content"][0]["text"]
         kept = [f for f in os.listdir(self.data) if f.startswith("issues.json.broken")]
         self.assertEqual(len(kept), 1)
-        self.assertTrue(text.startswith("[A]"), text)
+        self.assertTrue(text.startswith("[ISS-"), text)
         self.assertIn(kept[0], text)
 
     def test_list_view_is_the_terminal_tree_for_this_folder(self):
-        out = self.talk([self.call(1, "issue_new", {"title": "메인 일"}),
+        out = self.talk([self.call(1, "issue_new", {"title": "메인 일", "name": "main-work"}),
                          self.call(2, "issue_list", {"view": True}),
                          self.call(3, "issue_list", {"view": True, "all": True})])
         self.assertTrue(out[1]["result"]["content"][0]["text"].startswith("이슈 추적기"))
@@ -633,13 +636,13 @@ class ToolServer(unittest.TestCase):
         out = self.talk([self.init(), "{깨진 줄", {"jsonrpc": "2.0", "id": 7, "method": "no/such"},
                          self.call(8, "no_such_tool", {}), self.call(9, "issue_new", {}),
                          self.call(10, "issue_update", {"code": "Z-9", "status": "끝남"}),
-                         self.call(11, "issue_new", {"title": "살아 있음"})])
+                         self.call(11, "issue_new", {"title": "살아 있음", "name": "still-alive"})])
         by = {o["id"]: o for o in out}
         self.assertEqual(by[7]["error"]["code"], -32601)
         self.assertTrue(by[8]["result"]["isError"] or "error" in by[8])
         self.assertTrue(by[9]["result"]["isError"])
         self.assertTrue(by[10]["result"]["isError"])
-        self.assertTrue(by[11]["result"]["content"][0]["text"].startswith("[A]"))
+        self.assertTrue(by[11]["result"]["content"][0]["text"].startswith("[ISS-"))
 
 
 class TerminalCommand(unittest.TestCase):
@@ -650,19 +653,21 @@ class TerminalCommand(unittest.TestCase):
         os.makedirs(self.cwd)
 
     def test_new_set_view_export(self):
-        self.assertEqual(cli(["new", "메인 일"], self.data, cwd=self.cwd).stdout.split()[0], "[A]")
-        self.assertEqual(cli(["new", "서브 일", "--parent", "A", "--later"], self.data, cwd=self.cwd).returncode, 0)
-        p = cli(["set", "A", "--status", "끝남"], self.data, cwd=self.cwd)
+        self.assertRegex(cli(["new", "메인 일", "--name", "main-work"], self.data, cwd=self.cwd).stdout.split()[0],
+                         r"^\[ISS-\d{6}-main-work\]$")
+        self.assertEqual(cli(["new", "서브 일", "--name", "sub-work", "--parent", "main-work", "--later"], self.data,
+                             cwd=self.cwd).returncode, 0)
+        p = cli(["set", "main-work", "--status", "끝남"], self.data, cwd=self.cwd)
         self.assertEqual(p.returncode, 3)                                  # 고를 것이 있다
         self.assertIn("①", p.stdout + p.stderr)
-        self.assertEqual(cli(["set", "A", "--status", "끝남", "--subs", "close"], self.data, cwd=self.cwd).returncode, 0)
+        self.assertEqual(cli(["set", "main-work", "--status", "끝남", "--subs", "close"], self.data, cwd=self.cwd).returncode, 0)
         view = cli(["view"], self.data, cwd=self.cwd).stdout
         self.assertIn("메인 일", view)
         js = os.path.join(self.tmp, "trees.js")
         jf = os.path.join(self.tmp, "tree.json")
         self.assertEqual(cli(["export", "--js", js, "--json", jf, "--key", "d1129"], self.data).returncode, 0)
         self.assertIn('"d1129"', open(js, encoding="utf-8").read())
-        self.assertEqual(json.load(open(jf, encoding="utf-8"))["finished_trees"][0]["code"], "A")
+        self.assertRegex(json.load(open(jf, encoding="utf-8"))["finished_trees"][0]["code"], r"^ISS-\d{6}-main-work$")
 
     def test_view_on_fresh_install_is_not_empty(self):
         out = cli(["view"], os.path.join(self.tmp, "never-made"), cwd=self.cwd).stdout
@@ -674,9 +679,10 @@ class TerminalCommand(unittest.TestCase):
         pm = os.path.join(self.tmp, "my-pm")
         os.makedirs(os.path.join(pm, ".pmcc"))
         open(os.path.join(pm, ".pmcc", "config.json"), "w").write("{}")
-        self.assertEqual(cli(["new", "다른 폴더 일"], self.data, cwd=self.cwd).returncode, 0)
+        self.assertEqual(cli(["new", "다른 폴더 일", "--name", "other-work"], self.data, cwd=self.cwd).returncode, 0)
         before = load(self.data)
-        for args in (["new", "PM 폴더 일"], ["set", "A", "--status", "끝남"], ["set", "A", "--title", "새 제목"]):
+        for args in (["new", "PM 폴더 일", "--name", "pm-work"], ["set", "other-work", "--status", "끝남"],
+                     ["set", "other-work", "--title", "새 제목"]):
             for cwd, kw in ((pm, {}), (self.cwd, {"CLAUDE_PROJECT_DIR": pm})):
                 p = cli(args, self.data, cwd=cwd, **kw)
                 self.assertEqual(p.returncode, 2, (args, cwd, p.stdout, p.stderr))
@@ -767,7 +773,7 @@ class InstalledLayout(unittest.TestCase):
         data = os.path.join(self.cfg, "plugins", "data", "issue-tracker-claude-issue-tracker")
         base = self.env(root, data)
         # 도구 서버는 세션이 열릴 때 훅과 함께 뜨고 그때 기록 자리를 정한다 — 훅이 파일을 만들기 전이다(옛 판은 여기서 갈렸다)
-        out = self.server_call(root, mcp_server_env(root, base), "issue_new", {"title": "분기 보고서 작성"})
+        out = self.server_call(root, mcp_server_env(root, base), "issue_new", {"title": "분기 보고서 작성", "name": "quarter-report"})
         self.assertIn("만들었습니다", out)
         self.session_start(root, base)
         self.assertEqual(self.data_dirs(), ["issue-tracker-claude-issue-tracker"])          # 한 곳만
@@ -786,15 +792,16 @@ class InstalledLayout(unittest.TestCase):
         root = self.install(os.path.join(self.tmp, "dev", "issue-tracker"))
         data = os.path.join(self.cfg, "plugins", "data", "issue-tracker-inline")
         base = self.env(root, data)
-        self.server_call(root, mcp_server_env(root, base), "issue_new", {"title": "개발판 일"})
+        self.server_call(root, mcp_server_env(root, base), "issue_new", {"title": "개발판 일", "name": "dev-work"})
         self.session_start(root, base)
         self.assertEqual(self.data_dirs(), ["issue-tracker-inline"])
         self.assertIn("개발판 일", self.terminal(root, ["view"], base).stdout)
 
     def seed(self, name, titles, now="2026-11-10T03:00:00+00:00"):
         d = os.path.join(self.cfg, "plugins", "data", name)
-        for t in titles:
-            p = subprocess.run([PY, CLI, "new", t], capture_output=True, text=True, cwd=self.work, timeout=30,
+        for k, t in enumerate(titles, 1):
+            p = subprocess.run([PY, CLI, "new", t, "--name", "seed-work-%d" % k], capture_output=True, text=True, cwd=self.work,
+                               timeout=30,
                                env=base_env(d, ISSUE_TRACKER_NOW=now))
             self.assertEqual(p.returncode, 0, p.stderr)
         return d
@@ -953,7 +960,7 @@ class PluginFiles(unittest.TestCase):
         이제 명령은 도구 서버로만 일하고, 모델이 Skill 로 먼저 부르지 않게 사용자 전용으로 둔다."""
         d = os.path.join(PLUGIN, "commands")
         files = sorted(f for f in os.listdir(d) if f.endswith(".md"))
-        self.assertEqual(files, ["issues.md", "new.md", "window.md"])
+        self.assertEqual(files, ["connect.md", "issues.md", "new.md", "window.md"])
         for f in files:
             src = open(os.path.join(d, f), encoding="utf-8").read()
             head = src.split("---", 2)[1]

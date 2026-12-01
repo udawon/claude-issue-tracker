@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """issue-tracker 터미널 명령 — 사람이 터미널에서 보거나, Claude 가 Bash 로 부르는 길(ⓑ). python3.9 호환.
 
-  issue-tracker new "<제목>" [--parent A] [--later] [--until YYYY-MM-DD]
+  issue-tracker new "<제목>" [--name <코드명>] [--parent <번호>] [--later] [--until YYYY-MM-DD]
+                                                  # 번호 = ISS-YYMMDD-<코드명>(영어 소문자 낱말 2~4개 · 예 login-error-fix)
+                                                  # --name 이 없으면 제목의 영어 낱말로 짓고, 못 지으면 종료 2(만들지 않음)
   issue-tracker set <번호> [--status 진행|보류|끝남|취소] [--title ...] [--subs close|detach] [--detach] [--until ...]
   issue-tracker list [--all]                      # Claude 용 짧은 목록(이 폴더)
   issue-tracker view [--all] [--here]             # 사람이 보는 한 화면(모든 폴더 · --here 면 이 폴더만)
@@ -48,6 +50,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd")
     a = sub.add_parser("new")
     a.add_argument("title", nargs="+")
+    a.add_argument("--name")
     a.add_argument("--parent")
     a.add_argument("--later", action="store_true")
     a.add_argument("--until")
@@ -105,7 +108,7 @@ def main(argv=None):
         if ns.cmd == "new":
             with store.tx() as db:
                 it, created = ic.new_issue(db, " ".join(ns.title), at, parent=ns.parent, proj=proj, later=ns.later,
-                                           until=ns.until)
+                                           until=ns.until, name=ns.name)
                 snap = dict(it)
             if created:
                 try:                      # 이 폴더 카드가 답을 기다리는 중이면 「여기서 적었다」 표시(도구 서버와 같음)
@@ -168,6 +171,9 @@ def main(argv=None):
         return 3
     except ic.TrackerError as e:
         print(str(e), file=sys.stderr)
+        if ns.cmd == "new" and "코드명(name)" in str(e):   # 터미널에서는 name 을 --name 으로 준다
+            print('터미널에서는 --name 으로 줍니다. 예: issue-tracker new "%s" --name %s' % (" ".join(ns.title), ic.NAME_EXAMPLE),
+                  file=sys.stderr)
         return 2
     return 0
 

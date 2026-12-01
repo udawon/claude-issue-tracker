@@ -35,6 +35,7 @@ import subprocess
 import time
 
 import registry
+import issues_core as ic          # registry 가 lib 를 경로에 올린다
 from connectors import LABELS, md_folder, todo_file
 
 MD_DIRS = ("issues", "docs/issues", ".issues", "tasks", "docs/tasks", "backlog", ".github/issues")
@@ -216,6 +217,26 @@ def hide_secrets(text):
     return _SECRET_LONG.sub(lambda m: HIDDEN if _random_looking(m.group(0)) else m.group(0), text)
 
 
+def candidate_name(c):
+    """제안 후보 → 새 이슈 코드명(ISS-YYMMDD-<이것>). 어디서 왔는지로 짓는다: 브랜치 = 브랜치 이름 낱말 + branch ·
+    커밋 묶음 = 묶음 이름 + work · TODO·FIXME = code-todo-cleanup · README 할 일 = 제목의 영어 낱말(없으면 readme-todo) ·
+    옛 판이 저장해 둔 후보(어디서 왔는지 모름) = 제목의 영어 낱말(없으면 first-issue). 언제나 맞는 꼴을 돌려준다."""
+    src, title = c.get("src"), str(c.get("title") or "")
+    words = [w[:20] for w in re.findall(r"[a-z0-9]+", str(c.get("word") or "").lower())][:3]
+    if src in ("branch", "group"):
+        tail = "branch" if src == "branch" else "work"
+        cand = words + [tail] if words and words[0][0].isalpha() else [tail] + words
+        got = "-".join(cand)
+    elif src == "todo":
+        got = "code-todo-cleanup"
+    else:
+        got = ic.name_from_text(title) or ("readme-todo" if src == "readme" else "first-issue")
+    try:
+        return ic.normalize_name(got)
+    except ic.TrackerError:
+        return ic.name_from_text(got) or "first-issue"
+
+
 def _pm_root(start):
     d = os.path.realpath(start)
     for _ in range(64):
@@ -350,7 +371,7 @@ def proposal(root, today, probe=None):
         name, when, subj = (ln.split("\t") + ["", ""])[:3]
         if name and name != default and name not in merged:
             items.append({"title": "「%s」 브랜치 마무리" % name, "why": "아직 합치지 않은 브랜치 · 마지막 커밋 %s 「%s」" % (when, subj),
-                          "when": when})
+                          "when": when, "src": "branch", "word": name})
     readme = os.path.join(root, "README.md")
     if os.path.isfile(readme):
         try:
@@ -359,7 +380,7 @@ def proposal(root, today, probe=None):
             for ln in readme_lines:
                 mm = re.match(r"^\s*[-*]\s+\[ \]\s+(.+?)\s*$", ln)
                 if mm and sum(1 for i in items if i["why"].startswith("README")) < 2:
-                    items.append({"title": mm.group(1), "why": "README 에 체크 안 된 할 일", "when": None})
+                    items.append({"title": mm.group(1), "why": "README 에 체크 안 된 할 일", "when": None, "src": "readme"})
         except (OSError, UnicodeDecodeError):
             pass
     since = (dt.date.fromisoformat(today) - dt.timedelta(days=14)).isoformat()
@@ -373,17 +394,21 @@ def proposal(root, today, probe=None):
             groups.setdefault(g, []).append((when, subj))
     for g, rows in sorted(groups.items(), key=lambda kv: max(r[0] for r in kv[1]), reverse=True)[:2]:
         items.append({"title": "%s 작업 이어서" % g, "why": "최근 2주 커밋 %d개 · 마지막 %s 「%s」" % (len(rows), rows[0][0], rows[0][1]),
-                      "when": rows[0][0]})
+                      "when": rows[0][0], "src": "group", "word": g})
     # ★맥 git grep -E 는 \b 를 모른다(2026-11-30 실측 rc 1 · 0건) → -w 로 낱말 경계
     todo = _git(root, "grep", "-n", "-I", "-w", "-E", "TODO|FIXME", probe=probe) or ""
     spots = [ln for ln in todo.splitlines() if ln.strip()]
     if spots:
         first = spots[0].split(":", 2)
         ex = "%s:%s" % (first[0], first[1]) if len(first) >= 2 else spots[0][:40]
-        items.append({"title": "코드에 남은 할 일 표시 정리 (TODO·FIXME %d곳)" % len(spots), "why": "예: %s" % ex, "when": None})
+        items.append({"title": "코드에 남은 할 일 표시 정리 (TODO·FIXME %d곳)" % len(spots), "why": "예: %s" % ex, "when": None,
+                      "src": "todo"})
     seen, out = set(), []
     for i in items:
         i["title"], i["why"] = hide_secrets(i["title"]), hide_secrets(i["why"])
+        if i.get("word"):
+            i["word"] = hide_secrets(i["word"])
+        i["name"] = candidate_name(i)                 # 코드명은 가린 뒤의 글에서 짓는다(가린 값이 이름으로 새지 않게)
         if i["title"] not in seen:
             seen.add(i["title"])
             out.append(i)
@@ -428,9 +453,12 @@ def options(r):
     opts = [{"kind": c["kind"], "cfg": c["cfg"],
              "label": "%s (%s). %s" % (c["label"], c["evidence"],
                                          "고르시면 그때 GitHub 에서 읽어 옵니다(읽기만)" if c["kind"] == "github_issues"
-                                         else "읽기만 합니다")} for c in avail]
-    opts.append({"kind": "plugin_store", "cfg": {}, "label": "이 컴퓨터에만 따로 적기 (이슈 추적기 기록)"})
-    opts.append({"kind": "later", "cfg": {}, "label": "나중에 (그동안은 %d번처럼 이 컴퓨터에 적습니다)" % (len(opts))})
+                                         else "읽기만 합니다"),
+             "short": "%s(%s)" % (c["label"], c["evidence"])} for c in avail]
+    opts.append({"kind": "plugin_store", "cfg": {}, "label": "이 컴퓨터에만 따로 적기 (이슈 추적기 기록)",
+                 "short": "이 컴퓨터에만 따로 적기"})
+    opts.append({"kind": "later", "cfg": {}, "label": "나중에 (그동안은 %d번처럼 이 컴퓨터에 적습니다)" % (len(opts)),
+                 "short": "나중에"})
     return opts
 
 
@@ -491,7 +519,7 @@ def _context(mode, card):
         tail = "사용자가 번호로 답하면 이슈 추적기가 알아서 연결합니다."
     else:
         tail = ("사용자가 「예」라고 하면 이슈 추적기가 알아서 만듭니다. 「고쳐서 …」라고 하면 고친 목록대로 issue_new 도구로 "
-                "한 건씩 만드세요(메인 이슈로 · 사용자가 말한 대로만).")
+                "한 건씩 만드세요(메인 이슈로 · 이름(name)은 제목을 보고 영어 낱말로 · 사용자가 말한 대로만).")
     return "%s %s\n\n%s" % (head, tail, card)
 
 
@@ -507,26 +535,110 @@ def _fold_text(last):
             "시킨 일만 하세요." % what)
 
 
+# ─── 데스크톱 앱: 질문은 Claude 가 첫 답 끝에 · 답은 issue_connect 도구로 ───────────
+# 앱은 사람이 첫 말을 보내는 순간 세션을 시작하고(카드가 첫 말과 같은 초에 떠 첫 말이 답으로 먹혔다), 훅의 사람 화면 글을
+# 「Claude Code 알림」으로 접는다(2026-12-01 원님 맥 실측). 그래서 앱에서는 카드를 화면에 띄우지 않고 Claude 에게 넘기며,
+# 「다음 말 하나가 답」 판정을 하지 않는다. 사람이 답하면 몇 번째 말이든 Claude 가 issue_connect 로 저장한다.
+VIA_TOOL, VIA_HOOK = "tool", "hook"
+
+
+def ask_via(env):
+    """이 세션에서 카드 답을 누가 받나: 데스크톱 앱 = 도구(issue_connect) · 그 밖(터미널) = 훅(다음 말 하나)."""
+    return VIA_TOOL if ic.desktop(env) else VIA_HOOK
+
+
+def _short(o):
+    return o.get("short") or o.get("label") or ""
+
+
+def desk_question(mode, items, again=False, have=False, store_no=None):
+    """앱에서 Claude 가 첫 답 끝에 붙일 질문(사람이 읽는 쉬운 말). items = 묻는 카드는 선택지(dict) 목록 · 제안 카드는 후보 목록."""
+    lines = []
+    if mode == "ask":
+        cands = [o for o in items if o.get("kind") not in ("plugin_store", "later")]
+        if len(cands) == 1:
+            lines.append("이 폴더에서 일을 적어 둔 곳을 찾았습니다: %s. 이슈를 거기와 이어서 보여 드릴까요? "
+                         "(예 / 아니요, 이 컴퓨터에만 적기 / 나중에)" % _short(cands[0]))
+        else:
+            lines.append("이 폴더에서 일을 적어 둔 곳을 찾았습니다. 이슈를 어디와 이어서 보여 드릴까요? 번호로 답해 주세요.")
+            for i, o in enumerate(items, 1):
+                lines.append("  %d) %s" % (i, _short(o)))
+        if have and store_no:
+            lines.append("이 폴더 이름으로 이미 적힌 이슈가 있습니다. 다른 곳을 고르시면 그 이슈는 지우지 않고 목록에 남지만, "
+                         "이 폴더에서는 바꿀 수 없습니다.")
+    elif mode == "propose":
+        lines.append("이 폴더에는 일을 이슈로 나눠 적는 곳이 아직 없습니다. 최근 작업을 보니 지금 하시는 일이 %d가지로 보입니다."
+                     % len(items))
+        for i, c in enumerate(items, 1):
+            lines.append("  %d. %s: %s" % (i, c.get("title"), c.get("why")))
+        lines.append("이 %d가지를 이 컴퓨터에 이슈로 적어 둘까요? 적어 두면 오래 손대지 않은 일을 알려 드립니다. "
+                     "(예 / 고쳐서 (예: 「고쳐서 2번 빼고」) / 나중에)" % len(items))
+    if again:
+        lines.append("지난번에 답이 없어 한 번 더 여쭙니다. 이번에도 답이 없으면 이 컴퓨터에 적고 다시 묻지 않습니다"
+                     "(나중에 /issue-tracker:connect 로 고를 수 있습니다).")
+    return "\n".join(lines)
+
+
+def _desk_map(mode, items):
+    if mode == "propose":
+        return ("「예」 → choice=\"yes\" · 「나중에」 → choice=\"later\" · 「고쳐서 …」 → 사용자 말대로 고친 목록을 issue_new 로 한 건씩 "
+                "메인 이슈로 만들고(name 포함) issue_connect(choice=\"edit\") 를 한 번 부른다.")
+    cands = [o for o in items if o.get("kind") not in ("plugin_store", "later")]
+    store_no = _store_no(items) or len(items) - 1
+    if len(cands) == 1:
+        return ("「예」 → choice=\"1\" · 「아니요」나 「이 컴퓨터에만」 → choice=\"%d\" · 「나중에」 → choice=\"later\"." % store_no)
+    return "번호로 답하면 → choice=\"그 번호\" · 「나중에」 → choice=\"later\"."
+
+
+def desk_context(mode, items, question):
+    """앱에서 Claude 에게 넘기는 지시(질문 + 답을 도구로 저장하는 법 + 폴더를 훑지 말라)."""
+    return "\n".join([
+        "[이슈 추적기 · 처음 연 폴더 · 데스크톱 앱] 이 사용자는 Claude 데스크톱 앱을 씁니다. 앱은 세션 시작 알림을 접어서 보여 주므로 "
+        "아래 질문은 당신이 전합니다.",
+        "· 지금 사용자가 한 말에 먼저 답하고, 첫 답 맨 끝에 아래 「질문:」 글을 한 번만 붙이세요. 쉬운 말로 조금 다듬어도 되지만 "
+        "찾은 곳 이름과 번호·선택지는 그대로 둡니다.",
+        "· 사용자가 이 질문에 답하면(몇 번째 말이든) issue_connect 도구를 한 번 부르고, 도구가 돌려준 글을 한 줄로 알리세요. "
+        + _desk_map(mode, items),
+        "· 사용자가 다른 이야기를 하면 다시 묻지 마세요(답이 없으면 다음에 새로 여는 세션에서 한 번 더 묻습니다). 사용자 대신 고르지 "
+        "마세요.",
+        "· 이 폴더를 따로 열어 보거나 훑지 마세요. 아래 찾은 곳은 이슈 추적기가 파일 이름과 git 기록으로 찾은 것이고, 질문의 근거는 "
+        "이것뿐입니다.",
+        "· 답을 받기 전에 만드는 이슈는 이 컴퓨터의 이슈 추적기 기록에 적힙니다(잃는 것 없음).",
+        "",
+        "질문:",
+        question,
+    ])
+
+
+def _desk_shown(mode, p, again, have):
+    items = (p.get("options") or []) if mode == "ask" else (p.get("candidates") or [])
+    q = desk_question(mode, items, again=again, have=have, store_no=_store_no(p.get("options") or []))
+    return desk_context(mode, items, q)
+
+
 # ─── 흐름 ──────────────────────────────────────────────────────
 def _headless(env):
     return (env.get("CLAUDE_CODE_ENTRYPOINT") or "") in HEADLESS and env.get("ISSUE_TRACKER_TEST_AS_HUMAN") != "1"
 
 
-def _show_again(data_dir, root, p, session_id, now, have=False):
-    """앞 세션에 답 없이 지나간 카드를 이 세션에 한 번 더 보인다(찾기는 다시 안 함 · git 0). 그 사이 맡은 체계가 생겼으면 그쪽에 연결."""
+def _show_again(data_dir, root, p, session_id, now, have=False, via=VIA_HOOK):
+    """앞 세션에 답 없이 지나간 카드를 이 세션에 한 번 더 보인다(찾기는 다시 안 함 · git 0). 그 사이 맡은 체계가 생겼으면 그쪽에 연결.
+    via: 이 세션이 앱이면(tool) 카드를 화면에 안 띄우고 Claude 에게 질문으로 넘긴다 · 터미널이면(hook) 지금처럼 카드."""
     own = owned_of(root)
     if own:
         conn = registry.save_connection(data_dir, root, {"kind": own["kind"], "cfg": own["cfg"], "how": "auto", "at": now})
         return {"system": None, "context": None, "conn": conn, "mode": "owned"}
     pend = {k: v for k, v in p.items() if k != "folded"}
-    pend.update(session=session_id, shown=2, at=now)
+    pend.update(session=session_id, shown=2, at=now, via=via)
     if p["mode"] == "propose":            # 저장해 둔 후보를 다시 가린다(옛 판 9add7ea 가 안 가리고 둔 카드 · 재검증 발견 5)
         pend["candidates"] = [dict(c, title=hide_secrets(str(c.get("title") or "")), why=hide_secrets(str(c.get("why") or "")))
                               for c in p.get("candidates") or [] if isinstance(c, dict)]
-    items = [o.get("label", "") for o in p.get("options") or []] if p["mode"] == "ask" else pend["candidates"]
-    card = _card(p["mode"], items, again=True, have=have, store_no=_store_no(p.get("options") or []))
     conn = registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "pending", "pending": pend,
                                                      "at": now})
+    if via == VIA_TOOL:
+        return {"system": None, "context": _desk_shown(p["mode"], pend, True, have), "conn": conn, "mode": p["mode"]}
+    items = [o.get("label", "") for o in p.get("options") or []] if p["mode"] == "ask" else pend["candidates"]
+    card = _card(p["mode"], items, again=True, have=have, store_no=_store_no(p.get("options") or []))
     return {"system": card, "context": _context(p["mode"], card), "conn": conn, "mode": p["mode"]}
 
 
@@ -578,7 +690,7 @@ def session_start(data_dir, folder, env, session_id, now=None, tracked=False, so
             conn = registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "tracked", "at": now})
             return {"system": None, "context": None, "conn": conn, "mode": "tracked"}
         if isinstance(shown, int) and shown < 2 and p.get("mode") in ("ask", "propose"):
-            return _show_again(data_dir, root, p, session_id, now, have)    # 다음 세션에 한 번 더(반증 2회차 B-1)
+            return _show_again(data_dir, root, p, session_id, now, have, ask_via(env))    # 다음 세션에 한 번 더(반증 2회차 B-1)
         conn = registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "unanswered",
                                                          "at": now})
         return {"system": None, "context": None, "conn": conn}
@@ -605,14 +717,17 @@ def session_start(data_dir, folder, env, session_id, now=None, tracked=False, so
         how = "tracked" if tracked else "default"
         conn = registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": how, "at": now})
         return {"system": None, "context": None, "conn": conn, "mode": "tracked" if tracked else "silent"}
-    card = card_text(r, have)
-    pend = {"session": session_id, "mode": r["mode"], "at": now, "shown": 1, "wrote_only": True}
+    via = ask_via(env)
+    pend = {"session": session_id, "mode": r["mode"], "at": now, "shown": 1, "wrote_only": True, "via": via}
     if r["mode"] == "ask":
-        pend["options"] = [{"kind": o["kind"], "cfg": o["cfg"], "label": o["label"]} for o in options(r)]
+        pend["options"] = [{"kind": o["kind"], "cfg": o["cfg"], "label": o["label"], "short": o["short"]} for o in options(r)]
     else:
         pend["candidates"] = r["proposal"]["candidates"]
     conn = registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "pending",
                                                      "pending": pend, "at": now})
+    if via == VIA_TOOL:                   # 앱: 화면 카드 없음 · Claude 가 첫 답 끝에 묻고 답은 issue_connect 로
+        return {"system": None, "context": _desk_shown(r["mode"], pend, False, have), "conn": conn, "mode": r["mode"]}
+    card = card_text(r, have)
     return {"system": card, "context": context_text(r, card), "conn": conn, "mode": r["mode"]}
 
 
@@ -686,7 +801,7 @@ def user_prompt(data_dir, folder, env, session_id, prompt, now=None, creator=Non
     if not conn or conn.get("how") != "pending" or (conn.get("pending") or {}).get("session") != session_id:
         return {"context": None, "created": []}
     p = conn["pending"]
-    if not human or p.get("folded"):
+    if not human or p.get("folded") or p.get("via") == VIA_TOOL:   # 앱에서 띄운 질문은 훅이 답을 받지 않는다(도구가 받는다)
         return {"context": None, "created": []}
     ans = _answer(data_dir, root, p, prompt, now, creator)
     if ans:
@@ -721,9 +836,10 @@ def _answer(data_dir, root, p, prompt, now, creator):
         label = LABELS.get(kind, kind) if kind != "plugin_store" else "이 컴퓨터의 이슈 추적기 기록"
         return {"context": "[이슈 추적기] 사용자가 고른 대로 이 폴더를 「%s」에 연결했습니다. 이 폴더의 이슈는 이제 그곳에서 읽습니다. "
                            "사용자에게 한 줄로만 알리세요." % label, "created": []}
-    titles = [hide_secrets(str(c.get("title") or "")) for c in p.get("candidates") or [] if isinstance(c, dict)]  # 한 번 더 가림
+    items = _cand_items(p)
+    titles = [t for t, _ in items]
     if said_as == "yes":
-        made = creator(data_dir, registry.folder_name(root), titles, now) if creator else []   # 만드는 일은 issues_core 하나(훅이 넘김)
+        made = creator(data_dir, registry.folder_name(root), items, now) if creator else []   # 만드는 일은 issues_core 하나(훅이 넘김)
         registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "proposed-yes", "at": now})
         return {"context": "[이슈 추적기] 사용자가 「예」라고 해서 메인 이슈 %d개를 만들었습니다: %s. 사용자에게 한 줄로 알리세요."
                            % (len(made), " · ".join(made)), "created": made}
@@ -736,6 +852,190 @@ def _answer(data_dir, root, p, prompt, now, creator):
         # 「고쳐서 …」 꼴만 받는다(재검증 결함 1: 전에는 「고쳐」·「수정」으로 시작하는 평소 작업 요청까지 답으로 먹어 카드가 닫혔다)
         registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "edited", "at": now})
         return {"context": "[이슈 추적기] 사용자가 후보를 고쳐서 만들라고 했습니다. 제안한 후보: %s. 사용자 말대로 고친 목록을 "
-                           "issue_new 도구로 한 건씩 메인 이슈로 만들고, 만든 것을 한 줄로 알리세요."
+                           "issue_new 도구로 한 건씩 메인 이슈로 만들고(이름(name)은 제목을 보고 영어 낱말로), 만든 것을 한 줄로 알리세요."
                            % " / ".join("%d. %s" % (i, t) for i, t in enumerate(titles, 1)), "created": []}
     return None
+
+
+def _cand_items(p):
+    """제안 카드 후보 → [(제목, 코드명)]. 제목은 한 번 더 가리고(옛 판 카드), 코드명은 저장해 둔 것(없으면 가린 글에서 다시 짓는다)."""
+    out = []
+    for c in p.get("candidates") or []:
+        if not isinstance(c, dict):
+            continue
+        c2 = dict(c, title=hide_secrets(str(c.get("title") or "")), word=hide_secrets(str(c.get("word") or "")))
+        try:
+            nm = ic.normalize_name(c.get("name")) if c.get("name") else candidate_name(c2)
+        except ic.TrackerError:
+            nm = candidate_name(c2)
+        out.append((c2["title"], nm))
+    return out
+
+
+# ─── 연결 도구(issue_connect) · 명령 /issue-tracker:connect ──────────────────
+_LATER_WORDS = ("later", "skip", "no", "n")
+_YES_WORDS = ("yes", "y", "ok", "okay")
+_EDIT_WORDS = ("edit",)
+_HERE_WORDS = ("here", "local", "this", "this-computer", "이 컴퓨터", "이 컴퓨터에만", "이 컴퓨터에", "이 컴퓨터에만 적기")
+
+
+def _choice(raw):
+    """도구에 온 choice → ("num", n) · ("yes",) · ("later",) · ("edit",) · ("here",) · None(모름)."""
+    c = re.sub(r"\s+", " ", str(raw or "")).strip()
+    low = c.lower()
+    if low in _LATER_WORDS:
+        return ("later", None)
+    if low in _YES_WORDS:
+        return ("yes", None)
+    if low in _EDIT_WORDS or c.startswith(EDIT_PREFIX):
+        return ("edit", None)
+    if low in _HERE_WORDS or re.sub(r"[\s.!~]+$", "", c) in _HERE_WORDS:
+        return ("here", None)
+    r = _reply(c)
+    if r:
+        return r
+    return None
+
+
+def _now_text(conn):
+    if not conn:
+        return "아직 정하지 않았습니다(이 컴퓨터의 이슈 추적기 기록에 적는 중)"
+    if conn.get("how") == "pending":
+        return "아직 정하지 않았습니다(답을 기다리는 중 · 그동안은 이 컴퓨터의 이슈 추적기 기록에 적음)"
+    kind = conn.get("kind")
+    if kind in (None, "plugin_store"):
+        return "이 컴퓨터의 이슈 추적기 기록"
+    return LABELS.get(kind, kind)
+
+
+def _list_text(name, conn, mode, opts, cands, folder):
+    head = ["이슈 추적기 · 이 폴더(%s)의 이슈를 어디와 이어서 볼지 고릅니다." % name,
+            "지금: " + _now_text(conn) + ("(%s)" % _where(conn, folder) if conn and conn.get("kind") not in (None, "plugin_store")
+                                          and conn.get("how") != "pending" else "")]
+    if mode == "propose":
+        head.append("이 폴더에는 일을 이슈로 나눠 적는 곳이 없습니다. 최근 작업에서 뽑은 이슈 후보입니다:")
+        head += ["  %d. %s: %s" % (i, c.get("title"), c.get("why")) for i, c in enumerate(cands, 1)]
+        head.append("이 후보를 이 컴퓨터에 이슈로 적으려면 /issue-tracker:connect 예 · 적지 않으려면 /issue-tracker:connect 나중에 · "
+                    "고쳐서 적으려면 Claude 에게 「고쳐서 2번 빼고」처럼 말합니다.")
+        return "\n".join(head)
+    if not [o for o in opts if o.get("kind") not in ("plugin_store", "later")]:
+        head.append("이 폴더에서 일을 적어 둔 곳(이슈 폴더 · 할 일 파일 · GitHub 이슈)을 찾지 못했습니다.")
+    head += ["  %d) %s" % (i, o.get("label") or o.get("short") or o.get("kind")) for i, o in enumerate(opts, 1)]
+    head.append("고르려면 /issue-tracker:connect <번호> (예: /issue-tracker:connect 1)")
+    return "\n".join(head)
+
+
+def _where(conn, folder):
+    try:
+        import connected as CN
+        return CN.where_text(conn, folder)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _how(conn, folder):
+    try:
+        import connected as CN
+        return CN.how_text(conn, folder)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _written_here(data_dir, name):
+    """이 추적기 기록에 이 폴더 이름으로 적힌 열린 이슈(다른 곳을 고르면 이 폴더에서는 못 바꾸게 되는 것)."""
+    try:
+        db = ic.Store(data_dir).load()
+    except Exception:  # noqa: BLE001
+        return []
+    return sorted((it for it in db["issues"].values() if it.get("proj") == name and it["st"] not in ic.CLOSED),
+                  key=lambda i: i["n"])
+
+
+def connect(data_dir, folder, env, choice=None, now=None, make=None):
+    """issue_connect 도구와 /issue-tracker:connect 명령의 본체 → (됐나, 사람에게 보일 글).
+    choice 없음 = 고를 곳 목록만(아무것도 안 씀). 고를 곳은 답을 기다리는 카드가 있으면 그 카드 그대로, 없으면 지금 다시 찾는다
+    (파일 이름과 git 기록만 · 네트워크 0 · 폴더 내용을 훑지 않는다). 연결한 폴더도 다시 고를 수 있다(연결을 바꾸는 길).
+    PM 폴더·PM 이슈 파일·Mindshare 가 맡은 폴더는 바꾸지 않는다(그 체계의 약속 그대로). make([(제목, 코드명)]) = 제안 「예」로 만들기."""
+    now = now or time.time()
+    root = registry.project_root(folder)
+    name = registry.folder_name(root)
+    own = owned_of(folder) or owned_of(root)
+    if own:
+        ensure_owned(data_dir, root, now)
+        return False, ("이슈 추적기: 이 폴더(%s)는 「%s」가 맡고 있어 연결을 바꾸지 않습니다. 이슈는 그곳 방식으로 적습니다. "
+                       "보기는 /issue-tracker:issues 로 됩니다." % (name, own["label"]))
+    conn = registry.get_connection(data_dir, root)
+    pend = conn.get("pending") if isinstance(conn, dict) and conn.get("how") == "pending" else None
+    # 이미 정한 폴더(답 없이 넘어간 것 빼고): 제안은 처음 연결할 때 한 번이라 다시 내지 않고, 「나중에」도 뜻이 없어 뺀다(자기 검토 2026-12-01)
+    decided = isinstance(conn, dict) and conn.get("how") not in (None, "pending", "unanswered")
+    if isinstance(pend, dict) and pend.get("mode") in ("ask", "propose"):
+        mode, opts, cands = pend["mode"], list(pend.get("options") or []), list(pend.get("candidates") or [])
+    else:
+        r = discover(root, env)
+        mode = "propose" if r.get("mode") == "propose" and not decided else "ask"
+        opts = [o for o in options(dict(r, candidates=r.get("candidates") or [])) if not (decided and o["kind"] == "later")] \
+            if mode == "ask" else []
+        cands = ((r.get("proposal") or {}).get("candidates") or []) if mode == "propose" else []
+    if mode == "ask" and not opts:
+        opts = [{"kind": "plugin_store", "cfg": {}, "label": "이 컴퓨터에만 따로 적기 (이슈 추적기 기록)",
+                 "short": "이 컴퓨터에만 따로 적기"}]
+    if choice in (None, "") or not str(choice).strip():
+        return True, _list_text(name, conn, mode, opts, cands, root)
+    got = _choice(choice)
+    listing = _list_text(name, conn, mode, opts, cands, root)
+    if got is None:
+        return False, "이슈 추적기: 고른 값 %r 을 알아듣지 못했습니다. 번호나 예 · 나중에로 주세요.\n%s" % (choice, listing)
+    kind, n = got
+    base = {"cfg": {}, "at": now, "via": VIA_TOOL}
+    if mode == "propose":
+        if kind == "yes":
+            made = make(_cand_items({"candidates": cands})) if make else []
+            registry.save_connection(data_dir, root, dict(base, kind="plugin_store", how="proposed-yes"))
+            return True, ("이슈 추적기: 이 폴더(%s)의 이슈 %d개를 이 컴퓨터에 적었습니다: %s. 앞으로 이 폴더의 이슈는 이 컴퓨터의 "
+                          "이슈 추적기 기록에 적습니다." % (name, len(made), " · ".join(made)))
+        if kind == "later":
+            registry.save_connection(data_dir, root, dict(base, kind="plugin_store", how="declined"))
+            return True, ("이슈 추적기: 후보는 적지 않았습니다. 이 폴더는 이 컴퓨터의 이슈 추적기 기록에 적고 다시 묻지 않습니다"
+                          "(나중에 바꾸려면 /issue-tracker:connect).")
+        if kind == "edit":
+            registry.save_connection(data_dir, root, dict(base, kind="plugin_store", how="edited"))
+            return True, ("이슈 추적기: 고쳐서 적기로 했습니다. 제안한 후보: %s. 사용자 말대로 고친 목록을 issue_new 로 한 건씩 메인 "
+                          "이슈로 만드세요(이름(name)은 제목을 보고 영어 낱말로). 다시 묻지 않습니다."
+                          % " / ".join("%d. %s" % (i, c.get("title")) for i, c in enumerate(cands, 1)))
+        return False, "이슈 추적기: 이 질문은 예 · 고쳐서 · 나중에로 답합니다.\n" + listing
+    pick = None
+    if kind == "num" and 1 <= n <= len(opts):
+        pick = opts[n - 1]
+    elif kind == "yes":
+        pick = opts[0]
+    elif kind == "later":
+        pick = {"kind": "later"}
+    elif kind == "here":
+        pick = next((o for o in opts if o.get("kind") == "plugin_store"), {"kind": "plugin_store", "cfg": {}})
+    if pick is None:
+        why = "그런 번호가 없습니다" if kind == "num" else "이 질문에는 그 답이 없습니다"
+        return False, "이슈 추적기: %s(%s). 아래에서 고르세요.\n%s" % (why, choice, listing)
+    if pick.get("kind") == "later":
+        registry.save_connection(data_dir, root, dict(base, kind="plugin_store", how="declined"))
+        return True, ("이슈 추적기: 알겠습니다. 이 폴더(%s)는 이 컴퓨터의 이슈 추적기 기록에 적고 다시 묻지 않습니다"
+                      "(나중에 바꾸려면 /issue-tracker:connect)." % name)
+    if pick.get("kind") == "plugin_store":
+        registry.save_connection(data_dir, root, dict(base, kind="plugin_store", how="asked"))
+        return True, ("이슈 추적기: 이 폴더(%s)의 이슈는 이 컴퓨터의 이슈 추적기 기록에 적습니다. 「이슈로 만들어」라고 하면 만듭니다."
+                      % name)
+    saved = registry.save_connection(data_dir, root, dict(base, kind=pick["kind"], cfg=pick.get("cfg") or {}, how="asked"))
+    label = LABELS.get(pick["kind"], pick["kind"])
+    text = ("이슈 추적기: 이 폴더(%s)를 「%s」(%s)와 이었습니다. 이제 이 폴더의 이슈는 그곳에서 읽습니다(읽기만). "
+            "이 폴더에서 새 일은 이렇게 적습니다: %s." % (name, label, _where(saved, root), _how(saved, root)))
+    mine = _written_here(data_dir, name)
+    if mine:
+        text += (" 이 폴더 이름으로 이 컴퓨터에 이미 적힌 이슈 %d개(%s)는 지우지 않고 목록과 잊힘 알림에 남지만, 이 폴더에서는 바꿀 수 "
+                 "없습니다(끝내기 포함). 그 이슈를 이어 적으려면 /issue-tracker:connect 로 「이 컴퓨터에만 따로 적기」를 고릅니다."
+                 % (len(mine), " · ".join(i["code"] for i in mine[:5]) + (" 외" if len(mine) > 5 else "")))
+    if pick["kind"] == "github_issues":
+        try:
+            import connected as CN
+            CN.maybe_refresh(data_dir)             # 그 저장소 이슈를 뒤에서 받아 둔다(읽기만 · 기다리지 않음)
+        except Exception:  # noqa: BLE001
+            pass
+    return True, text

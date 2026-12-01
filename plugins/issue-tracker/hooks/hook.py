@@ -2,6 +2,9 @@
 """issue-tracker 훅 — 어떤 경우에도 종료 0 이고, 훅이 깨져도 사용자 작업을 막지 않는다. python3.9 호환 · 표준 라이브러리만.
 막는 것은 하나뿐: PM 폴더 · 다른 곳에 연결된 폴더에서 이 추적기로 이슈를 만들거나 바꾸는 도구 호출(아래 PreToolUse).
 
+  데스크톱 앱(진입점 claude-desktop · 2026-12-01): 앱은 사람 화면 글을 접고 첫 말과 함께 세션을 연다. 그래서 연결 카드는 화면에 안
+                      띄우고 Claude 에게 질문으로 넘기며(답은 Claude 가 issue_connect 로 · 훅은 답을 안 받음), 처음 안내·잊힘 알림
+                      한 줄은 Claude 첫 답 맨 앞에 싣게 넘긴다(사람 화면 글도 그대로). 그 밖의 진입점(터미널)은 아래 그대로.
   SessionStart      : 첫 줄 알림(systemMessage · 사용자 화면용). 첫 줄은 언제나 잊혀진·잊혀져가는 이슈 알림 자리다.
                       그다음 처음 안내(설치 뒤 한 번) · 처음 켠 폴더의 연결 카드(lib/connect/onboard · 고를 것이 있을 때 한 번 · 새로 연 세션만) ·
                       저장 파일이 깨졌으면 원본 자리 /
@@ -39,6 +42,13 @@ sys.path.insert(0, os.path.join(LIB, "connect"))
 
 def out(obj):
     sys.stdout.write(json.dumps(obj, ensure_ascii=False))
+
+
+# 자동 허용할 때 남기는 까닭(도구마다 실제로 하는 일 그대로 · 반증 2026-12-01: 창을 띄우는 도구에 「기록만 바꿈」이라 적혀 있었다)
+ALLOW_WHY = {"": "이슈 추적기 자기 도구(이 컴퓨터 안 기록만 바꿈)",
+             "issue_list": "이슈 추적기 자기 도구(이 컴퓨터 안 기록을 읽기만 함)",
+             "issue_window": "이슈 추적기 자기 도구(맥 이슈 창만 띄움 · 기록은 안 바꿈)",
+             "issue_connect": "이슈 추적기 자기 도구(이 폴더를 어디와 이어 볼지 이 컴퓨터 안 연결 기억만 바꿈)"}
 
 
 def own_tool(name):
@@ -121,7 +131,11 @@ def main():
     if event == "PreToolUse":
         name = p.get("tool_name")
         if own_tool(name):
-            refusal = write_refusal()
+            short = name[len(ic.TOOL_PREFIX):]
+            if short == "issue_connect":  # 연결 고르기: 연결한 폴더에서도 바꿀 수 있어야 한다(그게 이 도구의 일) · PM 폴더만 평소 승인 창
+                refusal = ic.pm_refusal(env.get("CLAUDE_PROJECT_DIR"), cwd)
+            else:
+                refusal = write_refusal()
             if refusal:                   # PM 폴더·다른 곳에 연결된 폴더: 만들기·바꾸기는 거절(까닭이 모델에게 간다), 보기는 평소 승인 창
                 if name[len(ic.TOOL_PREFIX):] in ic.WRITE_TOOLS:
                     out({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -133,7 +147,7 @@ def main():
                 out({"systemMessage": why})
                 return
             out({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
-                                        "permissionDecisionReason": "이슈 추적기 자기 도구(이 컴퓨터 안 기록만 바꿈)"}})
+                                        "permissionDecisionReason": ALLOW_WHY.get(name[len(ic.TOOL_PREFIX):], ALLOW_WHY[""])}})
         return
 
     win, why_no_window = _connect("window_launch"), None
@@ -153,14 +167,10 @@ def main():
     store = ic.Store(data_dir)
     proj = ic.proj_name(cwd)
 
-    def creator(_data_dir, pj, titles, _now):
-        """연결 카드에 「예」: 제안한 후보를 이 컴퓨터 기록에 메인 이슈로 만든다(issues_core 하나로 · 저장소에는 파일을 안 만든다)."""
-        made = []
-        with store.tx() as db:
-            for t in titles:
-                it, _ = ic.new_issue(db, t, at, proj=pj)
-                made.append("%s 「%s」" % (it["code"], it["title"]))
-        return made
+    def creator(_data_dir, pj, items, _now):
+        """연결 카드에 「예」: 제안한 후보를 이 컴퓨터 기록에 메인 이슈로 만든다(issues_core 하나로 · 저장소에는 파일을 안 만든다).
+        items = [(제목, 코드명)] → 이름은 ISS-YYMMDD-코드명(코드명은 후보가 어디서 왔는지로 지은 것 · onboard.candidate_name)."""
+        return ic.make_mains(store, items, at, pj)
 
     if event == "SessionStart":
         card_system = card_context = None
@@ -170,8 +180,8 @@ def main():
                 tracked = any(it.get("proj") in names for it in store.load()["issues"].values() if isinstance(it, dict))
                 ob_res = ob.session_start(data_dir, project_dir, env, p.get("session_id"), tracked=tracked,
                                           source=p.get("source"))     # compact 는 횟수·카드 없음(반증 2회차 D-1)
-                if ob_res and ob_res.get("system"):
-                    card_system, card_context = ob_res["system"], ob_res.get("context")
+                if ob_res and (ob_res.get("system") or ob_res.get("context")):   # 앱은 화면 카드 없이 Claude 에게 넘길 글만 있다
+                    card_system, card_context = ob_res.get("system"), ob_res.get("context")
             except Exception:  # noqa: BLE001
                 card_system = card_context = None
         hc = here_conn()
@@ -274,6 +284,12 @@ def main():
         if card_context:
             hso = res.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart", "additionalContext": ""})
             hso["additionalContext"] = (card_context + "\n\n" + hso.get("additionalContext", "")).strip()
+        first = ic.WELCOME if welcomed else (head[0] if head else None)
+        if first and ic.desktop(env) and p.get("source") != "compact":
+            # 데스크톱 앱은 사람 화면 글(systemMessage)을 「Claude Code 알림」으로 접는다(2026-12-01 실측) → 처음 안내·잊힘 알림
+            # 한 줄을 Claude 첫 답 맨 앞에 싣게 넘긴다(사람 화면 글은 그대로 둔다). 둘 다 없으면 아무 말도 안 한다
+            hso = res.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart", "additionalContext": ""})
+            hso["additionalContext"] = (ic.desktop_first_line_text(first) + "\n\n" + hso.get("additionalContext", "")).strip()
         if res:
             out(res)
         return

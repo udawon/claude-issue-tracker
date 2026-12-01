@@ -24,20 +24,23 @@ PROTO_DEFAULT = "2025-06-18"
 
 TOOLS = [
     {"name": "issue_new",
-     "description": "이슈 하나를 만든다. parent 를 주면 그 이슈의 서브가 된다(서브의 서브 = 엑스트라). "
+     "description": "이슈 하나를 만든다. 번호는 ISS-YYMMDD-<name> 으로 붙는다(이 컴퓨터 날짜 · 같은 날 같은 name 이면 끝에 -2). "
+                    "parent 를 주면 그 이슈의 서브가 된다(서브의 서브 = 엑스트라 · 계층은 번호가 아니라 부모로 이어진다). "
                     "later=true 면 보류(나중에)로 만든다. until=YYYY-MM-DD 면 그날까지 보류.",
      "inputSchema": {"type": "object", "properties": {
          "title": {"type": "string", "description": "짧은 제목(20자 안팎)"},
-         "parent": {"type": "string", "description": "부모 이슈 번호(예: A, A-1)"},
+         "name": {"type": "string", "description": "코드명: 제목을 보고 지은 영어 소문자 낱말 2~4개를 붙임표로(예: login-error-fix · "
+                                                   "32자까지 · 첫 낱말은 글자로 시작). 사용자가 이름을 말하면 그것을 그 꼴로"},
+         "parent": {"type": "string", "description": "부모 이슈 번호(예: ISS-261201-login-error-fix · 코드명만 써도 같은 이름이 하나면 됨)"},
          "later": {"type": "boolean", "description": "나중에 할 일이면 true(보류)"},
          "until": {"type": "string", "description": "보류를 풀 날짜 YYYY-MM-DD(선택)"}},
-         "required": ["title"]}},
+         "required": ["title", "name"]}},
     {"name": "issue_update",
      "description": "이슈의 상태(진행·보류·끝남·취소)나 제목을 바꾼다. 진행 중인 서브가 있는 이슈를 끝내려면 "
                     "subs 로 close(같이 끝냄) 또는 detach(떼어 냄)를 줘야 한다. 없으면 고를 것을 알려 준다. "
-                    "detach=true 면 이 이슈만 부모에서 떼어 홑 이슈로 올린다.",
+                    "detach=true 면 이 이슈만 부모에서 떼어 홑 이슈로 올린다. 번호(이름)는 바뀌지 않는다.",
      "inputSchema": {"type": "object", "properties": {
-         "code": {"type": "string", "description": "이슈 번호(예: A-1)"},
+         "code": {"type": "string", "description": "이슈 번호(예: ISS-261201-login-error-fix · 코드명만 써도 같은 이름이 하나면 됨)"},
          "status": {"type": "string", "enum": ["진행", "보류", "끝남", "취소"]},
          "title": {"type": "string"},
          "subs": {"type": "string", "enum": ["close", "detach"]},
@@ -52,6 +55,14 @@ TOOLS = [
      "description": "맥 이슈 창(늘 위에 뜨는 작은 창)을 띄운다. 이미 떠 있으면 앞으로 꺼낸다. 사용자가 /issue-tracker:window 로 "
                     "청할 때만 쓴다. 맥이 아니면 안내 한 줄만 돌려준다. 이슈 기록은 바꾸지 않는다.",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "issue_connect",
+     "description": "이 폴더의 이슈를 어디와 이어서 볼지 저장한다(이슈 폴더 · 할 일 파일 · GitHub 이슈 · 이 컴퓨터 기록). "
+                    "이슈 추적기가 첫 답 끝에 물어 달라고 한 질문에 사용자가 답했을 때, 또는 사용자가 /issue-tracker:connect 로 "
+                    "청할 때만 쓴다. 사용자가 고른 것만 그대로 주고 대신 고르지 않는다. choice 없이 부르면 고를 곳 목록만 돌려준다"
+                    "(아무것도 안 바꿈). 고를 곳은 이슈 추적기가 찾은 것이라 폴더를 따로 훑을 필요가 없다.",
+     "inputSchema": {"type": "object", "properties": {
+         "choice": {"type": "string", "description": "사용자가 고른 것: 번호(\"1\") · \"yes\"(예) · \"later\"(나중에) · "
+                                                     "\"here\"(이 컴퓨터에만) · \"edit\"(제안을 고쳐서 적음). 비우면 목록"}}}},
 ]
 
 
@@ -125,9 +136,10 @@ def run_tool_inner(store, name, args, at, pj):
         if refusal:
             raise ic.TrackerError(refusal)
     if name == "issue_new":
-        with store.tx() as db:
+        with store.tx() as db:             # 이름: name(틀리면 거절 · 없으면 제목의 영어 낱말 2개 이상으로, 그것도 없으면 거절) → ISS-YYMMDD-코드명
             it, created = ic.new_issue(db, args.get("title"), at, parent=args.get("parent") or None, proj=pj,
-                                       later=bool(args.get("later")), until=args.get("until") or None)
+                                       later=bool(args.get("later")), until=args.get("until") or None,
+                                       name=args.get("name") or None)
             snap = dict(it)
         if created:
             try:                          # 이 폴더 카드가 답을 기다리는 중이면 「여기서 적었다」 표시(같은 이름 다른 폴더와 가름)
@@ -151,6 +163,16 @@ def run_tool_inner(store, name, args, at, pj):
         import window_launch as WL        # 늦은 import — 창 부분이 깨져도 나머지 도구는 돈다
         code, text = WL.launch(store.dir, os.environ.get("CLAUDE_PROJECT_DIR") or here() or os.path.expanduser("~"))
         if code:
+            raise ic.TrackerError(text)
+        return text
+    if name == "issue_connect":           # 연결 고르기: 연결 기억(connections.json)만 바꾼다 · PM 폴더·맡은 폴더는 거절(onboard.connect)
+        import onboard as OB              # 늦은 import — 연결 부분이 깨져도 나머지 도구는 돈다
+        folder = os.environ.get("CLAUDE_PROJECT_DIR") or here()
+        if not folder:
+            raise ic.TrackerError("이슈 추적기: 이 세션의 폴더를 알 수 없어 연결을 고를 수 없습니다.")
+        ok, text = OB.connect(store.dir, folder, os.environ, choice=args.get("choice"),
+                              make=lambda items: ic.make_mains(store, items, at, registry.folder_name(registry.project_root(folder))))
+        if not ok:
             raise ic.TrackerError(text)
         return text
     if name == "issue_list":

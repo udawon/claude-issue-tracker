@@ -314,7 +314,8 @@ class HookFlow(HookBase):
         for k, it in db["issues"].items():
             self.assertTrue(ic.usable_issue(k, it), it)                       # issues_core 가 만든 온전한 이슈
             self.assertEqual((it["proj"], it["pa"], it["st"]), ("plain", None, ic.ST_RUN))
-        self.assertEqual(sorted(i["code"] for i in db["issues"].values())[0], "A")
+        for it in db["issues"].values():                                     # 새 이름 ISS-YYMMDD-코드명(2026-12-01)
+            self.assertRegex(it["code"], r"^ISS-\d{6}-[a-z][a-z0-9]*(-[a-z0-9]+)+$")
         self.assertEqual((sorted(os.listdir(plain)), F.git(plain, "status", "--porcelain")), (files_before, status_before))
         self.assertEqual(oct(os.stat(os.path.join(self.data, "issues.json")).st_mode & 0o777), "0o600")
 
@@ -483,9 +484,12 @@ class CardAnswerScope(unittest.TestCase):
         F.md_folder(self.md)
         self.made = []
 
-    def creator(self, _data, _pj, titles, _now):
-        self.made.append(list(titles))
-        return ["A 「%s」" % titles[0]]
+    def creator(self, _data, _pj, items, _now):
+        titles = [t for t, _ in items]                    # 훅이 넘기는 꼴: [(제목, 코드명)] (이름 규칙 2026-12-01)
+        for _, nm in items:
+            ic.normalize_name(nm)                         # 코드명은 언제나 맞는 꼴
+        self.made.append(titles)
+        return ["ISS-261201-x 「%s」" % titles[0]]
 
     def how(self, folder):
         return registry.get_connection(self.data, folder)["how"]
@@ -584,9 +588,12 @@ class CardReplyWords(unittest.TestCase):
         self.waiting = {f: registry.get_connection(self.data, f) for f in (self.plain, self.md)}
         self.assertEqual([c["how"] for c in self.waiting.values()], ["pending", "pending"])
 
-    def creator(self, _data, _pj, titles, _now):
-        self.made.append(list(titles))
-        return ["A 「%s」" % titles[0]]
+    def creator(self, _data, _pj, items, _now):
+        titles = [t for t, _ in items]                    # 훅이 넘기는 꼴: [(제목, 코드명)] (이름 규칙 2026-12-01)
+        for _, nm in items:
+            ic.normalize_name(nm)                         # 코드명은 언제나 맞는 꼴
+        self.made.append(titles)
+        return ["ISS-261201-x 「%s」" % titles[0]]
 
     def say(self, folder, text):
         """카드를 막 띄운 상태로 되돌린 뒤 첫 말 하나를 넣는다(표본마다 같은 출발점)."""
@@ -672,9 +679,12 @@ class CardWindow(unittest.TestCase):
         F.md_folder(self.md)
         self.made = []
 
-    def creator(self, _data, _pj, titles, _now):
-        self.made.append(list(titles))
-        return ["A 「%s」" % titles[0]]
+    def creator(self, _data, _pj, items, _now):
+        titles = [t for t, _ in items]                    # 훅이 넘기는 꼴: [(제목, 코드명)] (이름 규칙 2026-12-01)
+        for _, nm in items:
+            ic.normalize_name(nm)                         # 코드명은 언제나 맞는 꼴
+        self.made.append(titles)
+        return ["ISS-261201-x 「%s」" % titles[0]]
 
     def start(self, folder, sid, data=None, **kw):
         return onboard.session_start(data or self.data, folder, self.env, sid, now=1.0, **kw)
@@ -1327,9 +1337,12 @@ class FreshSessionsOnly(HookBase):
                      "CLAUDE_CODE_ENTRYPOINT": "cli"}
         self.made = []
 
-    def creator(self, _data, _pj, titles, _now):
-        self.made.append(list(titles))
-        return ["A 「%s」" % titles[0]]
+    def creator(self, _data, _pj, items, _now):
+        titles = [t for t, _ in items]                    # 훅이 넘기는 꼴: [(제목, 코드명)] (이름 규칙 2026-12-01)
+        for _, nm in items:
+            ic.normalize_name(nm)                         # 코드명은 언제나 맞는 꼴
+        self.made.append(titles)
+        return ["ISS-261201-x 「%s」" % titles[0]]
 
     def ob_start(self, folder, sid, source="startup", data=None):
         return onboard.session_start(data or self.data, folder, self.env_, sid, now=1.0, source=source)
@@ -1423,7 +1436,8 @@ class SameNameFolders(HookBase):
         return {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}
 
     def tool_new(self, folder, title):
-        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "issue_new", "arguments": {"title": title}}}
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "issue_new", "arguments": {"title": title, "name": "made-here"}}}
         p = subprocess.run([PY, SERVER], input="\n".join(json.dumps(m, ensure_ascii=False) for m in (self.init_call(), call)) + "\n",
                            capture_output=True, text=True, env=self.env(folder), cwd=folder, timeout=30)
         out = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
@@ -1459,7 +1473,7 @@ class SameNameFolders(HookBase):
     def test_issue_made_here_through_the_terminal_while_the_card_waits_is_remembered(self):
         one, _ = self.two_apps()
         self.hook_start(one, "s1")
-        p = subprocess.run([PY, CLI, "new", "터미널에서 적은 일"], capture_output=True, text=True, env=self.env(one), cwd=one,
+        p = subprocess.run([PY, CLI, "new", "터미널에서 적은 일", "--name", "terminal-work"], capture_output=True, text=True, env=self.env(one), cwd=one,
                            timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(registry.get_connection(self.data, one)["pending"].get("wrote"))
@@ -1487,7 +1501,7 @@ class ResumedIssues(HookBase):
         return [(o["result"]["content"][0]["text"], o["result"]["isError"]) for o in out[1:]]
 
     def tool_new(self, folder, title):
-        text, err = self.server(folder, ("issue_new", {"title": title}))[0]
+        text, err = self.server(folder, ("issue_new", {"title": title, "name": "made-here"}))[0]
         self.assertIn("만들었습니다", text)
         return text
 
