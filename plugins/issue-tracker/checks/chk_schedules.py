@@ -777,5 +777,126 @@ class IssueLine(unittest.TestCase):
         self.assertNotIn("(r.issue?' · '+r.issue:'')", block)
         self.assertIn(".wsched .sk3", src)
 
+
+# ─── 반증 1회차 수리(S1~S4 · 발견 3) ─────────────────────────────────
+def wake(data, prompt, at, delay_min=5, sid=SID, stop=False):
+    """ScheduleWakeup 뒤 훅 — 응답 모양은 2026-12-01 격리 실측 그대로({scheduledFor: 밀리초, clampedDelaySeconds, wasClamped})."""
+    target = (at + dt.timedelta(minutes=delay_min)).replace(second=0, microsecond=0)
+    inp = {"stop": True} if stop else {"delaySeconds": delay_min * 60, "reason": "다시 보기", "prompt": prompt}
+    res = {"scheduledFor": 0, "clampedDelaySeconds": 0, "wasClamped": False, "stopped": True} if stop else \
+        {"scheduledFor": int(target.timestamp() * 1000), "clampedDelaySeconds": delay_min * 60, "wasClamped": False}
+    S().post_tool(data, {"session_id": sid, "cwd": "/w/app", "tool_name": "ScheduleWakeup", "tool_input": inp, "tool_response": res},
+                  env={}, at=at, pid=0)
+    return target
+
+
+def hm(t):
+    """다시 깨우기가 턴 끝 목록에 실리는 식(깨어날 시각의 이 컴퓨터 시·분 · 실측 「4 19 * * *」)."""
+    loc = t.astimezone()
+    return "%d %d * * *" % (loc.minute, loc.hour)
+
+
+def stop(data, crons, at, sid=SID, **extra):
+    p = {"session_id": sid, "cwd": "/w/app"}
+    if crons is not MISSING:
+        p["session_crons"] = crons
+    p.update(extra)
+    S().on_stop(data, p, env={}, at=at, pid=0)
+
+
+MISSING = object()
+WAKE = "/loop 빌드 상태 다시 보기"
+
+
+class WakeupAtTurnEnd(Base):
+    """반증 S1: 다시 깨우기는 턴을 끝내고 기다리는 기능이다. 턴 끝 목록(session_crons)에 실제로 실린다(2026-12-01 격리 실측:
+    {"id": "be473b21", "schedule": "4 19 * * *", "recurring": false, "prompt": 다시 깨우기 글}) → 그 번호와 잇는다."""
+
+    def test_wakeup_in_the_turn_end_list_keeps_running_as_one_row(self):
+        t = wake(self.data, WAKE, T0)
+        self.alive_session()
+        stop(self.data, [{"id": "be473b21", "schedule": hm(t), "recurring": False, "prompt": WAKE}], T0 + dt.timedelta(seconds=5))
+        r = rows(self.data, T0 + dt.timedelta(seconds=6), _start=ALIVE)
+        self.assertEqual([(x["state"], x["when"]) for x in r], [("도는 중", "스스로 다시 깨우기")])
+        self.assertTrue(r[0]["next"])
+
+    def test_long_wakeup_prompt_cut_in_the_list_is_matched_by_its_time(self):
+        long = WAKE + " " + "가" * 1200
+        t = wake(self.data, long, T0)
+        self.alive_session()
+        cut = long[:1000] + "… [+%d chars]" % (len(long) - 1000)          # 실행 파일 2.1.332: 턴 끝 목록의 글은 1000자에서 자름
+        stop(self.data, [{"id": "be473b22", "schedule": hm(t), "recurring": False, "prompt": cut}], T0 + dt.timedelta(seconds=5))
+        self.assertEqual([x["state"] for x in rows(self.data, T0 + dt.timedelta(seconds=6), _start=ALIVE)], ["도는 중"])
+
+    def test_rearm_keeps_one_row_and_follows_the_new_number(self):
+        t = wake(self.data, WAKE, T0)
+        self.alive_session()
+        stop(self.data, [{"id": "aaaa0001", "schedule": hm(t), "recurring": False, "prompt": WAKE}], T0 + dt.timedelta(seconds=5))
+        self.assertTrue(S().on_prompt(self.data, {"session_id": SID, "prompt": WAKE}, env={}, at=t, pid=0))   # 깨어남
+        t2 = wake(self.data, WAKE, t + dt.timedelta(seconds=20))                                              # 다시 걺
+        stop(self.data, [{"id": "aaaa0002", "schedule": hm(t2), "recurring": False, "prompt": WAKE}], t + dt.timedelta(seconds=30))
+        r = rows(self.data, t + dt.timedelta(seconds=31), _start=ALIVE)
+        self.assertEqual([x["state"] for x in r], ["도는 중"])
+        self.assertTrue(r[0]["last"])
+
+    def test_not_rearmed_after_waking_ends_and_cancelled_before_time_ends(self):
+        t = wake(self.data, WAKE, T0)
+        self.alive_session()
+        stop(self.data, [{"id": "aaaa0001", "schedule": hm(t), "recurring": False, "prompt": WAKE}], T0 + dt.timedelta(seconds=5))
+        S().on_prompt(self.data, {"session_id": SID, "prompt": WAKE}, env={}, at=t, pid=0)
+        stop(self.data, [], t + dt.timedelta(seconds=30))                    # 실측: 깨어난 뒤 다시 안 걸면 목록에서 빠진다
+        r = rows(self.data, t + dt.timedelta(seconds=31), _start=ALIVE)
+        self.assertEqual(r[0]["state"], "끝남")
+        self.assertIn("다시 걸지 않음", r[0]["why"])
+        other = "other-session-0001"
+        t3 = wake(self.data, "/loop 큐 길이 다시 보기", T0, sid=other)
+        stop(self.data, [], T0 + dt.timedelta(minutes=1), sid=other)        # 깨어날 시각 전에 목록에서 빠짐 = 취소
+        r = [x for x in rows(self.data, T0 + dt.timedelta(minutes=1), _start=ALIVE) if "길이 다시" in x["title"]]
+        self.assertEqual((r[0]["state"], "취소" in r[0]["why"]), ("끝남", True))
+        self.assertTrue(t3 > T0)
+
+    def test_closed_session_says_it_resumes_only_before_the_wake_time(self):
+        """실행 파일 2.1.332: 다시 열 때 깨어날 시각이 아직 안 지난 다시 깨우기는 다시 건다(re-armed pending wakeup after resume)."""
+        t = wake(self.data, WAKE, T0, delay_min=30)
+        self.alive_session()
+        stop(self.data, [{"id": "aaaa0001", "schedule": hm(t), "recurring": False, "prompt": WAKE}], T0 + dt.timedelta(seconds=5))
+        r = rows(self.data, T0 + dt.timedelta(minutes=1), _start=DEAD)[0]
+        self.assertEqual(r["state"], "멈춤")
+        self.assertIn("전에 다시 열면 이어짐", r["why"])
+        r = rows(self.data, T0 + dt.timedelta(hours=1), _start=DEAD)[0]
+        self.assertIn("안 깸", r["why"])
+
+    def test_a_wakeup_that_did_not_arm_makes_no_row(self):
+        """실행 파일 2.1.332: 걸지 못하면 응답이 scheduledFor 0 이다 → 줄을 만들지 않는다(1970년 시각의 줄이 「끝남」으로 뜨지 않게)."""
+        n = S().post_tool(self.data, {"session_id": SID, "cwd": "/w/app", "tool_name": "ScheduleWakeup",
+                                      "tool_input": {"delaySeconds": 300, "reason": "다시 보기", "prompt": WAKE},
+                                      "tool_response": {"scheduledFor": 0, "clampedDelaySeconds": 0, "wasClamped": False}},
+                          env={}, at=T0, pid=0)
+        self.assertIsNone(n)
+        self.assertEqual(rows(self.data, T0, _start=ALIVE), [])
+
+    def test_wakeup_does_not_add_a_second_cron_row(self):
+        t = wake(self.data, WAKE, T0)
+        stop(self.data, [{"id": "be473b21", "schedule": hm(t), "recurring": False, "prompt": WAKE}], T0 + dt.timedelta(seconds=5))
+        with open(os.path.join(self.data, "schedules.json"), encoding="utf-8") as fh:
+            items = json.load(fh)["items"]
+        self.assertEqual(sorted(it.get("tool") for it in items.values()), ["ScheduleWakeup"])
+
+
+class TurnEndListShape(Base):
+    """반증 S4: 턴 끝 입력에 예약 목록 칸이 없거나 null 이거나 모양이 다르면 맞추지 않는다(「칸 없음」 ≠ 「빈 목록」).
+    2.1.332 는 예약이 없어도 빈 목록을 보낸다(반증 실측 · 2026-12-01 격리 실측)."""
+
+    def test_missing_null_or_odd_list_leaves_running_rows_alone(self):
+        create(self.data, "aaaa1111", REC_PROMPT, "*/10 * * * *", pid=0)
+        self.alive_session()
+        for odd in (MISSING, None, "x", {"id": "aaaa1111"}, [{"jobId": "aaaa1111"}], [{"id": 5}], ["aaaa1111"]):
+            stop(self.data, odd, T0 + dt.timedelta(minutes=1))
+            self.assertEqual(rows(self.data, T0 + dt.timedelta(minutes=2), _start=ALIVE)[0]["state"], "도는 중", repr(odd))
+        stop(self.data, [], T0 + dt.timedelta(minutes=3))                    # 진짜 빈 목록이면 맞춘다
+        r = rows(self.data, T0 + dt.timedelta(minutes=4), _start=ALIVE)[0]
+        self.assertEqual((r["state"], r["why"]), ("끝남", "지움"))
+
+
 if __name__ == "__main__":
     unittest.main()

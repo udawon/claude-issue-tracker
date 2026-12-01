@@ -7,7 +7,8 @@ Claude 를 통해 걸어 둔 예약을 한곳에 모아 예약마다 ⓐ 지금 
 종류            잡는 길(2026-12-01 실측 · claude 2.1.332)                     「살아 있나」
   session 세션 예약  PostToolUse: CronCreate·CronDelete·ScheduleWakeup·CronList     건 세션의 claude 프로세스(번호 + 시작 시각)가 살아 있나.
                      Stop: session_crons(그 세션의 진짜 목록 · 매 턴)                  닫혔으면 「멈춤」 — 다시 열면(--resume) 만료 전 예약은 같은
-                     UserPromptSubmit: 발화 = 예약 글과 똑같은 말(머리표 없음)          번호로 되살아난다(실측) · ScheduleWakeup 은 안 되살아남(문서)
+                     UserPromptSubmit: 발화 = 예약 글과 똑같은 말(머리표 없음)          번호로 되살아난다(실측) · ScheduleWakeup 은 깨어날 시각 전에
+                     ScheduleWakeup 도 session_crons 에 실린다(실측 · 번호는 새로 뽑음)  다시 열면 다시 걸린다(실행 파일 글자 · 실물 미검증)
   cloud 클라우드 예약 PostToolUse: RemoteTrigger 응답 {status, json, summary}의 json    세션 밖에서 읽는 공식 길이 없다 → 「마지막으로 본 때」 기준
   desktop 앱 예약    창이 읽을 때마다 데스크톱 앱의 scheduled-tasks.json 을 읽음         enabled + 앱이 떠 있나(앱이 꺼지면 안 돈다 · 문서)
   outside 바깥 예약  도구 schedule_note(Claude 가 직접 적음) · 그런 일로 보이는 Bash·  알 길 없음 → 걸 시각이 지나면 「확인 필요」
@@ -577,6 +578,12 @@ def _cron_row(db, rid, nid, prompt, cron, recurring, at, sess, proj, kind_tool, 
     return it
 
 
+def wake_cron(t):
+    """다시 깨우기가 턴 끝 목록(session_crons)에 실리는 식: 깨어날 시각의 이 컴퓨터 시·분(실측 「4 19 * * *」 · 실행 파일 mSi)."""
+    loc = local(t)
+    return "%d %d * * *" % (loc.minute, loc.hour)
+
+
 def post_tool(data_dir, payload, env=None, at=None, pid=None):
     """PostToolUse. → additionalContext 글 또는 None. 예약과 상관없는 도구면 파일을 열지도 않는다."""
     env = os.environ if env is None else env
@@ -624,13 +631,15 @@ def post_tool(data_dir, payload, env=None, at=None, pid=None):
                     for it in db["items"].values():
                         if it.get("sess") == sess and it.get("tool") == "ScheduleWakeup" and not it.get("gone"):
                             it["gone"], it["gone_why"] = iso(at), "멈춤 요청"
-                else:
+                elif res.get("scheduledFor") != 0:          # 0 = 걸리지 않음(실행 파일 2.1.332: 못 걸면 scheduledFor 0)
                     delay = inp.get("delaySeconds")
                     nxt = parse_t(res.get("scheduledFor")) or (at + dt.timedelta(seconds=float(delay)) if isinstance(delay, (int, float)) else None)
-                    rid = "session:%s:wakeup" % sess
-                    nudge = title_nudge(rid, _cron_row(db, rid, "wakeup", inp.get("prompt") or inp.get("reason") or "스스로 다시 깨우기(/loop)",
-                                                       None, True, at, sess, proj, "ScheduleWakeup", nxt=iso(nxt) if nxt else None,
-                                                       data_dir=data_dir, starts=starts))
+                    rid = "session:%s:wakeup" % sess      # 세션마다 하나(새로 걸면 앞의 것은 취소됨 · 실행 파일 2.1.332)
+                    it = _cron_row(db, rid, None, inp.get("prompt") or inp.get("reason") or "스스로 다시 깨우기(/loop)",
+                                   None, True, at, sess, proj, "ScheduleWakeup", nxt=iso(nxt) if nxt else None,
+                                   data_dir=data_dir, starts=starts)
+                    it["fire_at"], it["wcron"] = (iso(nxt), wake_cron(nxt)) if nxt else (None, None)
+                    nudge = title_nudge(rid, it)
             elif name == "CronDelete":
                 nid = inp.get("id")
                 it = db["items"].get("session:%s:%s" % (sess, nid))
@@ -741,14 +750,41 @@ def _cloud(data_dir, inp, res, at, proj, starts=None):
     return None
 
 
+def crons_ok(crons):
+    """턴 끝 목록이 믿을 만한 모양인가: 목록이고 줄마다 글자 번호(id)가 있다. 칸이 없거나 null 이거나 모양이 다르면 False
+    (「칸 없음」 ≠ 「빈 목록」 — 2.1.332 는 예약이 없어도 빈 목록을 보낸다 · 판이 칸을 빼거나 바꾸면 맞추지 않는다)."""
+    return isinstance(crons, list) and all(isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"] for c in crons)
+
+
+def _wake_of(db, wakes, c):
+    """턴 끝 목록의 한 줄이 이 세션의 다시 깨우기면 그 기록 열쇠. 번호가 같거나 · 한 번짜리이면서 글 지문이나 식(깨어날 시·분)이 같을 때.
+    글은 1000자에서 잘려 오므로(실행 파일 2.1.332) 긴 글은 식으로 맞춘다."""
+    for k in wakes:
+        if db["items"][k].get("nid") == c["id"]:
+            return k
+    if c.get("recurring") is True:
+        return None
+    ph = fp(db, str(c.get("prompt") or "").strip())
+    sched = " ".join(str(c.get("schedule") or "").split())
+    for k in wakes:
+        it = db["items"][k]
+        if it.get("ph") == ph or (it.get("wcron") and sched == it["wcron"]):
+            return k
+    return None
+
+
 def on_stop(data_dir, payload, env=None, at=None, pid=None):
-    """Stop: session_crons 가 그 세션의 진짜 목록이다. 기록과 맞춘다. 막는 출력은 내지 않는다."""
+    """Stop: session_crons 가 그 세션의 진짜 목록이다. 기록과 맞춘다. 막는 출력은 내지 않는다.
+    다시 깨우기(ScheduleWakeup)도 이 목록에 새로 뽑은 번호로 실린다(2026-12-01 격리 실측) → 그 번호와 잇는다."""
     env = os.environ if env is None else env
-    crons = payload.get("session_crons") if isinstance(payload, dict) else None
-    sid = payload.get("session_id") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        return
+    sid = payload.get("session_id")
     if not isinstance(sid, str) or not sid:
         return
-    crons = crons if isinstance(crons, list) else []
+    if "session_crons" not in payload or not crons_ok(payload["session_crons"]):
+        return                            # 칸 없음·모양 다름: 맞추지 않는다(살아 있는 예약을 「지움」으로 만들지 않는다)
+    crons = payload["session_crons"]
     db0 = load(data_dir)
     if not crons and (db0 is None or not any(it.get("kind") == "session" and not it.get("gone") for it in db0["items"].values())):
         return                            # 예약이 없는 보통 턴: 파일을 건드리지 않는다
@@ -760,28 +796,33 @@ def on_stop(data_dir, payload, env=None, at=None, pid=None):
         if not crons and not mine:
             return
         _note_session(db, sess, pid if pid is not None else claude_pid(), at, proj)
+        wakes = [k for k, it in mine.items() if it.get("tool") == "ScheduleWakeup" and not it.get("gone")]
         live = set()
         for c in crons:
-            if not isinstance(c, dict) or not c.get("id"):
-                continue
             rid = "session:%s:%s" % (sess, c["id"])
-            live.add(rid)
             old = db["items"].get(rid)
             if old and not old.get("gone"):
+                live.add(rid)
                 old["seen"] = iso(at)
-            else:                         # 기록에 없던 것(플러그인을 켜기 전에 건 것 · 기록이 지워진 것 · 되살아난 것)
-                _cron_row(db, rid, c["id"], c.get("prompt"), c.get("schedule"), c.get("recurring", False) is True,
-                          at, sess, proj, "CronCreate", data_dir=data_dir, starts=starts)
+                continue
+            wk = _wake_of(db, wakes, c)
+            if wk:                        # 다시 깨우기: 줄은 하나 그대로 · 번호만 지금 것으로
+                live.add(wk)
+                db["items"][wk]["nid"], db["items"][wk]["seen"] = c["id"], iso(at)
+                continue
+            live.add(rid)                 # 기록에 없던 것(플러그인을 켜기 전에 건 것 · 기록이 지워진 것 · 되살아난 것)
+            _cron_row(db, rid, c["id"], c.get("prompt"), c.get("schedule"), c.get("recurring", False) is True,
+                      at, sess, proj, "CronCreate", data_dir=data_dir, starts=starts)
         for rid, it in mine.items():
             if rid in live or it.get("gone"):
                 continue
             fa, ex = parse_t(it.get("fire_at")), parse_t(it.get("expires"))
-            if not it.get("recurring") and (it.get("fires") or (fa and fa <= at)):
+            if it.get("tool") == "ScheduleWakeup":            # 목록에서 빠진 다시 깨우기
+                why = "깨기 전에 취소됨" if fa and fa > at else ("깨어난 뒤 다시 걸지 않음" if fa else "목록에서 빠짐")
+            elif not it.get("recurring") and (it.get("fires") or (fa and fa <= at)):
                 why = "한 번 돌고 끝남"
             elif ex and ex <= at:
                 why = "만료"
-            elif it.get("tool") == "ScheduleWakeup":
-                why = "멈춤(다시 열어도 안 돌아옴)"
             else:
                 why = "지움"
             it["gone"], it["gone_why"] = iso(at), why
@@ -1092,8 +1133,9 @@ def _rows_for(rid, it, db, at, keep, _start, launch_runner):
                          when=when, sort=9, rid=rid)]
         alive = session_alive(db, it.get("sess"), _start)
         fa = parse_t(it.get("fire_at"))
+        nx = parse_t(it.get("next"))
         nxt = (cron_next(it["cron"], at) if it.get("recurring") and it.get("cron") else None) or (fa if fa and fa > at else None) or \
-            (parse_t(it.get("next")) if it.get("tool") == "ScheduleWakeup" else None)
+            (nx if it.get("tool") == "ScheduleWakeup" and nx and nx > at else None)
         if alive:
             if exp and (exp - at).total_seconds() <= SOON_DAYS * 86400:
                 return [_row("session", title, "도는 중", True, "%s 만료" % when_text(exp, at), at, nxt=nxt, last=last, issue=issue,
@@ -1104,7 +1146,9 @@ def _rows_for(rid, it, db, at, keep, _start, launch_runner):
             return [_row("session", title, "모름", True, "세션이 열려 있는지 못 읽음", at, nxt=nxt, last=last, issue=issue, proj=proj,
                          when=when, sort=4, rid=rid)]
         if it.get("tool") == "ScheduleWakeup":
-            why = "세션이 닫혀 멈춤 · 다시 열어도 안 돌아옴"
+            wf = fa or nx
+            why = ("세션이 닫혀 멈춤 · %s 전에 다시 열면 이어짐" % when_text(wf, at)) if wf and wf > at else \
+                "세션이 닫혀 멈춤 · 그 시각에 안 깸(다시 열어도 안 돌아옴)"
         elif not it.get("recurring") and fa and fa <= at:
             why = "세션이 닫혀 있어 %s 에 안 돎" % when_text(fa, at)
         else:
