@@ -30,6 +30,9 @@
                       같은 이름의 다른 서버가 보이거나, 훅을 띄운 claude 명령줄을 못 읽으면 허용하지 않는다(막는 쪽)
                       PM 폴더 · 다른 곳에 연결된 폴더에서는 허용하지 않는다: issue_new·issue_update 는 거절(deny · 까닭을 모델에게),
                       issue_list 는 평소 승인 창. 자동 허용 끄기 설정과 상관없다(검증 r5 · 우회로가 되지 않게)
+새 판 알림(lib/update_check · 2026-12-02): SessionStart 에서 사람이 새로 연 세션이면 하루 한 번 새 판 확인을 뒤에서 띄우고(기다리지 않음 ·
+                      PM 폴더에서도), 확인해 둔 새 판이 있으면 카드 한 장(「지금 업데이트할까요? 예 / 아니오 / 나중에」). 연결 카드가 뜬 세션·PM 폴더·
+                      맡은 폴더는 안 띄운다. 터미널은 다음 말 하나를 훅이 받고(예 → Claude 가 plugin_update 도구로 설치), 앱은 Claude 가 첫 답 끝에 묻는다.
 훅은 「마지막 손댐」을 옮기지 않는다. 옮기는 것은 도구 서버가 이슈를 실제로 다룰 때와, 연결 카드에 「예」로 답해 이슈를 만들 때뿐이다.
 pmcc-core 의 PM 폴더(.pmcc/config.json)와 PM 이슈 파일·Mindshare 가 맡은 폴더에서는 세션 시작·매 턴에 아무 말도 하지 않는다
 (「이슈」 체계가 둘이 되지 않게 · 그 폴더는 자기 체계가 알린다). md 폴더·할 일 파일·GitHub 에 연결한 폴더는 매 턴만 조용하다.
@@ -59,15 +62,18 @@ ALLOW_WHY = {"": "이슈 추적기 자기 도구(이 컴퓨터 안 기록만 바
              "issue_list": "이슈 추적기 자기 도구(이 컴퓨터 안 기록을 읽기만 함)",
              "issue_window": "이슈 추적기 자기 도구(맥 이슈 창만 띄움 · 기록은 안 바꿈)",
              "issue_connect": "이슈 추적기 자기 도구(이 폴더를 어디와 이어 볼지 이 컴퓨터 안 연결 기억만 바꿈)",
-             "schedule_note": "이슈 추적기 자기 도구(이 컴퓨터 안 예약 칸 기록만 바꿈 · 실제 예약은 안 건드림)"}
+             "schedule_note": "이슈 추적기 자기 도구(이 컴퓨터 안 예약 칸 기록만 바꿈 · 실제 예약은 안 건드림)",
+             "plugin_update": "이슈 추적기 자기 도구(사용자가 고른 이슈 추적기 새 판만 이 맥의 claude plugin 명령으로 받음 · 이슈 기록은 안 바꿈)"}
 
 
 def own_tool(name):
     import issues_core as ic
-    return isinstance(name, str) and name.startswith(ic.TOOL_PREFIX) and name[len(ic.TOOL_PREFIX):] in ic.TOOL_NAMES + (SCHEDULE_TOOL,)
+    return isinstance(name, str) and name.startswith(ic.TOOL_PREFIX) and \
+        name[len(ic.TOOL_PREFIX):] in ic.TOOL_NAMES + (SCHEDULE_TOOL, UPDATE_TOOL)
 
 
 SCHEDULE_TOOL = "schedule_note"          # 예약 칸에 바깥 예약을 적는 도구(mcp/server.py · lib/schedules.TOOL)
+UPDATE_TOOL = "plugin_update"            # 새 판 확인·받기 도구(mcp/server.py · lib/update_check.TOOL_NAME)
 
 
 def schedule_hook(event, p):
@@ -175,8 +181,8 @@ def main():
                 refusal = None
                 hc = here_conn()
                 quiet = bool(ic.pm_folder(project_dir) or (hc and cn and hc[2].get("kind") in cn.QUIET_KINDS))
-            elif short == "issue_connect":  # 연결 고르기: 연결한 폴더에서도 바꿀 수 있어야 한다(그게 이 도구의 일) · PM 폴더만 평소 승인 창
-                refusal = ic.pm_refusal(env.get("CLAUDE_PROJECT_DIR"), cwd)
+            elif short in ("issue_connect", UPDATE_TOOL):  # 연결 고르기 · 새 판 받기: 이슈 기록과 상관없어 연결한 폴더에서도 된다 ·
+                refusal = ic.pm_refusal(env.get("CLAUDE_PROJECT_DIR"), cwd)    # PM 폴더만 평소 승인 창
             else:
                 refusal = write_refusal()
             if refusal:                   # PM 폴더·다른 곳에 연결된 폴더: 만들기·바꾸기는 거절(까닭이 모델에게 간다), 보기는 평소 승인 창
@@ -204,6 +210,13 @@ def main():
                 win.spawn_auto(data_dir, project_dir or os.path.expanduser("~"), env)
         except Exception:  # noqa: BLE001 — 창을 못 맡겨도 나머지는 돈다
             why_no_window = None
+    up = _connect("update_check")
+    if event == "SessionStart" and up and not p.get("agent_type"):   # 새 판 확인: 사람이 새로 연 세션만 · 하루 한 번 · 뒤에서(기다리지 않음)
+        try:
+            if p.get("source") in up.FRESH and not up.headless(env):
+                up.spawn_check(data_dir, os.path.dirname(HERE), env)
+        except Exception:  # noqa: BLE001 — 확인을 못 띄워도 나머지는 돈다
+            pass
 
     if ic.pm_folder(project_dir):        # pmcc-core 의 PM 폴더: 「이슈」 체계가 둘이 되지 않게 아무 말도 안 한다
         return
@@ -233,6 +246,13 @@ def main():
         hc = here_conn()
         if hc and cn and hc[2]["kind"] in cn.QUIET_KINDS:   # PM 이슈 파일·Mindshare 가 맡은 폴더: 자기 체계가 알린다
             return
+        upd = None                        # 새 판 카드: 연결 카드가 뜬 세션은 양보(그 세션에 안 띄우고 「하루 한 번」도 안 씀)
+        if up and not (card_system or card_context):
+            try:
+                upd = up.session_start(data_dir, os.path.dirname(HERE), env, p.get("session_id"), source=p.get("source"),
+                                       human=not up.headless(env), now=at)
+            except Exception:  # noqa: BLE001
+                upd = None
         gs, today = [], ic.local_date(at).isoformat()
         human = not (ob and ob._headless(env))            # 헤드리스는 사람이 안 본다: 연결한 곳을 읽지도 받지도 않는다
         if cn and human:
@@ -313,6 +333,8 @@ def main():
                 pass
         if card_system:                   # 연결 카드: 잊힘 알림과 처음 안내 다음(카드 끝의 물음이 묻히지 않게 다른 줄보다 앞)
             rest.insert(rest.index(ic.WELCOME) + 1 if ic.WELCOME in rest else 0, card_system)
+        elif upd and upd.get("system"):   # 새 판 카드: 연결 카드와 같은 자리(둘은 한 세션에 같이 안 뜬다)
+            rest.insert(rest.index(ic.WELCOME) + 1 if ic.WELCOME in rest else 0, upd["system"])
         lines = head + rest
         res = {}
         if lines:
@@ -327,9 +349,9 @@ def main():
         elif snap["issues"] and ("mcp" in places or "turn" in places):
             res["hookSpecificOutput"] = {"hookEventName": "SessionStart",
                                          "additionalContext": ic.open_list_text(snap, at, proj)}
-        if card_context:
+        if card_context or (upd and upd.get("context")):
             hso = res.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart", "additionalContext": ""})
-            hso["additionalContext"] = (card_context + "\n\n" + hso.get("additionalContext", "")).strip()
+            hso["additionalContext"] = ((card_context or upd["context"]) + "\n\n" + hso.get("additionalContext", "")).strip()
         first = ic.WELCOME if welcomed else (head[0] if head else None)
         if first and ic.desktop(env) and p.get("source") != "compact":
             # 데스크톱 앱은 사람 화면 글(systemMessage)을 「Claude Code 알림」으로 접는다(2026-12-01 실측) → 처음 안내·잊힘 알림
@@ -355,6 +377,16 @@ def main():
                     out({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ans["context"]}})
                     return
                 note = ans["context"]
+        if up and not note:               # 새 판 카드(터미널): 카드를 띄운 세션의 첫 사람 말 하나만
+            try:
+                ua = up.user_prompt(data_dir, p.get("session_id"), prompt, human=not machine, now=at)
+            except Exception:  # noqa: BLE001
+                ua = None
+            if ua and ua.get("context"):
+                if not ua.get("folded"):
+                    out({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ua["context"]}})
+                    return
+                note = ua["context"]
         ctx = None
         if not here_conn() and "turn" in places and not prompt.lstrip().startswith(ic.NOT_HUMAN_PREFIX):
             ctx = ic.reminder_text(store.load(), at, proj, status_mode, tools,

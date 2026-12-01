@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """issue-tracker 도구 서버(MCP · stdio · 줄마다 JSON-RPC 2.0). 표준 라이브러리만 · python3.9 호환 · 네트워크 0.
 
-도구 셋: issue_new · issue_update · issue_list · issue_window · issue_connect · schedule_note. 기록은 lib/issues_core.Store(이 컴퓨터 안 한 파일)에만 쓴다.
+도구 셋: issue_new · issue_update · issue_list · issue_window · issue_connect · schedule_note · plugin_update.
+plugin_update 는 이슈 추적기 새 판을 확인하거나(choice 비움) 사용자가 고른 대로 받는다(yes = 이 맥의 claude plugin 명령 · lib/update_check). 기록은 lib/issues_core.Store(이 컴퓨터 안 한 파일)에만 쓴다.
 schedule_note 는 이슈 창 「예약」 칸에 바깥 예약(aside·Slack·메일·맥 정기 작업 등 저절로 안 잡히는 것)을 적는다(lib/schedules · 따로 한 파일 ·
 이슈 체계가 아니라서 PM 폴더·연결된 폴더에서도 된다 · ISS-2026-12-01-tracker-schedules). 도구 설명에 언제 쓰는지 적어 두지만, 연결 도구는
 처음에 이름만 보이고 설명은 Claude 가 찾아볼 때 읽힌다(2026-12-01 격리 실측 · ToolSearch) — 그래서 훅이 예약 발송 꼴 명령 뒤에 도구 이름을 알려 준다.
@@ -27,6 +28,10 @@ try:
     import schedules as SC  # noqa: E402  예약 칸이 깨져도 이슈 도구는 돈다
 except Exception:  # noqa: BLE001
     SC = None
+try:
+    import update_check as UC  # noqa: E402  새 판 알림이 깨져도 이슈 도구는 돈다
+except Exception:  # noqa: BLE001
+    UC = None
 
 PROTO_DEFAULT = "2025-06-18"
 
@@ -71,7 +76,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "choice": {"type": "string", "description": "사용자가 고른 것: 번호(\"1\") · \"yes\"(예) · \"later\"(나중에) · "
                                                      "\"here\"(이 컴퓨터에만) · \"edit\"(제안을 고쳐서 적음). 비우면 목록"}}}},
-] + ([SC.TOOL] if SC else [])
+] + ([SC.TOOL] if SC else []) + ([UC.TOOL] if UC else [])
 
 
 def proj():
@@ -188,6 +193,11 @@ def run_tool_inner(store, name, args, at, pj):
             return SC.note(store.dir, args, proj=pj, at=at)
         except ValueError as e:
             raise ic.TrackerError("이슈 추적기: " + str(e))
+    if UC and name == UC.TOOL_NAME:       # 새 판 확인·받기: 이슈 기록과 따로(update.json) · 받기는 이 맥의 claude plugin 명령으로
+        ok, text = UC.tool(store.dir, ic.PLUGIN_ROOT, os.environ, choice=args.get("choice"), now=at, launch=ic.launch_info)
+        if not ok:
+            raise ic.TrackerError(text)
+        return text
     if name == "issue_list":
         show_all = bool(args.get("all"))
         if args.get("view"):

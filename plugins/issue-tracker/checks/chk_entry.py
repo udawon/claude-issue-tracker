@@ -565,7 +565,8 @@ class ToolServer(unittest.TestCase):
         self.assertEqual(out[0]["result"]["protocolVersion"], "2025-03-26")
         self.assertIn("tools", out[0]["result"]["capabilities"])
         names = sorted(t["name"] for t in out[1]["result"]["tools"])
-        self.assertEqual(names, ["issue_connect", "issue_list", "issue_new", "issue_update", "issue_window", "schedule_note"])   # issue_window: 맥 이슈 창 ·
+        self.assertEqual(names, ["issue_connect", "issue_list", "issue_new", "issue_update", "issue_window", "plugin_update",
+                                 "schedule_note"])   # plugin_update: 새 판 확인·받기(2026-12-02)   # issue_window: 맥 이슈 창 ·
         # issue_connect: 이 폴더의 이슈를 어디와 이어 볼지 고르기(둘 다 2026-12-01) · schedule_note: 예약 칸에 바깥 예약 적기(ISS-2026-12-01-tracker-schedules)
         for t in out[1]["result"]["tools"]:
             self.assertEqual(t["inputSchema"]["type"], "object")
@@ -960,7 +961,7 @@ class PluginFiles(unittest.TestCase):
         이제 명령은 도구 서버로만 일하고, 모델이 Skill 로 먼저 부르지 않게 사용자 전용으로 둔다."""
         d = os.path.join(PLUGIN, "commands")
         files = sorted(f for f in os.listdir(d) if f.endswith(".md"))
-        self.assertEqual(files, ["connect.md", "issues.md", "new.md", "window.md"])
+        self.assertEqual(files, ["connect.md", "issues.md", "new.md", "update.md", "window.md"])   # update.md: 새 판 확인(2026-12-02)
         for f in files:
             src = open(os.path.join(d, f), encoding="utf-8").read()
             head = src.split("---", 2)[1]
@@ -1014,13 +1015,19 @@ class PluginFiles(unittest.TestCase):
         self.assertEqual(hits, [])
 
     def test_no_outside_imports(self):
-        """표준 라이브러리만 — 네트워크 모듈도 없다."""
+        """표준 라이브러리만 — 네트워크 모듈도 없다. 예외 하나: 새 판 확인(lib/update_check.py)은 표준 urllib 로 원본 저장소의
+        판 번호·바뀐 점 파일 둘만 읽는다(2026-12-02 · 원님 「저장소는 공개로 돌리자」 → 로그인 없는 확인이 기본 길). 그 파일도 바깥
+        설치(requests 등)는 안 된다."""
         banned = ("requests", "urllib", "http.client", "socket", "yaml")
+        net_ok = os.path.join(PLUGIN, "lib", "update_check.py")
         for root, _, files in os.walk(PLUGIN):
             for f in files:
                 if f.endswith(".py") or f == "issue-tracker":
-                    src = open(os.path.join(root, f), encoding="utf-8").read()
+                    path = os.path.join(root, f)
+                    src = open(path, encoding="utf-8").read()
                     for b in banned:
+                        if path == net_ok and b == "urllib":
+                            continue
                         self.assertNotIn("import " + b, src, (f, b))
 
 
