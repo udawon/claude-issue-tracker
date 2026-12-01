@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """issue-tracker 도구 서버(MCP · stdio · 줄마다 JSON-RPC 2.0). 표준 라이브러리만 · python3.9 호환 · 네트워크 0.
 
-도구 셋: issue_new · issue_update · issue_list · issue_window. 기록은 lib/issues_core.Store(이 컴퓨터 안 한 파일)에만 쓴다.
+도구 셋: issue_new · issue_update · issue_list · issue_window · issue_connect · schedule_note. 기록은 lib/issues_core.Store(이 컴퓨터 안 한 파일)에만 쓴다.
+schedule_note 는 이슈 창 「예약」 칸에 바깥 예약(aside·Slack·메일·맥 정기 작업 등 저절로 안 잡히는 것)을 적는다(lib/schedules · 따로 한 파일 ·
+이슈 체계가 아니라서 PM 폴더·연결된 폴더에서도 된다 · ISS-2026-12-01-tracker-schedules). 도구 설명에 언제 쓰는지 적어 두지만, 연결 도구는
+처음에 이름만 보이고 설명은 Claude 가 찾아볼 때 읽힌다(2026-12-01 격리 실측 · ToolSearch) — 그래서 훅이 예약 발송 꼴 명령 뒤에 도구 이름을 알려 준다.
+예약 칸 부분(lib/schedules)을 못 읽어도 이슈 도구는 돈다(이 도구만 목록에서 빠짐).
 issue_window 는 맥 이슈 창을 띄운다(lib/window_launch · 이미 떠 있으면 앞으로 · 맥이 아니면 안내 한 줄 · 기록은 안 바꿈).
 pmcc-core 의 PM 폴더와 다른 곳(PM 이슈 파일·Mindshare·md 폴더·할 일 파일·GitHub)에 연결된 폴더에서는 issue_new·issue_update 를
 거절한다(isError · 까닭 글 · lib/connect/registry.write_refusal). 사람이 /issue-tracker:new 로 불러도 같은 도구라 서버는 모델 호출과
@@ -19,6 +23,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib", "connect"))
 import issues_core as ic  # noqa: E402
 import registry  # noqa: E402
 import connected as CN  # noqa: E402
+try:
+    import schedules as SC  # noqa: E402  예약 칸이 깨져도 이슈 도구는 돈다
+except Exception:  # noqa: BLE001
+    SC = None
 
 PROTO_DEFAULT = "2025-06-18"
 
@@ -63,7 +71,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "choice": {"type": "string", "description": "사용자가 고른 것: 번호(\"1\") · \"yes\"(예) · \"later\"(나중에) · "
                                                      "\"here\"(이 컴퓨터에만) · \"edit\"(제안을 고쳐서 적음). 비우면 목록"}}}},
-]
+] + ([SC.TOOL] if SC else [])
 
 
 def proj():
@@ -175,6 +183,11 @@ def run_tool_inner(store, name, args, at, pj):
         if not ok:
             raise ic.TrackerError(text)
         return text
+    if SC and name == SC.TOOL_NAME:       # 예약 칸 적기: 이슈 기록과 따로(schedules.json) · 모든 폴더에서 된다
+        try:
+            return SC.note(store.dir, args, proj=pj, at=at)
+        except ValueError as e:
+            raise ic.TrackerError("이슈 추적기: " + str(e))
     if name == "issue_list":
         show_all = bool(args.get("all"))
         if args.get("view"):

@@ -471,6 +471,52 @@ class Never(Base):
             self.assertEqual(p.stdout.strip(), "")
         self.assertLess((time.time() - t) / 5, 1.0)
 
+    def test_server_lists_and_runs_schedule_note_and_pm_folder_allows_it(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
+        env.update({"ISSUE_TRACKER_DATA": self.data, "ISSUE_TRACKER_NOW": T0.isoformat()})
+        pm = os.path.join(self.tmp, "pm")
+        os.makedirs(os.path.join(pm, ".pmcc"))
+        with open(os.path.join(pm, ".pmcc", "config.json"), "w") as fh:
+            fh.write("{}")
+        msgs = [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "schedule_note", "arguments": {
+                    "title": "팀장에게 회의 자료 DM", "when": "2026-12-02 08:00", "via": "Slack 예약 발송(aside)"}}}]
+        p = subprocess.run([PY, SERVER], input="\n".join(json.dumps(m) for m in msgs) + "\n", capture_output=True, text=True,
+                           cwd=pm, env=dict(env, CLAUDE_PROJECT_DIR=pm), timeout=30)
+        out = [json.loads(x) for x in p.stdout.splitlines()]
+        names = [t["name"] for t in out[0]["result"]["tools"]]
+        self.assertIn("schedule_note", names)
+        self.assertFalse(out[1]["result"]["isError"], out[1])
+        self.assertIn("예약 칸에 적었습니다", out[1]["result"]["content"][0]["text"])
+        h = subprocess.run([PY, HOOK, "PreToolUse"], input=json.dumps({"session_id": "s1", "cwd": pm,
+                           "tool_name": "mcp__plugin_issue-tracker_tracker__schedule_note"}), capture_output=True, text=True,
+                           env=dict(env, CLAUDE_PROJECT_DIR=pm), timeout=30)
+        self.assertNotIn("deny", h.stdout)
+
+
+class BrokenPart(Base):
+    def test_a_broken_schedules_module_leaves_issue_tools_and_hooks_working(self):
+        """예약 칸 부분이 깨져도(문법 오류·지워짐) 이슈 도구 서버와 훅은 돈다 — 도구 서버가 통째로 죽으면 이슈 도구까지 사라진다."""
+        import shutil
+        root = os.path.join(self.tmp, "plug")
+        for sub in ("lib", "mcp", "hooks"):
+            shutil.copytree(os.path.join(PLUGIN, sub), os.path.join(root, sub), ignore=shutil.ignore_patterns("__pycache__"))
+        with open(os.path.join(root, "lib", "schedules.py"), "w", encoding="utf-8") as fh:
+            fh.write("raise RuntimeError('깨진 예약 칸')\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
+        env.update({"ISSUE_TRACKER_DATA": self.data, "ISSUE_TRACKER_NOW": T0.isoformat()})
+        p = subprocess.run([PY, os.path.join(root, "mcp", "server.py")], input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n",
+                           capture_output=True, text=True, env=env, cwd=self.tmp, timeout=30)
+        names = [t["name"] for t in json.loads(p.stdout.splitlines()[0])["result"]["tools"]]
+        self.assertIn("issue_new", names)
+        self.assertNotIn("schedule_note", names)
+        for ev, payload in (("PostToolUse", {"tool_name": "CronCreate", "tool_input": {}, "tool_response": {"id": "x"}}),
+                            ("Stop", {"session_id": "s", "session_crons": []}),
+                            ("UserPromptSubmit", {"session_id": "s", "cwd": self.tmp, "prompt": "안녕"})):
+            h = subprocess.run([PY, os.path.join(root, "hooks", "hook.py"), ev], input=json.dumps(payload), capture_output=True, text=True,
+                               env=env, timeout=30)
+            self.assertEqual(h.returncode, 0, (ev, h.stderr))
+
 
 if __name__ == "__main__":
     unittest.main()
