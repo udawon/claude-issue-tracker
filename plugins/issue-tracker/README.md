@@ -112,7 +112,7 @@ Claude 가 답하면서 스스로 꺼낸 제안·아이디어는 묻지 않습�
   도구는 연결 기억을 쓰고 확인 한 줄을 돌려줍니다. 고른 곳이 다른 곳이고 그 폴더 이름으로 이미 적힌 이슈가 있으면, 그 이슈는 남지만 그 폴더에서 바꿀 수 없다는 말을 붙입니다.
 - **답이 없으면**: 사용자가 다른 이야기를 하면 다시 묻지 않습니다. 다음에 새로 여는 세션에서 한 번 더 묻고(「한 번 더」 · 답하기 전에 그 폴더 이슈를 만들었어도 묻습니다. 앱에서는 질문이 이슈를 만든 그 답 끝에 붙기 때문입니다 · 터미널 카드는 전처럼 그 세션에서 이슈를 적었으면 다시 안 물음), 그때도 답이 없으면 「답 없음(unanswered)」으로 두고 그 뒤로는 `/issue-tracker:connect` 로만 고릅니다.
   답하기 전에 만든 이슈는 이 컴퓨터 기록에 적힙니다. 후보가 없는 빈 폴더는 묻지 않습니다. PM 폴더 · Mindshare 가 맡은 폴더의 약속은 그대로입니다.
-- **첫 화면 한 줄**: 「이슈 추적기가 켜졌습니다」(설치 뒤 처음 한 번)와 잊힘 알림 첫 줄을 Claude 첫 답 맨 앞에 그대로 싣게 넘깁니다. 사람 화면 글(접히는 알림)도 그대로 둡니다. 알릴 것이 없으면 아무것도 넘기지 않습니다. 대화 요약(compact) 때는 넘기지 않습니다.
+- **첫 화면 한 줄**: 「이슈 추적기가 켜졌습니다」(설치 뒤 처음 한 번)와 잊힘 알림 첫 줄을 Claude 첫 답 첫머리에 그대로 싣게 넘깁니다. 사용자 지침이 정한 첫머리(인사말 등)가 있으면 그 바로 다음 줄입니다. 사람 화면 글(접히는 알림)도 그대로 둡니다. 알릴 것이 없으면 아무것도 넘기지 않습니다. 대화 요약(compact) 때는 넘기지 않습니다.
 - 터미널 카드가 떠 있던 폴더를 앱에서 열면 앱 길로 묻고, 앱 질문이 떠 있던 폴더를 터미널에서 열면 터미널 카드로 묻습니다(그 세션 길대로).
 
 ### 연결 바꾸기 · `/issue-tracker:connect`
@@ -309,7 +309,7 @@ claude 는 위로 세 단계까지만 찾습니다(실제로는 「claude, 셸, 
 | 깨진 파일을 알림 · 칸 빠진 이슈만 건너뜀 | chk_core `test_broken_file_reports_where_the_original_went` · `test_one_malformed_issue_is_skipped_and_kept` · chk_entry `test_broken_store_is_told_with_where_the_original_went` · `test_one_malformed_issue_does_not_stop_hooks_tools_or_view` |
 | 명령은 셸을 안 열고 사용자만 부름 | chk_entry `test_commands_open_no_shell_and_are_user_only` |
 | 처음 켤 때: 찾기는 프로젝트를 안 건드림 · 빈 폴더·PM 폴더는 안 물음 · 헤드리스는 안 물음 · 짧은 답은 훅이 받음 · 이미 적어 온 폴더는 안 물음 | chk_onboard `Discover` · `Flow` · `HookFlow` |
-| 데스크톱 앱: 카드를 화면에 안 띄우고 Claude 에게 질문 · 훅은 답을 안 받음 · 답은 issue_connect · 다음 새 세션에 한 번 더 · 그 뒤 명령으로만 · 첫 화면 한 줄은 Claude 첫 답 맨 앞 · 터미널 길은 그대로 · 섞여도 그 세션 길대로 | chk_desktop `DesktopAsk` · `DesktopMixed` · `FirstLine` |
+| 데스크톱 앱: 카드를 화면에 안 띄우고 Claude 에게 질문 · 훅은 답을 안 받음 · 답은 issue_connect · 다음 새 세션에 한 번 더 · 그 뒤 명령으로만 · 첫 화면 한 줄은 Claude 첫 답 첫머리(인사말 지침이 있으면 그 다음 줄) · 터미널 길은 그대로 · 섞여도 그 세션 길대로 | chk_desktop `DesktopAsk` · `DesktopMixed` · `FirstLine` |
 | issue_connect · /issue-tracker:connect: 번호·예·나중에·제안 예/고쳐서 · 인자 없으면 목록(안 씀) · 연결한 폴더도 바꿈 · 정한 뒤엔 제안을 다시 안 냄 · PM·맡은 폴더는 안 바꿈 · 자동 허용(PM 폴더 빼고) | chk_desktop `ConnectTool` |
 | 이름 ISS-YYMMDD-코드명(메인·서브·엑스트라 같음 · 현지 날짜 · 같은 날 같은 이름 -2) · 틀린 코드명은 거절·고칠 수 있는 꼴은 고쳐 받음 · 옛 글자 번호는 그대로 읽고 바꿈 · 코드명만으로 가리키기(여럿이면 후보) · 떼어 낸 옛 부모 이름 · 창은 코드명만 보이고 누르면 전체 복사 · 제품 코드는 모두 name= 을 넘김 | chk_naming |
 | 안내 글: 지우기 명령은 기록을 남기는 --keep-data · 기록까지 지우기는 경고와 따로 · 예시는 새 번호 | chk_desktop `Guides` |

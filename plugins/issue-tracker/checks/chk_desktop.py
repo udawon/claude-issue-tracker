@@ -17,7 +17,9 @@ PM 보완: 답은 「다음 말 하나」 규칙이 아니라 Claude 가 도구�
   ConnectTool    issue_connect: 번호 · 예 · 나중에 · (제안) 예·고쳐서 · 인자 없으면 목록(아무것도 안 씀) · 연결한 폴더도 바꿀 수 있음
                  PM 폴더·맡은 폴더는 바꾸지 않음 · 자동 허용(PM 폴더 빼고) · 명령 /issue-tracker:connect
   DesktopMixed   터미널 카드 ↔ 앱 질문이 같은 폴더에서 섞여도 그 세션 길대로 · 터미널 길은 그대로
-  FirstLine      앱에서는 「켜졌습니다」(처음 한 번)와 잊힘 알림을 Claude 첫 답 맨 앞 한 줄로 · 없으면 아무 말도 안 함
+  FirstLine      앱에서는 「켜졌습니다」(처음 한 번)와 잊힘 알림을 Claude 첫 답 첫머리 한 줄로 · 없으면 아무 말도 안 함
+                 사용자 지침이 첫머리를 정해 두었으면(인사말 등) 그 바로 다음 줄(2026-12-01 원님 손 시험 뒤 · 「맨 앞」과 인사말 지침이
+                 서로 맨 앞을 다투지 않게)
 """
 import json
 import os
@@ -42,7 +44,8 @@ NOW = "2026-12-01T03:00:00+00:00"
 DAY = ic.local_date(ic.parse_t(NOW)).strftime("%y%m%d")
 DESK = "claude-desktop"
 TOOL = "mcp__plugin_issue-tracker_tracker__"
-FIRST = "첫 답 맨 앞"
+FIRST = "첫 답 첫머리"
+AFTER_GREETING = "사용자 지침이 정한 첫머리(인사말 등)가 있으면 그 바로 다음 줄"
 QMARK = "[붙일 질문]"
 # 팀원이 읽는 질문에 그대로 나오면 안 되는 말(chk_onboard JARGON 과 같은 축 · 줄표 포함)
 JARGON = ("엑스트라", "PMCC", "CAND", "정산", "원장", "outbox", "갈래", "일감", "장치", "반증", "in_review", "이슈 창", "—",
@@ -451,6 +454,8 @@ class FirstLine(DeskBase):
         os.makedirs(e)
         msg, ctx = self.start(e)
         self.assertIn(FIRST, ctx)
+        self.assertIn(AFTER_GREETING, ctx)
+        self.assertNotIn("맨 앞", ctx)                                       # 인사말 지침과 맨 앞 자리를 다투지 않는다
         self.assertIn(ic.WELCOME, ctx)
         self.assertIn(ic.WELCOME, msg)                                      # 사람 화면 글은 그대로(앱이 접는다)
 
@@ -460,6 +465,7 @@ class FirstLine(DeskBase):
         os.makedirs(e)
         msg, ctx = self.start(e)
         self.assertIn(FIRST, ctx)
+        self.assertIn(AFTER_GREETING, ctx)
         self.assertIn("이슈 추적기: 잊혀진 1", ctx)
         self.assertIn("ISS-", ctx)
 

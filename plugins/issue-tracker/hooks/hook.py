@@ -4,7 +4,8 @@
 
   데스크톱 앱(진입점 claude-desktop · 2026-12-01): 앱은 사람 화면 글을 접고 첫 말과 함께 세션을 연다. 그래서 연결 카드는 화면에 안
                       띄우고 Claude 에게 질문으로 넘기며(답은 Claude 가 issue_connect 로 · 훅은 답을 안 받음), 처음 안내·잊힘 알림
-                      한 줄은 Claude 첫 답 맨 앞에 싣게 넘긴다(사람 화면 글도 그대로). 그 밖의 진입점(터미널)은 아래 그대로.
+                      한 줄은 Claude 첫 답 첫머리에 싣게 넘긴다(사용자 지침이 정한 인사말 등이 있으면 그 다음 줄 · 사람 화면 글도
+                      그대로). 그 밖의 진입점(터미널)은 아래 그대로.
   SessionStart      : 첫 줄 알림(systemMessage · 사용자 화면용). 첫 줄은 언제나 잊혀진·잊혀져가는 이슈 알림 자리다.
                       그다음 처음 안내(설치 뒤 한 번) · 처음 켠 폴더의 연결 카드(lib/connect/onboard · 고를 것이 있을 때 한 번 · 새로 연 세션만) ·
                       저장 파일이 깨졌으면 원본 자리 /
@@ -287,7 +288,8 @@ def main():
         first = ic.WELCOME if welcomed else (head[0] if head else None)
         if first and ic.desktop(env) and p.get("source") != "compact":
             # 데스크톱 앱은 사람 화면 글(systemMessage)을 「Claude Code 알림」으로 접는다(2026-12-01 실측) → 처음 안내·잊힘 알림
-            # 한 줄을 Claude 첫 답 맨 앞에 싣게 넘긴다(사람 화면 글은 그대로 둔다). 둘 다 없으면 아무 말도 안 한다
+            # 한 줄을 Claude 첫 답 첫머리에 싣게 넘긴다(인사말 지침이 있으면 그 다음 줄 · 사람 화면 글은 그대로 둔다). 둘 다 없으면
+            # 아무 말도 안 한다
             hso = res.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart", "additionalContext": ""})
             hso["additionalContext"] = (ic.desktop_first_line_text(first) + "\n\n" + hso.get("additionalContext", "")).strip()
         if res:
