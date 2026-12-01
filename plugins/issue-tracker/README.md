@@ -290,6 +290,7 @@ claude 는 위로 세 단계까지만 찾습니다(실제로는 「claude, 셸, 
 | `/issue-tracker:window` · 도구 issue_window(자동 허용 · PM 폴더에서도 거절 안 함) · 터미널 window · 창의 탭 고정(feed --set-pin) | chk_window `WindowCommand` · `FeedPin` |
 | 창이 분해형(NFD)으로 넘긴 한글 폴더 경로도 같은 폴더로 봄(열쇠 · 이름) | chk_window `KoreanFolderRoot` |
 | 창 본체의 판단(다시 그리기 억제 · 그리기 실패 뒤 다시 · 고정 뒤 새로 읽기 · 크기·자리 기억 · 넓힌 만큼 큰 고리) | chk_window_body(PMCC 저장소에서 옮겨 온 시험 · osascript 로 화면 없이 돈다) |
+| 시험은 진짜 창·창 켜기를 띄우지 못하고, 띄우려 한 시험은 실패(모든 chk_*.py 가 덫을 읽음 · 새로 만든 환경에도 덫) | chk_window `NoRealWindowsInTests` |
 | 팀원이 읽는 화면 글에 줄표·「나무」·「잊힌」·「살아 있는」 없음 · 카드에 PMCC 은어 없음 | chk_entry `test_team_screen_texts_follow_the_tone_rules` · chk_onboard `Texts` |
 | 시험이 만든 임시 폴더는 시험이 지움 | chk_entry `test_temp_folders_only_through_support` |
 
@@ -414,7 +415,10 @@ python3 -m unittest discover -s <이 폴더>/checks -p "chk_*.py"
 ```
 
 이 폴더만 떼어 내도 돕니다(이웃 폴더를 읽지 않음). 파이썬 3.9 · 3.11 둘 다 확인했습니다.
-`chk_window_body` 는 맥 기본 JavaScript(osascript)로 창 본체의 판단 덩어리를 화면 없이 돌립니다(맥이 아니면 건너뜀). 시험은 진짜 창을 띄우지 않습니다.
+`chk_window_body` 는 맥 기본 JavaScript(osascript)로 창 본체의 판단 덩어리를 화면 없이 돌립니다(맥이 아니면 건너뜀).
+**시험은 진짜 창을 띄우지 않습니다.** 시험 도우미(`checks/support.py`)가 덫 자리(`TRACKER_WINDOW_TRAP`)를 시험이 띄우는 모든 프로그램에 넣고(환경을 처음부터 새로 만들어 넘겨도),
+창 띄우기 두 곳(`lib/window_launch.py` 의 `spawn_detached` · `spawn_window`)은 그 값이 있으면 창·창 켜기를 띄우지 않고 덫 파일에 적습니다. 그 줄이 생긴 시험은 실패로 돌립니다.
+반증 1차(2026-12-01)에서 `InstalledLayout` 이 끄는 값 없이 세션 시작 훅을 돌려 진짜 창 4개 · 창 켜기 9개가 뜨던 것을 이렇게 막았습니다(덫을 넣자 그 시험 8개가 빨개짐 → 끄는 값을 넣어 고침 · 고친 뒤 0.03초 표본 1천여 번에 창 0 · 창 켜기 0).
 `chk_live_install` 은 실제 Claude Code 로 장터 설치를 해 보는 시험이라 기본으로 건너뜁니다. 켜려면 `ISSUE_TRACKER_LIVE=1` 을 앞에 붙입니다
 (claude 로그인 필요 · 설치 방식마다 claude -p 1회, 모두 2회 · 설정 폴더는 임시 폴더 · 자동 업데이트 끔 · 끝나면 임시 설정 폴더를 지움).
 시험은 운영체제 임시 폴더(`$TMPDIR`)에 시험용 폴더를 만들고, 끝나면 지웁니다(`checks/support.py`). 남겨서 보려면 `ISSUE_TRACKER_KEEP_TMP=1`.

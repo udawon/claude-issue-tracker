@@ -6,6 +6,13 @@
 (2026-11-30 검증: 58,613개). 모든 시험은 여기 tmpdir() 로만 임시 폴더를 만든다 — 시험이 끝나면(case 를 주면 그 시험
 끝에, 아니면 프로세스가 끝날 때) 지운다. 시험 PluginFiles.test_temp_folders_only_through_support 가 지킨다.
 ISSUE_TRACKER_KEEP_TMP=1 이면 지우지 않는다(실패 원인을 볼 때).
+
+창 덫(2026-12-01 반증 1차 크리티컬 1: 전체 시험이 진짜 이슈 창을 띄웠다 · InstalledLayout 이 끄는 값 없이 세션 시작 훅을 돌림):
+  이 파일을 읽는 순간 ① TRACKER_WINDOW_TRAP(덫 파일 자리)을 이 프로세스 환경에 넣고 ② 이 프로세스가 띄우는 모든 하위 프로세스에
+  그 값을 넣는다(시험이 환경을 처음부터 새로 만들어 넘겨도 · subprocess.Popen 을 감쌈). 플러그인의 창 띄우기 두 곳
+  (lib/window_launch 의 spawn_detached · spawn_window)은 이 값이 있으면 창·창 켜기 프로그램을 띄우지 않고 덫 파일에 한 줄 적는다.
+  ③ 시험 하나가 끝날 때 덫 파일에 새 줄이 생겼으면 그 시험을 실패로 돌린다(unittest.TestCase.run 을 감쌈).
+  그래서 시험은 진짜 창을 띄울 수 없고, 띄우려 한 시험은 빨개진다. 모든 chk_*.py 가 이 파일을 읽는지는 chk_window 가 지킨다.
 """
 import atexit
 import json
@@ -13,8 +20,10 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
+import unittest
 
 _MADE = []
 
@@ -38,6 +47,52 @@ def _sweep():
         return
     for d in _MADE:
         shutil.rmtree(d, True)
+
+
+# ─── 창 덫 ─────────────────────────────────────────────────────
+TRAP_ENV = "TRACKER_WINDOW_TRAP"          # lib/window_launch.TRAP_ENV 와 같은 이름(시험이 지킴)
+TRAP = os.path.join(tmpdir("it-trap-"), "window-trap.jsonl")
+os.environ[TRAP_ENV] = TRAP
+
+
+def trap_lines(path=None):
+    try:
+        with open(path or TRAP, encoding="utf-8") as fh:
+            return [l for l in fh.read().splitlines() if l.strip()]
+    except OSError:
+        return []
+
+
+if not getattr(subprocess.Popen, "_tracker_trap", False):
+    _popen_init = subprocess.Popen.__init__
+
+    def _init(self, *args, **kw):
+        env = kw.get("env")
+        if env is not None and TRAP_ENV not in env:       # 처음부터 새로 만든 환경에도 덫을 넣는다(시험이 따로 준 덫은 그대로)
+            env = dict(env)
+            env[TRAP_ENV] = TRAP
+            kw["env"] = env
+        _popen_init(self, *args, **kw)
+    subprocess.Popen.__init__ = _init
+    subprocess.Popen._tracker_trap = True
+
+if not getattr(unittest.TestCase, "_tracker_trap", False):
+    _case_run = unittest.TestCase.run
+
+    def _run(self, result=None):
+        before = len(trap_lines())
+        out = _case_run(self, result)
+        new = trap_lines()[before:]
+        if new and result is not None:
+            try:
+                raise AssertionError("시험이 진짜 이슈 창(또는 창 켜기)을 띄우려 했습니다. 막았고 이 시험을 실패로 돌립니다. "
+                                     "세션 시작 훅을 부르는 시험은 ISSUE_TRACKER_WINDOW=0 이나 ISSUE_TRACKER_WINDOW_DRY 를 주십시오: %s"
+                                     % new[:3])
+            except AssertionError:
+                result.addFailure(self, sys.exc_info())
+        return out
+    unittest.TestCase.run = _run
+    unittest.TestCase._tracker_trap = True
 
 
 def read(path, mode="r"):

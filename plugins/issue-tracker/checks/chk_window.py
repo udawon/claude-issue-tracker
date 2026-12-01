@@ -478,6 +478,61 @@ class KoreanFolderRoot(unittest.TestCase):
         self.assertEqual(meta["source"]["folder_name"], name)
 
 
+class NoRealWindowsInTests(unittest.TestCase):
+    """반증 1차 크리티컬 1(2026-12-01): 전체 시험이 진짜 창을 띄웠다. 덫(checks/support.py)이 구조로 막는지 본다."""
+
+    def test_every_check_file_loads_the_helper_that_sets_the_trap(self):
+        for f in sorted(os.listdir(HERE)):
+            if f.startswith("chk_") and f.endswith(".py"):
+                with open(os.path.join(HERE, f), encoding="utf-8") as fh:
+                    src = fh.read()
+                self.assertTrue("\nimport support" in src, f)
+
+    def test_trap_name_is_the_same_on_both_sides(self):
+        self.assertEqual(support.TRAP_ENV, wl().TRAP_ENV)
+        self.assertEqual(os.environ.get(support.TRAP_ENV), support.TRAP)
+
+    def test_children_get_the_trap_even_with_an_env_made_from_scratch(self):
+        p = subprocess.run([PY, "-c", "import os,sys; sys.stdout.write(os.environ.get(%r, ''))" % support.TRAP_ENV],
+                           env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.stdout, support.TRAP)
+
+    def test_a_window_start_is_blocked_and_written_down(self):
+        """덫이 있으면 창(osascript)·창 켜기(--auto)를 띄우지 않고 적는다. 이 시험은 자기 덫 파일을 따로 줘 전체 덫은 안 건드린다."""
+        own = os.path.join(support.tmpdir("it-win-", self), "own-trap.jsonl")
+        code = ("import sys, json; sys.path.insert(0, sys.argv[1]); import window_launch as w; "
+                "a = w.spawn_window(w.window_cmd(sys.argv[2], '/tmp'), sys.argv[3]); "
+                "b = w.spawn_detached([sys.executable, w.__file__, '--auto', '--data', sys.argv[2]]); "
+                "c = w.spawn_detached([sys.executable, '-c', 'pass']); "
+                "print(json.dumps([a.pid, b.pid, c.pid > 0]))")
+        p = subprocess.run([PY, "-c", code, os.path.join(PLUGIN, "lib"), os.path.dirname(own),
+                            os.path.join(os.path.dirname(own), "log.txt")], capture_output=True, text=True, timeout=30,
+                           env=dict(os.environ, **{support.TRAP_ENV: own}))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), [-1, -1, True])          # 창과 창 켜기만 막고, 다른 프로그램은 띄운다
+        lines = support.trap_lines(own)
+        self.assertEqual(len(lines), 2)
+        self.assertIn(JS, json.loads(lines[0])["argv"])
+
+    def test_a_test_that_tries_to_start_a_window_turns_red(self):
+        class Fake(unittest.TestCase):
+            def test_starts_a_window(self):
+                with open(support.TRAP, "a", encoding="utf-8") as fh:      # 띄우기가 덫에 걸린 것과 같은 자국
+                    fh.write(json.dumps({"argv": ["osascript", "issue_window.js"]}) + "\n")
+
+            def test_quiet(self):
+                pass
+        res = unittest.TestResult()
+        real = support.TRAP                     # 속 시험은 따로 둔 덫을 쓴다(이 시험 자신이 덫 자국으로 빨개지지 않게)
+        support.TRAP = os.path.join(support.tmpdir("it-win-", self), "inner-trap.jsonl")
+        try:
+            unittest.defaultTestLoader.loadTestsFromTestCase(Fake).run(res)
+        finally:
+            support.TRAP = real
+        self.assertEqual([str(t).split()[0] for t, _ in res.failures], ["test_starts_a_window"])
+        self.assertIn("진짜 이슈 창", res.failures[0][1])
+
+
 class WindowFilesAndDocs(unittest.TestCase):
     def read(self, *parts):
         with open(os.path.join(*parts), encoding="utf-8") as fh:

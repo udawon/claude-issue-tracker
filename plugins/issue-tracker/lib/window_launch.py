@@ -22,6 +22,8 @@
 프로그램을 끄지 않는다(남의 프로그램을 죽일 일이 없게) · 포트를 쓰지 않는다.
 
 시험용 환경 변수(보통은 없음):
+  TRACKER_WINDOW_TRAP=<파일>        창·창 켜기 프로그램을 띄우지 않고 이 파일에 한 줄 적는다(시험 도우미 checks/support.py 가
+                                    모든 하위 프로세스에 넣는다 · 그 줄이 생긴 시험은 실패로 돌린다 · 반증 1차 크리티컬 1)
   ISSUE_TRACKER_WINDOW_DRY=<파일>   띄우는 대신 띄울 명령을 한 줄씩 적는다(kind = auto: 훅이 떼어 낼 명령 · window: 창 명령)
   ISSUE_TRACKER_TEST_PLATFORM=<이름>  맥인지 가를 때 이 이름을 쓴다(맥이 아닌 컴퓨터의 안내를 맥에서 시험하려고)
 """
@@ -56,6 +58,7 @@ ON = ("1", "true", "on", "yes")
 HEADLESS = {"sdk-cli", "sdk-ts", "sdk-py", "mcp", "claude-code-github-action", "local-agent", "local_agent", "bench"}
 SAME_SESSION = ("compact", "clear")           # 같은 세션이 이어지는 것 — 사람이 닫은 창을 다시 띄우지 않는다
 WINDOW_FILE = "issue_window.js"
+TRAP_ENV = "TRACKER_WINDOW_TRAP"
 
 TEXT_NOT_MAC = "이슈 창은 맥에서만 뜹니다. 이 컴퓨터에서는 /issue-tracker:issues 로 이슈를 봅니다."
 TEXT_UP = "이슈 창이 이미 떠 있습니다."
@@ -106,10 +109,33 @@ def _dry(env, kind, argv):
     return True
 
 
+class _Blocked:
+    """덫에 걸려 띄우지 않은 프로그램 자리(번호 없음 · 곧바로 끝난 것으로 보임)."""
+    pid = -1
+
+    def poll(self):
+        return 1
+
+
+def _trapped(argv):
+    """시험 중(TRACKER_WINDOW_TRAP)에 창(issue_window.js)이나 창 켜기(window_launch.py)를 띄우려 하면 띄우지 않고 덫 파일에 적는다."""
+    path = (os.environ.get(TRAP_ENV) or "").strip()
+    if not path or not any(os.path.basename(str(w)) in (WINDOW_FILE, "window_launch.py") for w in argv):
+        return False
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"argv": [str(w) for w in argv], "pid": os.getpid()}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass                                  # 덫 파일을 못 써도 띄우지는 않는다
+    return True
+
+
 # ─── 떼어 띄우기(훅) ─────────────────────────────────────────────
 def spawn_detached(argv):
     """argv 를 이 프로세스와 떼어 띄우고 기다리지 않는다. 입출력은 모두 버린다 — 출력 관을 물려주면 이 프로세스를 띄운 쪽
     (Claude Code 의 훅 실행)이 그 프로그램이 끝날 때까지 기다린다. 새 세션으로 띄워 훅이 시간 초과로 끊겨도 같이 끊기지 않는다."""
+    if _trapped(argv):
+        return _Blocked()
     return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             start_new_session=True, close_fds=True)
 
@@ -227,6 +253,8 @@ def post_show():
 
 
 def spawn_window(cmd, log_path):
+    if _trapped(cmd):
+        return _Blocked()
     log = open(log_path, "ab")
     try:
         return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,

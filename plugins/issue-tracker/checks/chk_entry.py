@@ -729,7 +729,8 @@ class InstalledLayout(unittest.TestCase):
     def env(self, root, data=None, now=NOW, **kw):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
         env.update({"CLAUDE_CONFIG_DIR": self.cfg, "CLAUDE_PLUGIN_ROOT": root, "ISSUE_TRACKER_NOW": now,
-                    "CLAUDE_PROJECT_DIR": self.work})
+                    "CLAUDE_PROJECT_DIR": self.work,
+                    "ISSUE_TRACKER_WINDOW": "0"})     # 진짜 설치와 같은 꼴이라 창을 띄우려 한다(반증 1차 크리티컬 1 · 덫이 잡음)
         if data:
             env["CLAUDE_PLUGIN_DATA"] = data
         env.update(kw)
