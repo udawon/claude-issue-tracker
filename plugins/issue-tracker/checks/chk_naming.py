@@ -12,6 +12,9 @@
   Entries       이슈를 만드는 길 넷(도구 · 터미널 명령 · 카드 「예」 · 연결 도구 「예」)이 모두 새 이름을 쓴다
                 (기본값 = 옛 꼴은 시험·옛 자료용 · 제품 코드는 name= 을 반드시 준다)
   WindowNames   창: 목록·방사형은 코드명만 보이고(340 폭) · 마우스를 올리면 뜨는 풍선에 전체 이름 · 누르면 전체 이름을 복사
+  ReservedNames 반증 V1(2026-12-01): 코드명이 안쪽 번호(it-5)·옛 글자 번호(a-1)·새 번호 머리(iss-261201-…) 꼴이면 찾기에서 다른
+                이슈를 가리켜 엉뚱한 이슈가 바뀌었다. ① 그런 꼴은 만들 때 거절(대소문자 무관 · 제목에서 지을 때도 안 지음)
+                ② 그래도 기록에 그런 이름이 있으면(손으로 고친 파일 등) 찾기가 둘 다 가리키므로 고르지 않고 거절(아무것도 안 바뀜)
 """
 import ast
 import datetime as dt
@@ -384,6 +387,84 @@ class WindowNames(unittest.TestCase):
         self.assertEqual(src.count("copyText(copyRef("), 2)
         self.assertNotIn("copyText(nd.dataset.id", src)
         self.assertNotIn("copyText(btn.dataset.id", src)
+
+
+class ReservedNames(unittest.TestCase):
+    OLD = ("A", "A-1", "A-1-1", "A-2", "B")                               # 반증 재현 기록: B 가 다섯 번째(안쪽 번호 5)
+
+    def old_db(self):
+        db = ic.empty_db()
+        a, _ = ic.new_issue(db, "옛 메인", AT, proj="p")
+        a1, _ = ic.new_issue(db, "옛 서브", AT, parent="A", proj="p")
+        ic.new_issue(db, "옛 엑스트라", AT, parent="A-1", proj="p")
+        ic.new_issue(db, "옛 서브 둘", AT, parent="A", proj="p")
+        ic.new_issue(db, "옛 메인 둘", AT, proj="p")
+        self.assertEqual([db["issues"][str(n)]["code"] for n in range(1, 6)], list(self.OLD))
+        return db
+
+    def test_names_shaped_like_inner_numbers_old_codes_or_a_new_code_head_are_refused(self):
+        for bad in ("it-5", "IT-5", "It-12", "a-1", "A-1", "ab-3", "a-1-1", "phase-2", "release-2026",
+                    "ISS-261201-iss-261201-a-b", "iss-261130-iss-261130-a-b"):   # 머리를 한 번 뗀 뒤에도 머리 꼴이면 거절
+            with self.assertRaises(ic.TrackerError, msg=bad) as cm:
+                ic.normalize_name(bad)
+            self.assertIn("예:", str(cm.exception), bad)
+        for ok in ("it-5-fix", "phase-2-plan", "login-fix-2", "a1-b2", "ab-cd", "pay-screen", "iss-fix-plan"):
+            self.assertEqual(ic.normalize_name(ok), ok)
+
+    def test_names_made_from_titles_or_candidates_never_take_those_shapes(self):
+        for title in ("IT 5", "Phase 2", "A 1", "ISS 261201 a b"):
+            self.assertIsNone(ic.name_from_text(title), title)
+        got = onboard.candidate_name({"src": "readme", "title": "Phase 2"})
+        self.assertEqual(ic.normalize_name(got), got)
+        self.assertNotEqual(got, "phase-2")
+        db = self.old_db()
+        with self.assertRaises(ic.TrackerError):
+            ic.new_issue(db, "Phase 2", AT, proj="p", name=None)            # 제목에서 지으면 그 꼴이라 거절(지어내지 않음)
+        self.assertEqual(len(db["issues"]), 5)
+
+    def test_the_reported_repro_changes_nothing_through_the_tool_server(self):
+        tmp = F.tmpdir("it-name-v1-", self)
+        data, cwd = os.path.join(tmp, "data"), os.path.join(tmp, "p")
+        os.makedirs(cwd)
+        store = ic.Store(data)
+        with store.tx() as db:
+            db.update(self.old_db())
+        before = json.loads(F.read(os.path.join(data, "issues.json")))
+
+        def call(i, name, args):
+            return {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": name, "arguments": args}}
+        msgs = [call(1, "issue_new", {"title": "이름이 it-5", "name": "it-5"}),
+                call(2, "issue_update", {"code": "it-5", "title": "누가 바뀌나"}),
+                call(3, "issue_new", {"title": "이름이 a-1", "name": "a-1"}),
+                call(4, "issue_new", {"title": "이름이 IT-5", "name": "IT-5"})]
+        p = subprocess.run([PY, SERVER], input="\n".join(json.dumps(m, ensure_ascii=False) for m in msgs) + "\n",
+                           capture_output=True, text=True, cwd=cwd, env=base_env(data), timeout=30)
+        out = {o["id"]: o["result"] for o in (json.loads(l) for l in p.stdout.splitlines())}
+        for i in (1, 3, 4):
+            self.assertTrue(out[i]["isError"], out[i])
+        after = json.loads(F.read(os.path.join(data, "issues.json")))
+        self.assertEqual({k: v["title"] for k, v in after["issues"].items() if k != "5"},
+                         {k: v["title"] for k, v in before["issues"].items() if k != "5"})
+        self.assertEqual(len(after["issues"]), 5)                              # 새 이름은 하나도 안 생김
+        # 2번(code it-5)은 이름이 없으니 안쪽 번호 5(=B)를 가리키는 것이 맞다(옛 길 그대로) · 다른 이슈는 그대로
+
+    def test_a_record_that_already_has_such_a_name_is_not_guessed(self):
+        """만들 때 막아도 기록에 이미 그런 이름이 있을 수 있다(손으로 고친 파일 · 다른 판). 그때 찾기는 둘 다 가리키므로 고르지 않는다."""
+        for ref, clash in (("it-5", "ISS-261201-it-5"), ("IT-5", "ISS-261201-it-5"), ("a-1", "ISS-261201-a-1"),
+                           ("A-1", "ISS-261201-a-1")):
+            db = self.old_db()
+            db["seq"] += 1
+            n = db["seq"]
+            db["issues"][str(n)] = {"n": n, "code": clash, "title": "손으로 넣은 이름", "st": ic.ST_RUN, "pa": None, "proj": "p",
+                                    "t0": ic.iso(AT), "t1": ic.iso(AT), "kids": 0}
+            snap = json.dumps(db, sort_keys=True)
+            self.assertIsNone(ic.find(db, ref), ref)
+            with self.assertRaises(ic.TrackerError, msg=ref) as cm:
+                ic.update_issue(db, ref, AT, title="누가 바뀌나")
+            self.assertIn(clash, str(cm.exception), ref)
+            self.assertEqual(json.dumps(db, sort_keys=True), snap, ref)       # 아무것도 안 바뀜
+            self.assertEqual(ic.find(db, clash)["n"], n)                      # 전체 이름으로는 된다
+            self.assertEqual(ic.find(db, "#5")["code"], "B")                  # 번호를 #로 주면 안쪽 번호
 
 
 if __name__ == "__main__":

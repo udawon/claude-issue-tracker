@@ -80,6 +80,22 @@ NAME_MAX = 32
 NAME_WORDS = (2, 4)
 _NAME_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+){1,3}$")
 NAME_EXAMPLE = "login-error-fix"
+# 받지 않는 코드명 꼴(반증 V1 2026-12-01): 찾기는 번호(#n · IT-n) · 전체 이름 · 코드명을 함께 보므로, 코드명이 다른 번호와 같은 꼴이면
+# 그 번호의 이슈를 가리킨다(it-5 → 안쪽 번호 5 · a-1 → 옛 A-1 · iss-261201-a-b → 다른 이슈의 전체 이름). 대소문자는 코드명을 소문자로
+# 고친 뒤 보므로 IT-5·A-1 도 같다. 옛 글자 번호 꼴은 「글자만인 첫 낱말 + 숫자만인 낱말들」이다(옛 번호는 이 꼴뿐 · letters + -숫자).
+_RESERVED = ((re.compile(r"^it-\d+$"), "이슈의 안쪽 번호(IT-숫자)와 같은 꼴입니다."),
+             (re.compile(r"^[a-z]+(?:-\d+)+$"), "옛 이슈 번호(A-1 같은 「글자 낱말 하나 + 숫자 낱말」)와 같은 꼴입니다."),
+             (re.compile(r"^iss-\d{6}(?:-|$)"), "이슈 번호 머리(ISS-날짜)로 시작합니다."))
+
+
+def _reserved(s):
+    """코드명이 다른 번호와 헷갈리는 꼴이면 그 까닭(사람이 읽는 말) · 아니면 None."""
+    for rx, why in _RESERVED:
+        if rx.match(s):
+            return why
+    return None
+
+
 LEGACY = object()          # new_issue 의 name 기본값 = 옛 글자 번호(시험·옛 자료용 · 제품 코드는 name= 을 반드시 준다)
 
 
@@ -779,28 +795,41 @@ def _by_name(db, ref):
             if re.match(r"^iss-\d{6}-" + re.escape(r) + "$", it["code"].lower())]
 
 
-def find(db, ref):
-    """번호(n · #n · IT-n) · 전체 이름(대소문자 무시 · 옛 글자 번호 포함) · 코드명만(같은 이름이 하나일 때). 없거나 여럿이면 None."""
+def _hits(db, ref):
+    """ref 가 가리킬 수 있는 이슈 모두: 번호(n · #n · IT-n) · 전체 이름(대소문자 무시 · 옛 글자 번호 포함) · 코드명만."""
     r = str(ref or "").strip()
     if not r:
-        return None
+        return []
+    out = []
     m = re.match(r"^(?:#|IT-)?(\d+)$", r, re.I)
-    if m:
-        return db["issues"].get(str(int(m.group(1))))
+    if m and str(int(m.group(1))) in db["issues"]:
+        out.append(db["issues"][str(int(m.group(1)))])
     up = r.upper()
-    for it in db["issues"].values():
-        if it["code"].upper() == up:
-            return it
-    hits = _by_name(db, r)
+    out += [it for it in db["issues"].values() if it["code"].upper() == up]
+    out += _by_name(db, r)
+    seen, uniq = set(), []
+    for it in out:
+        k = it.get("n", id(it))
+        if k not in seen:
+            seen.add(k)
+            uniq.append(it)
+    return uniq
+
+
+def find(db, ref):
+    """번호(n · #n · IT-n) · 전체 이름(대소문자 무시 · 옛 글자 번호 포함) · 코드명만. 가리키는 이슈가 하나일 때만 그것, 없거나 여럿이면 None.
+    여럿 = 같은 코드명이 둘 이상이거나, 코드명이 번호·다른 이름과 같은 꼴이라 둘 다 가리킬 때(반증 V1 · 만들 때 막지만 손으로 고친 기록
+    등에 이미 있을 수 있어 고르지 않는다). 예전에는 번호를 먼저 보아 코드명 it-5 로 안쪽 번호 5 의 이슈가 바뀌었다."""
+    hits = _hits(db, ref)
     return hits[0] if len(hits) == 1 else None
 
 
 def _need(db, ref):
     it = find(db, ref)
     if it is None:
-        hits = _by_name(db, ref)
+        hits = _hits(db, ref)
         if len(hits) > 1:
-            raise TrackerError("코드명 %r 인 이슈가 %d개입니다: %s. 전체 이름으로 주세요."
+            raise TrackerError("%r 로 가리킬 수 있는 이슈가 %d개입니다: %s. 전체 이름으로 주세요(안쪽 번호는 #숫자)."
                                % (ref, len(hits), " · ".join("%s 「%s」" % (i["code"], i["title"]) for i in hits)))
         raise TrackerError("그런 이슈가 없습니다: %r" % ref)
     return it
@@ -834,6 +863,9 @@ def normalize_name(raw):
         raise _name_error(raw, "%d자입니다." % len(s))
     if not _NAME_RE.match(s):
         raise _name_error(raw, "꼴이 맞지 않습니다.")
+    why = _reserved(s)
+    if why:                               # 그대로 받으면 찾기에서 다른 이슈를 가리킨다(반증 V1)
+        raise _name_error(raw, why + " 다른 이슈와 헷갈려 받지 않습니다. 낱말을 하나 더 넣어 주세요(예: phase-2-plan).")
     return s
 
 
@@ -851,7 +883,7 @@ def name_from_text(text, max_words=NAME_WORDS[1]):
     s = "-".join(words)
     if len(s) > NAME_MAX:
         return None
-    return s if _NAME_RE.match(s) else None
+    return s if _NAME_RE.match(s) and not _reserved(s) else None     # 헷갈리는 꼴은 짓지 않는다(반증 V1)
 
 
 def pick_name(name, title):
