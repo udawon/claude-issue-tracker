@@ -285,6 +285,37 @@ class ConnectTool(DeskBase):
         made, err = self.tool(md, "issue_new", {"title": "이제 여기 적음", "name": "now-local"})
         self.assertFalse(err, made)
 
+    def test_a_plain_yes_with_several_places_is_refused_and_writes_nothing(self):
+        """반증 V2(2026-12-01): issues/ 와 TODO.md 가 둘 다 있는 폴더에서 「예」류가 오면 첫 후보로 굳었다(번호를 안 골랐는데).
+        후보가 여럿이면 「예」류는 거절하고 번호로 고르라며 목록을 돌려주고 아무것도 쓰지 않는다. 후보가 하나면 지금처럼 받는다."""
+        two = os.path.join(self.tmp, "two-places")
+        F.md_folder(two)
+        F.todo_file(two)
+        _, ctx = self.start(two)
+        self.assertIn("번호로", ctx)
+        before = json.dumps(self.conn(two), sort_keys=True)
+        for said in ("yes", "예", "네", "좋아요", "ok", "OK", "넵"):
+            text, err = self.tool(two, "issue_connect", {"choice": said})
+            self.assertTrue(err, (said, text))
+            self.assertIn("번호", text, said)
+            self.assertIn("1)", text, said)
+            self.assertIn("2)", text, said)
+            self.assertEqual(json.dumps(self.conn(two), sort_keys=True), before, said)   # 연결 기억 그대로(아무것도 안 씀)
+        text, err = self.tool(two, "issue_connect", {"choice": "2"})
+        self.assertFalse(err, text)
+        self.assertEqual((self.conn(two)["kind"], self.conn(two)["how"]), ("todo_file", "asked"))
+        one = self.todo_folder("one-place")                                   # 후보 하나: 「예」는 그대로 받는다
+        self.start(one)
+        self.assertFalse(self.tool(one, "issue_connect", {"choice": "네"})[1])
+        self.assertEqual(self.conn(one)["kind"], "todo_file")
+
+    def test_the_app_question_with_several_places_tells_claude_a_plain_yes_needs_a_number(self):
+        two = os.path.join(self.tmp, "two-places")
+        F.md_folder(two)
+        F.todo_file(two)
+        _, ctx = self.start(two)
+        self.assertIn("번호를 다시", ctx)
+
     def test_proposal_question_takes_yes_later_and_edit(self):
         plain = os.path.join(self.tmp, "plain")
         F.git_project(plain)

@@ -587,7 +587,8 @@ def _desk_map(mode, items):
     store_no = _store_no(items) or len(items) - 1
     if len(cands) == 1:
         return ("「예」 → choice=\"1\" · 「아니요」나 「이 컴퓨터에만」 → choice=\"%d\" · 「나중에」 → choice=\"later\"." % store_no)
-    return "번호로 답하면 → choice=\"그 번호\" · 「나중에」 → choice=\"later\"."
+    return ("번호로 답하면 → choice=\"그 번호\" · 「나중에」 → choice=\"later\" · 「예」처럼 번호 없이 답하면 도구를 부르지 말고 "
+            "몇 번인지 번호를 다시 물어 주세요(찾은 곳이 여럿이라 「예」로는 고를 수 없습니다).")
 
 
 def desk_context(mode, items, question):
@@ -1010,7 +1011,11 @@ def connect(data_dir, folder, env, choice=None, now=None, make=None):
     if kind == "num" and 1 <= n <= len(opts):
         pick = opts[n - 1]
     elif kind == "yes":
-        pick = opts[0]
+        real = [o for o in opts if o.get("kind") not in ("plugin_store", "later")]
+        if len(real) > 1:                 # 찾은 곳이 여럿이면 「예」는 어느 것도 고른 것이 아니다(반증 V2 · 첫 후보로 굳던 것)
+            return False, ("이슈 추적기: 이어 볼 곳이 %d곳이라 「예」로는 고를 수 없습니다. 번호로 골라 주세요"
+                           "(아무것도 바꾸지 않았습니다).\n%s" % (len(real), listing))
+        pick = opts[0]                    # 찾은 곳이 하나(또는 없음)면 지금처럼 그것
     elif kind == "later":
         pick = {"kind": "later"}
     elif kind == "here":
