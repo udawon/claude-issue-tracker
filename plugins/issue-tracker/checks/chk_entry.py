@@ -564,7 +564,7 @@ class ToolServer(unittest.TestCase):
         self.assertEqual(out[0]["result"]["protocolVersion"], "2025-03-26")
         self.assertIn("tools", out[0]["result"]["capabilities"])
         names = sorted(t["name"] for t in out[1]["result"]["tools"])
-        self.assertEqual(names, ["issue_list", "issue_new", "issue_update"])
+        self.assertEqual(names, ["issue_list", "issue_new", "issue_update", "issue_window"])   # issue_window: 맥 이슈 창(2026-12-01)
         for t in out[1]["result"]["tools"]:
             self.assertEqual(t["inputSchema"]["type"], "object")
 
@@ -952,7 +952,7 @@ class PluginFiles(unittest.TestCase):
         이제 명령은 도구 서버로만 일하고, 모델이 Skill 로 먼저 부르지 않게 사용자 전용으로 둔다."""
         d = os.path.join(PLUGIN, "commands")
         files = sorted(f for f in os.listdir(d) if f.endswith(".md"))
-        self.assertEqual(files, ["issues.md", "new.md"])
+        self.assertEqual(files, ["issues.md", "new.md", "window.md"])
         for f in files:
             src = open(os.path.join(d, f), encoding="utf-8").read()
             head = src.split("---", 2)[1]
@@ -998,7 +998,7 @@ class PluginFiles(unittest.TestCase):
                     for w in banned:
                         if w in node.value:
                             hits.append("%s:%d %s %r" % (os.path.relpath(f, PLUGIN), node.lineno, w, node.value[:50]))
-        for f in ("issues.md", "new.md"):
+        for f in ("issues.md", "new.md", "window.md"):
             src = open(os.path.join(PLUGIN, "commands", f), encoding="utf-8").read()
             hits += ["commands/%s %s" % (f, w) for w in banned if w in src]
         man = json.load(open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"), encoding="utf-8"))

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """issue-tracker 도구 서버(MCP · stdio · 줄마다 JSON-RPC 2.0). 표준 라이브러리만 · python3.9 호환 · 네트워크 0.
 
-도구 셋: issue_new · issue_update · issue_list. 기록은 lib/issues_core.Store(이 컴퓨터 안 한 파일)에만 쓴다.
+도구 셋: issue_new · issue_update · issue_list · issue_window. 기록은 lib/issues_core.Store(이 컴퓨터 안 한 파일)에만 쓴다.
+issue_window 는 맥 이슈 창을 띄운다(lib/window_launch · 이미 떠 있으면 앞으로 · 맥이 아니면 안내 한 줄 · 기록은 안 바꿈).
 pmcc-core 의 PM 폴더와 다른 곳(PM 이슈 파일·Mindshare·md 폴더·할 일 파일·GitHub)에 연결된 폴더에서는 issue_new·issue_update 를
 거절한다(isError · 까닭 글 · lib/connect/registry.write_refusal). 사람이 /issue-tracker:new 로 불러도 같은 도구라 서버는 모델 호출과
 가를 수 없으므로 똑같이 거절한다. issue_list(보기)는 된다.
@@ -47,6 +48,10 @@ TOOLS = [
      "description": "이 폴더의 진행 중인 메인 이슈와 그 아래 이슈들을 보여 준다(all=true 면 모든 폴더의 이슈 · 끝난 것 포함). "
                     "view=true 면 사람이 읽는 한 화면(/issue-tracker:issues 명령용)으로 돌려준다.",
      "inputSchema": {"type": "object", "properties": {"all": {"type": "boolean"}, "view": {"type": "boolean"}}}},
+    {"name": "issue_window",
+     "description": "맥 이슈 창(늘 위에 뜨는 작은 창)을 띄운다. 이미 떠 있으면 앞으로 꺼낸다. 사용자가 /issue-tracker:window 로 "
+                    "청할 때만 쓴다. 맥이 아니면 안내 한 줄만 돌려준다. 이슈 기록은 바꾸지 않는다.",
+     "inputSchema": {"type": "object", "properties": {}}},
 ]
 
 
@@ -142,6 +147,12 @@ def run_tool_inner(store, name, args, at, pj):
         same = "바뀐 것 없음" + ("(손댄 날만 오늘로)" if snap["st"] not in ic.CLOSED else "")
         return "[%s] %s 「%s」: %s (지금 %s)" % (snap["code"], snap["code"], snap["title"],
                                             ", ".join(changes) or same, snap["st"])
+    if name == "issue_window":            # 창 켜기: 기록을 바꾸지 않으므로 PM 폴더에서도 거절하지 않는다(승인 창은 뜸)
+        import window_launch as WL        # 늦은 import — 창 부분이 깨져도 나머지 도구는 돈다
+        code, text = WL.launch(store.dir, os.environ.get("CLAUDE_PROJECT_DIR") or here() or os.path.expanduser("~"))
+        if code:
+            raise ic.TrackerError(text)
+        return text
     if name == "issue_list":
         show_all = bool(args.get("all"))
         if args.get("view"):

@@ -50,7 +50,7 @@ TITLE_MAX = 200
 DEFAULT_DIR_NAME = "issue-tracker-inline"
 LINE_PX, HEADER_PX = 24, 48          # 3판 tree_build 와 같은 가정값
 TOOL_PREFIX = "mcp__plugin_issue-tracker_tracker__"
-TOOL_NAMES = ("issue_new", "issue_update", "issue_list")
+TOOL_NAMES = ("issue_new", "issue_update", "issue_list", "issue_window")   # issue_window: 맥 이슈 창 켜기(2026-12-01)
 WRITE_TOOLS = ("issue_new", "issue_update")        # 기록을 바꾸는 도구 — PM 폴더에서는 거절한다(issue_list 는 보기만)
 NOT_HUMAN_PREFIX = ("<task-notification", "<scheduled-task", "<cron", "<peer-message", "<teammate-message",
                     "<agent-message", "<local-command", "<command-")

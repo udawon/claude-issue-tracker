@@ -204,6 +204,7 @@ claude 는 위로 세 단계까지만 찾습니다(실제로는 「claude, 셸, 
   - `issues.json`: 이슈 기록
   - `connections.json`: 폴더별 연결 기억(아래)
   - `follow.json`: 사람이 마지막으로 말을 건 폴더(맥 이슈 창이 따라가는 신호 · 아래)
+  - `window/`: 맥 이슈 창 상태(위 「이슈 창」 · 폴더 권한 700 · 창 번호 · 크기·자리 · 고른 보기 · 고정 탭 · 기록 파일)
   - `remote/github-<번호>.json`: GitHub 이슈를 연결한 폴더만. 받아 둔 사본(그 저장소 이슈의 번호 · 제목 · 상태 · 날짜 · 부모 · 막힘 · 받은 시각 · 본문은 안 넣음). 옆에 시도한 시각과 안 됐을 때의 까닭 낱말 · gh 종료 코드(`.try` · gh 가 낸 글은 안 남김)와 받는 중 표시(`.refresh.lock`)
 - **훅·도구 서버·터미널 명령·창 입구는 같은 자리를 씁니다.** 도구 서버 설정(`.mcp.json`)에는 이 값을 다시 적지 않습니다. 장터 설치에서 Claude Code 가 그 칸의 `${CLAUDE_PLUGIN_DATA}` 를 풀지 않고 글자 그대로 넘겨, 처음 올린 판은 도구 서버가 다른 폴더(`issue-tracker-inline`)에 쓰는 바람에 잊힘 알림이 뜨지 않았습니다(2026-11-30 실측 · v2.1.332).
   터미널 명령과 창 입구는 이 값을 받지 못합니다. GitHub 장터 설치본이면 설치 자리(`…/plugins/cache/<장터>/<플러그인>/<판>/`)에서 같은 이름을 계산하고(실제 설치로 확인 · `chk_live_install`), 그 밖에는 가장 최근에 바뀐 기록을 찾습니다.
@@ -211,7 +212,7 @@ claude 는 위로 세 단계까지만 찾습니다(실제로는 「claude, 셸, 
   여러 곳이면 고르지 않고 첫 화면에 **한 번만** 알립니다. 안내에 적힌 명령을 글자 그대로 치면 됩니다(예: `python3 "<이 폴더>/bin/issue-tracker" adopt issue-tracker-inline`). 이름만 주면 지금 기록과 같은 자리 아래에서 찾습니다.
   다시 보려면 `adopt` 를 이름 없이 칩니다(고를 곳 목록). 목록이 바뀌면(다른 기록 자리가 늘면) 다시 한 번 알립니다.
 - 이슈마다: 번호(일련번호 · 자리 번호 A-1) · 시각(만든 · 마지막 손댄 · 끝낸 · 떼어 낸) · 제목(200자까지) · 상태(보류면 무엇을 기다리는지) · 부모 · **작업 폴더 이름(경로 아님)**
-- `issues.json` 의 그 밖: 처음 안내를 띄운 시각 · 기록을 옮겨 왔으면 어느 자리에서 언제 옮겼는지(자리 이름·시각) · 첫 화면에 알린 다른 기록 자리 이름들. **세션 번호는 남기지 않습니다**(4단계까지 있던 「세션별 다룬 이슈」 기록은 5단계에서 없앴고, 옛 파일에 있으면 다음에 쓸 때 지워집니다)
+- `issues.json` 의 그 밖: 처음 안내를 띄운 시각 · 맥이 아닌 컴퓨터에서 이슈 창 안내를 띄운 시각(`window_told`) · 기록을 옮겨 왔으면 어느 자리에서 언제 옮겼는지(자리 이름·시각) · 첫 화면에 알린 다른 기록 자리 이름들. **세션 번호는 남기지 않습니다**(4단계까지 있던 「세션별 다룬 이슈」 기록은 5단계에서 없앴고, 옛 파일에 있으면 다음에 쓸 때 지워집니다)
 - **`connections.json` 에는 경로가 들어갑니다.** 폴더 열쇠(실제 경로의 sha256 앞 16자) · 폴더 이름 · 연결 대상 · 그 대상을 다시 읽을 자리(md 폴더 경로 · 할 일 파일 경로 · 장부 경로 · GitHub 저장소 이름 등) · 언제 어떻게 정했는지 · 카드를 띄운 세션 번호와 후보(답을 기다리는 동안만).
   연결 대상을 다시 읽으려면 그 자리가 있어야 해서 경로를 남깁니다. 이 컴퓨터 안 · 권한 600 입니다.
   git 이 느려 다음 세션에 다시 찾는 폴더는 「다시 찾는 중(how=retry)」과 다시 찾은 횟수가 들어갑니다. 카드 후보 글은 비밀값처럼 보이는 것을 가린 뒤에 들어갑니다.
@@ -284,10 +285,35 @@ claude 는 위로 세 단계까지만 찾습니다(실제로는 「claude, 셸, 
 | 세션 시작의 첫 줄 묶음은 맡은 폴더(PM 이슈 파일 · Mindshare)를 읽지도 않음 · 보기는 읽음 · 터미널 notice 도 맡은 폴더를 첫 줄에 안 섞음 | chk_connected `QuietFoldersAreNotRead` |
 | 따라가기 신호에 경로 없음 · 기계 글 거름 | chk_onboard `test_prompt_hook_leaves_the_follow_signal_even_in_a_pm_folder` · chk_connect `Filters` · `FollowAndPin` |
 | 창 입구가 설치본 기록을 읽음(가장 최근 기록으로 가지 않음) · 창이 받는 자료 열쇠가 같음 | chk_connect `test_feed_in_an_installed_copy_reads_the_install_record` · `Contract` |
+| 맥 · 사람이 연 세션에서만 창을 저절로 띄움(헤드리스 · 담당 · 대화 요약 · /clear · 끄는 값 · 시험용 기록 자리는 안 띄움 · 맥이 아니면 안내 한 줄 한 번) · 훅은 떼어 맡기고 기다리지 않음(출력 관을 물려주지 않음) · PM 폴더에서도 창은 띄우되 글은 없음 | chk_window `AutoOpenRules` · `HookStartsTheWindow` |
+| 「떠 있나」 = 이 사용자의 osascript 가운데 issue_window.js 를 돌리는 것(PMCC 켜는 대본의 창 포함 · 창 시험 대본·다른 프로그램은 아님) · ps 를 못 돌리면 번호 파일 · 떠 있으면 세션 시작은 아무것도 안 하고 명령은 앞으로 꺼냄 · 둘을 거의 같이 불러도 하나만 · 창 입구에 이 설치본 기록 자리를 넘김 | chk_window `FindingTheWindow` · `Launching` |
+| `/issue-tracker:window` · 도구 issue_window(자동 허용 · PM 폴더에서도 거절 안 함) · 터미널 window · 창의 탭 고정(feed --set-pin) | chk_window `WindowCommand` · `FeedPin` |
+| 창 본체의 판단(다시 그리기 억제 · 그리기 실패 뒤 다시 · 고정 뒤 새로 읽기 · 크기·자리 기억 · 넓힌 만큼 큰 고리) | chk_window_body(PMCC 저장소에서 옮겨 온 시험 · osascript 로 화면 없이 돈다) |
 | 팀원이 읽는 화면 글에 줄표·「나무」·「잊힌」·「살아 있는」 없음 · 카드에 PMCC 은어 없음 | chk_entry `test_team_screen_texts_follow_the_tone_rules` · chk_onboard `Texts` |
 | 시험이 만든 임시 폴더는 시험이 지움 | chk_entry `test_temp_folders_only_through_support` |
 
 변이 시험: 방어를 한 곳씩 망가뜨린 사본에서 위 시험이 잡는지 봤습니다. 변이 대본은 이 저장소에 넣지 않았습니다.
+
+## 이슈 창
+
+맥에서는 이슈를 늘 위에 뜨는 작은 창으로 봅니다(처음 340×500 · 가장자리를 끌어 좌우·위아래·대각선으로 늘림 · 목록과 방사형 보기 · 줄을 누르면 번호 복사).
+창은 사람이 마지막으로 말을 건 폴더를 따라가고, 창 위 탭으로 한 폴더에 고정할 수 있습니다(아래 「창에 넣기」의 입구가 자료를 냅니다).
+창 본체는 이 폴더의 `window/`(`issue_window.js` · `issue_window.html`)이고, 켜는 일은 `lib/window_launch.py` 가 합니다. 맥 기본 도구(osascript)만 씁니다. 서버·포트를 쓰지 않습니다.
+
+| 하고 싶은 일 | 하는 법 |
+|---|---|
+| 켜기 | 세션을 열면(`claude` 새로 열기 · `--continue`·`--resume` 이어 열기) 창이 안 떠 있을 때 저절로 뜹니다. 세션 시작을 기다리게 하지 않습니다(따로 떼어 띄움) |
+| 다시 켜기 | Claude Code 에서 `/issue-tracker:window` · 터미널에서 `python3 "<이 폴더>/bin/issue-tracker" window`. 이미 떠 있으면 앞으로 꺼냅니다 |
+| 닫기 | 창의 빨간 닫기 단추. 닫으면 남는 프로그램이 없습니다. 다음에 세션을 열 때 다시 뜹니다 |
+| 저절로 뜨지 않게 | 환경 변수 `ISSUE_TRACKER_WINDOW` 를 `0` · `false` · `off` · `no` 중 하나로 둡니다(앞뒤 공백·대소문자 무시). `/issue-tracker:window` 로는 그래도 뜹니다 |
+
+- **맥 전용입니다.** 윈도우·리눅스에서는 창을 띄우지 않고, 처음 한 번 세션 첫 화면에 「이슈 창은 맥에서만 뜹니다. 이 컴퓨터에서는 /issue-tracker:issues 로 이슈를 봅니다.」 한 줄을 보입니다. `/issue-tracker:window` 도 같은 한 줄을 돌려줍니다(오류 아님).
+- **Claude 데스크톱 앱의 Code 화면**에서도 세션을 열 때 같은 훅이 돌아 창이 뜹니다. 같은 플러그인·같은 기록을 쓰고, 창은 Code 화면에서 말을 건 폴더도 따라갑니다(2026-12-01 시험: Code 화면에서 훅·명령·도구 서버가 돌고 따라가기 신호가 바뀜). Code 화면에서 창이 뜨는 것 자체는 아직 직접 보지 못했습니다.
+- 저절로 띄우지 않는 세션: 화면 없이 도는 세션(`claude -p` · SDK 처럼 Claude Code 가 알려 주는 입구 이름이 sdk-cli · sdk-py · sdk-ts · mcp · local-agent 등인 세션) · 담당(서브에이전트) 세션 · 대화 요약(compact) · `/clear` · 기록 자리를 직접 준 세션(`ISSUE_TRACKER_DATA` · 시험용 · `ISSUE_TRACKER_WINDOW=1` 이면 띄움).
+- PM 폴더(pmcc-core)와 PM 이슈 파일·Mindshare 가 맡은 폴더에서도 창은 띄웁니다. 창은 보기일 뿐이고(그 폴더의 이슈를 보여 줌), 첫 화면 글은 여전히 띄우지 않습니다.
+- **이미 떠 있는지**는 이 맥 사용자의 프로그램 가운데 `issue_window.js` 를 돌리는 `osascript` 가 있는지로 봅니다. 그래서 다른 길로 띄운 같은 창(PMCC 저장소의 `PMCC-issue-window.command` 로 띄운 창 등)이 떠 있어도 하나 더 띄우지 않습니다. 「떠 있나」와 띄우기는 사용자마다 하나인 잠금 파일(임시 폴더) 안에서 해서, 두 세션을 거의 같이 열어도 하나만 뜹니다.
+- 창 상태는 기록 자리 안 `window/` 폴더(권한 700)에 둡니다: 창 번호(`issue_window.pid`) · 크기·자리와 고른 보기(`issue_window.json`) · 고정한 탭(`issue_window_pin.json`) · 기록 파일(`issue_window.log` · 512KB 넘으면 한 벌 돌림). 창이 뜨지 않으면 이 기록 파일을 봅니다.
+- 창이 10초마다 부르는 입구는 이 플러그인의 `lib/connect/feed.py` 이고, 띄울 때 이 설치본의 기록 자리(`--data`)를 넘깁니다. 그래서 다른 설치(개발판 등)의 기록과 섞이지 않습니다.
 
 ## 창에 넣기
 
@@ -296,7 +322,10 @@ claude 는 위로 세 단계까지만 찾습니다(실제로는 「claude, 셸, 
 
 ```
 python3 -I -B <이 폴더>/lib/connect/feed.py [--data <기록 자리>] [--state <창 상태 폴더>] [--root <폴더>] [--today YYYY-MM-DD]
+python3 -I -B <이 폴더>/lib/connect/feed.py --set-pin <폴더 열쇠>|auto --state <창 상태 폴더>
 ```
+
+`--set-pin` 은 창의 탭 고정·풀기입니다(이 플러그인이 띄운 창이 직접 부름 · 폴더 열쇠 꼴이 아니면 종료 2).
 
 **4판 창 내보내기**(이 추적기 기록만):
 
@@ -314,8 +343,11 @@ python3 <이 폴더>/bin/issue-tracker export --json issues.json --js trees.js -
 | `ISSUE_TRACKER_GUIDE` | `mcp` | 「파생 제안」 지시를 넣는 자리: `mcp`(도구 서버 안내) · `start`(세션 시작) · `turn`(매 턴). 쉼표로 여럿 |
 | `ISSUE_TRACKER_STATUS` | `tell` | 끝났다는 말에: `tell` 바로 바꾸고 알림 · `ask` 묻고 바꿈 |
 | `ISSUE_TRACKER_AUTOALLOW` | `1` | `0`·`false`·`off`·`no`(앞뒤 공백·대소문자 무시)면 자기 도구도 승인 창을 띄움 |
+| `ISSUE_TRACKER_WINDOW` | 켬 | `0`·`false`·`off`·`no` 면 세션을 열 때 맥 이슈 창을 저절로 띄우지 않음(`/issue-tracker:window` 는 됨) · `ISSUE_TRACKER_DATA` 를 준 세션은 이 값이 `1`·`true`·`on`·`yes` 일 때만 띄움 |
 | `ISSUE_TRACKER_DATA` | 없음 | 기록 폴더를 직접 지정(시험용) |
 | `ISSUE_TRACKER_NOW` | 없음 | 지금 시각을 바꿈(잊힘 판정을 날짜를 옮겨 시험할 때만) |
+| `ISSUE_TRACKER_WINDOW_DRY` | 없음 | 창을 띄우는 대신 띄울 명령을 이 파일에 한 줄씩 적음(시험용) |
+| `ISSUE_TRACKER_TEST_PLATFORM` | 없음 | 맥인지 가를 때 이 이름을 씀(맥이 아닌 컴퓨터의 안내를 맥에서 시험할 때만) |
 
 ## 알려진 한계 (시제품)
 
@@ -363,6 +395,10 @@ python3 <이 폴더>/bin/issue-tracker export --json issues.json --js trees.js -
 - 조건이 채워진 보류는 그날부터 7일 동안 「진행」으로 보입니다(3판 규칙과 같음).
 - 윈도우에서는 파일 잠금 없이 돕니다(시험 안 함).
 - 긴 대화·대화 요약(compact) 뒤에도 규칙을 계속 지키는지는 시험하지 않았습니다(대본은 2~8마디).
+- **이슈 창 「떠 있나」는 프로그램 이름과 명령줄로 봅니다.** 창 본체 파일 이름(`issue_window.js`)을 바꿔 띄운 창은 못 알아봐 하나 더 띄웁니다. 반대로 `osascript` 로 `issue_window.js` 라는 이름의 다른 대본을 돌리면 창이 떠 있는 것으로 봅니다. 다른 맥 사용자의 창은 보지 않습니다.
+  PMCC 켜는 대본은 자기 번호 파일만 보므로, 이 플러그인 창이 떠 있을 때 그 대본을 더블클릭하면 창이 둘이 됩니다(PMCC 쪽을 이 플러그인의 켜는 길로 바꾸면 풀림 · 바꾸기 전까지의 한계).
+- 이슈 창을 닫아도 다음에 세션을 열면 다시 뜹니다. 계속 안 보려면 `ISSUE_TRACKER_WINDOW=0` 을 둡니다. 세션 시작 때 뜬 창이 실패하면 화면에 알리지 않고 `window/issue_window.log` 에만 남깁니다.
+- 원격(ssh)으로 연 세션에서도 창을 띄우려 합니다. 화면이 없을 때 어떻게 되는지는 확인하지 않았습니다(실패하면 기록 파일에만 남습니다).
 
 ## 시험 돌리기
 
@@ -371,6 +407,7 @@ python3 -m unittest discover -s <이 폴더>/checks -p "chk_*.py"
 ```
 
 이 폴더만 떼어 내도 돕니다(이웃 폴더를 읽지 않음). 파이썬 3.9 · 3.11 둘 다 확인했습니다.
+`chk_window_body` 는 맥 기본 JavaScript(osascript)로 창 본체의 판단 덩어리를 화면 없이 돌립니다(맥이 아니면 건너뜀). 시험은 진짜 창을 띄우지 않습니다.
 `chk_live_install` 은 실제 Claude Code 로 장터 설치를 해 보는 시험이라 기본으로 건너뜁니다. 켜려면 `ISSUE_TRACKER_LIVE=1` 을 앞에 붙입니다
 (claude 로그인 필요 · 설치 방식마다 claude -p 1회, 모두 2회 · 설정 폴더는 임시 폴더 · 자동 업데이트 끔 · 끝나면 임시 설정 폴더를 지움).
 시험은 운영체제 임시 폴더(`$TMPDIR`)에 시험용 폴더를 만들고, 끝나면 지웁니다(`checks/support.py`). 남겨서 보려면 `ISSUE_TRACKER_KEEP_TMP=1`.

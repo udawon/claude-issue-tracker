@@ -7,6 +7,7 @@
   issue-tracker view [--all] [--here]             # 사람이 보는 한 화면(모든 폴더 · --here 면 이 폴더만)
   issue-tracker export [--json 파일] [--js 파일] [--key 이름]   # 4판 창이 읽는 자료
   issue-tracker notice                            # 잊혀진·잊혀져가는 한 줄
+  issue-tracker window                            # 맥 이슈 창을 띄움(이미 떠 있으면 앞으로 · 맥이 아니면 안내 한 줄)
   issue-tracker adopt [<이름 또는 폴더>]            # 이름 없이: 고를 곳 목록 · 이름(같은 기록 자리 아래) 또는 폴더: 그 이슈를 지금 자리로
                                                   # (지금 자리가 비었을 때만 · 원본은 그대로)
 기록 자리: ISSUE_TRACKER_DATA → CLAUDE_PLUGIN_DATA → 장터 설치본 자리에서 계산 → <설정 폴더>/plugins/data/issue-tracker*/ (lib/issues_core.resolve_data_dir)
@@ -68,12 +69,18 @@ def main(argv=None):
     e.add_argument("--key", default="plugin")
     e.add_argument("--here", action="store_true")
     sub.add_parser("notice")
+    sub.add_parser("window")
     ad = sub.add_parser("adopt")
     ad.add_argument("src", nargs="?")
     ns = ap.parse_args(argv)
     if not ns.cmd:
         ns = ap.parse_args(["view"])
 
+    if ns.cmd == "window":                # 기록을 바꾸지 않는다 — 창 켜기만(lib/window_launch)
+        import window_launch as WL
+        code, text = WL.launch(ic.resolve_data_dir(), os.getcwd())
+        print(text)
+        return code
     store = ic.Store(ic.resolve_data_dir())
     at = ic.now()
     proj = ic.proj_name(os.getcwd())

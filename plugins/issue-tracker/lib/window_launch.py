@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""window_launch — 맥 이슈 창(늘 위에 뜨는 작은 창 · window/issue_window.js)을 켠다. python3.9 호환 · 표준 라이브러리만.
+
+부르는 길 셋:
+  ① 세션 시작 훅(hooks/hook.py): 맥 · 사람이 연 세션이면 spawn_auto() 로 이 파일을 따로 떼어 띄우고 곧바로 돌아온다
+     (훅은 기다리지 않는다 — 창이 떴는지 보는 일은 떼어 낸 쪽이 한다 · 세션 시작을 늦추지 않음)
+  ② 명령 /issue-tracker:window → 도구 issue_window(mcp/server.py) → launch()
+  ③ 터미널 issue-tracker window(bin/issue-tracker) → launch()
+  떼어 낸 쪽의 명령줄: python3 -I -B window_launch.py --auto --data <기록 자리> --root <폴더>
+
+「떠 있나」: 이 사용자의 프로세스 가운데 issue_window.js 를 돌리는 osascript 가 있으면 떠 있다(list_windows).
+  창 본체 자리·상태 폴더와 상관없이 보므로 PMCC 켜는 대본(PMCC-issue-window.command)으로 뜬 창도 떠 있는 것으로 본다.
+  ps 를 못 돌리면 이 창의 번호 파일(<상태 폴더>/issue_window.pid)로만 본다.
+  「떠 있나」와 띄우기는 사용자마다 하나인 잠금 파일(임시 폴더) 안에서 한다 — 두 세션을 거의 같이 열어도 하나만 뜬다.
+떠 있으면: 세션 시작(①)은 아무것도 안 한다(초점을 빼앗지 않게) · 명령(②③)은 앞으로 꺼낸다(PMCC 창과 같은 알림 이름).
+맥이 아니면 띄우지 않고 안내 한 줄만 돌려준다(오류로 끝내지 않는다).
+끄는 스위치 ISSUE_TRACKER_WINDOW=0 · false · off · no 는 ①(저절로 띄우기)만 끈다. 명령(②③)은 사람이 청한 것이라 띄운다.
+남기는 것: <기록 자리>/window/(권한 700) 안에 창 상태(번호 · 크기·자리 · 고른 보기 · 고정 탭 · 기록 파일 issue_window.log).
+프로그램을 끄지 않는다(남의 프로그램을 죽일 일이 없게) · 포트를 쓰지 않는다.
+
+시험용 환경 변수(보통은 없음):
+  ISSUE_TRACKER_WINDOW_DRY=<파일>   띄우는 대신 띄울 명령을 한 줄씩 적는다(kind = auto: 훅이 떼어 낼 명령 · window: 창 명령)
+  ISSUE_TRACKER_TEST_PLATFORM=<이름>  맥인지 가를 때 이 이름을 쓴다(맥이 아닌 컴퓨터의 안내를 맥에서 시험하려고)
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PLUGIN_ROOT = os.path.dirname(HERE)
+for _p in (HERE, os.path.join(HERE, "connect")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+JS = os.path.join(PLUGIN_ROOT, "window", "issue_window.js")
+HTML = os.path.join(PLUGIN_ROOT, "window", "issue_window.html")
+FEED = os.path.join(HERE, "connect", "feed.py")
+OSASCRIPT = "/usr/bin/osascript"
+PS = "/bin/ps"
+STATE_NAME = "window"
+PID_NAME = "issue_window.pid"
+LOG_NAME = "issue_window.log"
+LOG_MAX = 512 * 1024
+SHOW_NOTE = "kr.pmcc.issue-window.show"      # PMCC 켜는 대본과 같은 이름 — 어느 쪽이 띄운 창이든 앞으로 꺼낸다
+OFF = ("0", "false", "off", "no")
+ON = ("1", "true", "on", "yes")
+HEADLESS = {"sdk-cli", "sdk-ts", "sdk-py", "mcp", "claude-code-github-action", "local-agent", "local_agent", "bench"}
+SAME_SESSION = ("compact", "clear")           # 같은 세션이 이어지는 것 — 사람이 닫은 창을 다시 띄우지 않는다
+WINDOW_FILE = "issue_window.js"
+
+TEXT_NOT_MAC = "이슈 창은 맥에서만 뜹니다. 이 컴퓨터에서는 /issue-tracker:issues 로 이슈를 봅니다."
+TEXT_UP = "이슈 창이 이미 떠 있습니다."
+TEXT_FRONT = "이슈 창이 이미 떠 있습니다. 앞으로 꺼냈습니다."
+TEXT_OPENED = "이슈 창을 띄웠습니다. 끄려면 창의 빨간 닫기 단추를 누릅니다."
+
+
+def platform_of(env=None):
+    env = os.environ if env is None else env
+    return (env.get("ISSUE_TRACKER_TEST_PLATFORM") or "").strip() or sys.platform
+
+
+def _flag(env, name):
+    return str(env.get(name, "")).strip().lower()
+
+
+def auto_skip(payload, env=None, platform=None):
+    """세션 시작 때 창을 저절로 띄우지 않을 까닭 · 빈 글이면 띄운다. 맥이 아닌 것은 맨 마지막에 본다
+    (그래야 「not-mac」이 나왔을 때 사람이 연 세션이라 안내 한 줄을 보여도 된다는 뜻이 된다)."""
+    env = os.environ if env is None else env
+    payload = payload if isinstance(payload, dict) else {}
+    sw = _flag(env, "ISSUE_TRACKER_WINDOW")
+    if sw in OFF:
+        return "off"
+    if (env.get("ISSUE_TRACKER_DATA") or "").strip() and sw not in ON:
+        return "test-data"                    # 시험이 기록 자리를 따로 줄 때 — 시험이 진짜 창을 띄우지 않게
+    if (env.get("CLAUDE_CODE_ENTRYPOINT") or "") in HEADLESS:
+        return "headless"
+    if payload.get("agent_type") or payload.get("agent_id"):
+        return "agent"
+    if payload.get("source") in SAME_SESSION:
+        return "same-session"
+    if (platform or platform_of(env)) != "darwin":
+        return "not-mac"
+    return ""
+
+
+def state_dir(data_dir):
+    return os.path.join(data_dir, STATE_NAME)
+
+
+def _dry(env, kind, argv):
+    path = (env.get("ISSUE_TRACKER_WINDOW_DRY") or "").strip()
+    if not path:
+        return False
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"kind": kind, "argv": list(argv)}, ensure_ascii=False) + "\n")
+    return True
+
+
+# ─── 떼어 띄우기(훅) ─────────────────────────────────────────────
+def spawn_detached(argv):
+    """argv 를 이 프로세스와 떼어 띄우고 기다리지 않는다. 입출력은 모두 버린다 — 출력 관을 물려주면 이 프로세스를 띄운 쪽
+    (Claude Code 의 훅 실행)이 그 프로그램이 끝날 때까지 기다린다. 새 세션으로 띄워 훅이 시간 초과로 끊겨도 같이 끊기지 않는다."""
+    return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True, close_fds=True)
+
+
+def spawn_auto(data_dir, root, env=None, py=None):
+    """세션 시작 훅이 부른다: 창 켜기를 따로 떼어 맡기고 곧바로 돌아온다."""
+    env = os.environ if env is None else env
+    argv = [py or sys.executable, "-I", "-B", os.path.abspath(__file__), "--auto", "--data", str(data_dir),
+            "--root", str(root)]
+    if _dry(env, "auto", argv):
+        return True
+    spawn_detached(argv)
+    return True
+
+
+# ─── 떠 있나 ─────────────────────────────────────────────────────
+def _ps_text():
+    try:
+        r = subprocess.run([PS, "-x", "-U", str(os.getuid()), "-o", "pid=", "-o", "ucomm="], capture_output=True,
+                           text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError, AttributeError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def proc_words_of(pid):
+    try:
+        import issues_core as ic
+        return ic.proc_words(pid)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def command_of(pid):
+    try:
+        r = subprocess.run([PS, "-ww", "-p", str(int(pid)), "-o", "command="], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return r.stdout.strip() or None
+
+
+def pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)                # 신호 0 = 살아 있나 묻기만 한다(아무것도 끄지 않는다)
+    except PermissionError:
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+    return True
+
+
+_CMD_WINDOW = re.compile(r"(?:^|\s|/)" + re.escape(WINDOW_FILE) + r"(?:\s|$)")
+
+
+def is_window(words=None, command=None):
+    """그 프로세스가 이슈 창인가 — osascript 가 issue_window.js 를 돌리는 꼴(명령줄 낱말 그대로 · 못 읽으면 명령줄 글)."""
+    if words:
+        if os.path.basename(str(words[0])) != "osascript":
+            return False
+        return any(os.path.basename(str(w)) == WINDOW_FILE for w in words[1:])
+    if command:
+        first = command.split(None, 1)[0] if command.split() else ""
+        return os.path.basename(first) == "osascript" and bool(_CMD_WINDOW.search(command))
+    return False
+
+
+def list_windows(_ps=None, _words=None, _command=None, _me=None):
+    """이 사용자의 이슈 창 번호들(PMCC 창 · 이 플러그인 창 모두). ps 를 못 돌리면 None."""
+    text = (_ps or _ps_text)()
+    if text is None:
+        return None
+    words_of, cmd_of = _words or proc_words_of, _command or command_of
+    me = os.getpid() if _me is None else _me
+    out = []
+    for line in text.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) != 2 or not parts[0].isdigit() or parts[1].strip() != "osascript":
+            continue
+        pid = int(parts[0])
+        if pid == me:
+            continue
+        w = words_of(pid)
+        if is_window(words=w) if w else is_window(command=cmd_of(pid)):
+            out.append(pid)
+    return out
+
+
+def read_pid(state):
+    try:
+        with open(os.path.join(state, PID_NAME), encoding="utf-8") as fh:
+            pid = int(json.load(fh).get("pid"))
+        return pid if pid > 0 else None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def running(state, _list=None, _alive=None, _words=None):
+    """떠 있는 이슈 창 번호들. ps 로 보고, ps 를 못 돌리면 이 창의 번호 파일로만 본다."""
+    pids = (_list or list_windows)()
+    if pids is not None:
+        return pids
+    pid = read_pid(state)
+    alive, words_of = _alive or pid_alive, _words or proc_words_of
+    if pid and alive(pid) and is_window(words=words_of(pid)):
+        return [pid]
+    return []
+
+
+# ─── 띄우기 ──────────────────────────────────────────────────────
+def post_show():
+    """떠 있는 창에 「앞으로 나와라」(맥의 분산 알림 · 같은 사용자 안에서만 오간다 · 대상 폴더 없이 = 어느 창이든)."""
+    js = ("ObjC.import('Foundation');$.NSDistributedNotificationCenter.defaultCenter"
+          ".postNotificationNameObjectUserInfoDeliverImmediately(%s, $.nil, $.nil, true);" % json.dumps(SHOW_NOTE))
+    subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", js], capture_output=True, timeout=10)
+
+
+def spawn_window(cmd, log_path):
+    log = open(log_path, "ab")
+    try:
+        return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                                close_fds=True)
+    finally:
+        log.close()
+
+
+def lock_path():
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    return os.path.join(tempfile.gettempdir(), "issue-tracker-window-%d.lock" % uid)
+
+
+def _rotate(log_path):
+    try:
+        if os.path.getsize(log_path) > LOG_MAX:
+            os.replace(log_path, log_path + ".1")
+    except OSError:
+        pass
+
+
+def _tail(path, n=8):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return "".join(fh.readlines()[-n:]).strip()
+    except OSError:
+        return ""
+
+
+def log_line(state, text):
+    try:
+        with open(os.path.join(state, LOG_NAME), "a", encoding="utf-8") as fh:
+            fh.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), text))
+    except OSError:
+        pass
+
+
+def window_cmd(data_dir, root, py=None, js=None):
+    return [OSASCRIPT, "-l", "JavaScript", js or JS, "--root", str(root), "--state", state_dir(data_dir),
+            "--html", HTML, "--tree", FEED, "--data", str(data_dir), "--python", py or sys.executable]
+
+
+def launch(data_dir, root, auto=False, wait=10.0, env=None, platform=None, py=None, _list=None, _spawn=None,
+           _show=None, _lock=None, _js=None):
+    """→ (종료 코드, 사람에게 보일 한 줄). auto=True 는 세션 시작(떠 있으면 아무것도 안 함) · False 는 명령(떠 있으면 앞으로)."""
+    env = os.environ if env is None else env
+    if (platform or platform_of(env)) != "darwin":
+        return 0, TEXT_NOT_MAC
+    js = _js or JS
+    missing = [p for p in (js, HTML, FEED) if not os.path.isfile(p)]
+    if missing:
+        return 1, "이슈 창을 띄우지 못했습니다. 창 파일이 없습니다: %s" % " · ".join(missing)
+    root = str(root or os.path.expanduser("~"))
+    state = state_dir(data_dir)
+    cmd = window_cmd(data_dir, root, py=py, js=js)
+    if _dry(env, "window", cmd):
+        return 0, "이슈 창을 띄울 명령을 적었습니다(시험)."
+    os.makedirs(state, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(state, 0o700)
+    except OSError:
+        pass
+    log_path = os.path.join(state, LOG_NAME)
+    import fcntl                              # 맥에서만 여기까지 온다
+    with open(_lock or lock_path(), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if running(state, _list=_list):
+            if auto:
+                return 0, TEXT_UP
+            try:
+                (_show or post_show)()
+            except (OSError, subprocess.SubprocessError):
+                return 0, TEXT_UP
+            return 0, TEXT_FRONT
+        _rotate(log_path)
+        proc = (_spawn or spawn_window)(cmd, log_path)
+    deadline = time.time() + wait             # 잠금 밖에서 기다린다 — 띄운 osascript 는 이미 떠 있어 다른 쪽이 그것을 본다
+    while time.time() < deadline:
+        if read_pid(state) == proc.pid:
+            return 0, TEXT_OPENED
+        if proc.poll() is not None:
+            break
+        time.sleep(0.1)
+    tail = _tail(log_path)
+    return 1, ("이슈 창을 띄우지 못했습니다. 기록 파일: %s%s" % (log_path, (" · 끝 줄: " + tail.splitlines()[-1]) if tail else ""))
+
+
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(description="맥 이슈 창 켜기")
+    ap.add_argument("--auto", action="store_true", help="세션 시작 훅이 부름(떠 있으면 아무것도 안 함 · 결과는 기록 파일에)")
+    ap.add_argument("--data", help="이 플러그인 기록 자리(없으면 스스로 찾음)")
+    ap.add_argument("--root", help="창이 처음 보일 폴더(없으면 지금 폴더)")
+    ap.add_argument("--wait", type=float, default=10.0)
+    a = ap.parse_args(argv)
+    if a.data:
+        data = a.data
+    else:
+        import issues_core as ic
+        data = ic.resolve_data_dir()
+    try:
+        root = a.root or os.getcwd()
+    except OSError:
+        root = os.path.expanduser("~")
+    try:
+        code, text = launch(data, root, auto=a.auto, wait=a.wait)
+    except Exception as exc:  # noqa: BLE001 — 떼어 낸 쪽은 조용히 끝나되 까닭은 남긴다
+        code, text = 1, "이슈 창 켜기 오류: %s" % type(exc).__name__
+    if a.auto:
+        if os.path.isdir(state_dir(data)):
+            log_line(state_dir(data), "세션 시작: " + text)
+        return 0
+    print(text)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

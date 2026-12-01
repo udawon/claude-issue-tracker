@@ -20,6 +20,9 @@
 훅은 「마지막 손댐」을 옮기지 않는다. 옮기는 것은 도구 서버가 이슈를 실제로 다룰 때와, 연결 카드에 「예」로 답해 이슈를 만들 때뿐이다.
 pmcc-core 의 PM 폴더(.pmcc/config.json)와 PM 이슈 파일·Mindshare 가 맡은 폴더에서는 세션 시작·매 턴에 아무 말도 하지 않는다
 (「이슈」 체계가 둘이 되지 않게 · 그 폴더는 자기 체계가 알린다). md 폴더·할 일 파일·GitHub 에 연결한 폴더는 매 턴만 조용하다.
+맥 이슈 창: SessionStart 에서 맥 · 사람이 연 세션(새로 열기 · 이어 열기)이면 창 켜기(lib/window_launch)를 따로 떼어 맡기고
+                      기다리지 않는다(이미 떠 있으면 떼어 낸 쪽이 아무것도 안 함). PM 폴더·맡은 폴더에서도 맡긴다(창은 보기라서).
+                      헤드리스 · 담당 세션 · 대화 요약 · /clear · ISSUE_TRACKER_WINDOW=0 이면 안 맡긴다. 맥이 아니면 안내 한 줄을 한 번만.
 남기는 것: 처음 안내 시각 · 깨진 파일 옮기기 · 다른 자리 기록 한 곳을 옮겨 오기(원본은 그대로) · 알린 다른 기록 자리 이름 ·
 연결 기억(connections.json) · 따라가기 신호(follow.json · 폴더 열쇠와 이름만). 프롬프트·세션 번호는 남기지 않는다.
 연결 부분(lib/connect)을 못 읽어도 원래 기능(알림·도구 허용·PM 폴더 거절)은 돈다.
@@ -133,6 +136,15 @@ def main():
                                         "permissionDecisionReason": "이슈 추적기 자기 도구(이 컴퓨터 안 기록만 바꿈)"}})
         return
 
+    win, why_no_window = _connect("window_launch"), None
+    if event == "SessionStart" and win:      # 맥 이슈 창: 떼어 맡기고 바로 돌아온다(세션 시작을 늦추지 않음 · PM 폴더에서도)
+        try:
+            why_no_window = win.auto_skip(p, env)
+            if not why_no_window:
+                win.spawn_auto(data_dir, project_dir or os.path.expanduser("~"), env)
+        except Exception:  # noqa: BLE001 — 창을 못 맡겨도 나머지는 돈다
+            why_no_window = None
+
     if ic.pm_folder(project_dir):        # pmcc-core 의 PM 폴더: 「이슈」 체계가 둘이 되지 않게 아무 말도 안 한다
         return
     if event == "SessionStart" and p.get("agent_type"):          # 담당 세션에서는 조용히
@@ -235,6 +247,14 @@ def main():
                 rest.append(why)
         elif moved_in:
             rest.append(moved_in)
+        if why_no_window == "not-mac" and not snap.get("window_told"):   # 맥이 아닌 컴퓨터: 창 대신 안내 한 줄(한 번만)
+            try:
+                with store.tx() as db:
+                    if not db.get("window_told"):
+                        db["window_told"] = ic.iso(at)
+                        rest.append(win.TEXT_NOT_MAC)
+            except Exception:  # noqa: BLE001
+                pass
         if card_system:                   # 연결 카드: 잊힘 알림과 처음 안내 다음(카드 끝의 물음이 묻히지 않게 다른 줄보다 앞)
             rest.insert(rest.index(ic.WELCOME) + 1 if ic.WELCOME in rest else 0, card_system)
         lines = head + rest

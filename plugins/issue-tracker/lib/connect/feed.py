@@ -2,6 +2,7 @@
 
   python3 -I -B feed.py [--data <플러그인 자료 폴더>] [--state <창 상태 폴더>] [--root <폴더>]
                         [--codes <무시 · 창 호환>] [--out <파일>] [--if-changed <지문>] [--today YYYY-MM-DD]
+  python3 -I -B feed.py --set-pin <폴더 열쇠>|auto --state <창 상태 폴더>     # 창의 탭 고정·풀기(창이 직접 부른다)
 
 무엇을 보일지 고르는 차례:
   ① 창에서 탭으로 고정한 폴더(<창 상태 폴더>/issue_window_pin.json)
@@ -18,6 +19,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -31,6 +33,7 @@ import registry  # noqa: E402
 from connectors import KINDS, LABELS  # noqa: E402
 
 PIN_NAME = "issue_window_pin.json"
+KEY_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")      # 폴더 열쇠 꼴(PMCC issue_window_feed.py 와 같은 검사)
 REMOTE_TICK = 300            # 원격(GitHub) 대상은 5분마다만 다시 읽는다
 
 
@@ -138,7 +141,17 @@ def main(argv=None, env=None) -> int:
     ap.add_argument("--out")
     ap.add_argument("--if-changed")
     ap.add_argument("--today")
+    ap.add_argument("--set-pin", metavar="KEY|auto", help="탭 고정(폴더 열쇠) 또는 풀기(auto) · --state 필요")
     a = ap.parse_args(argv)
+    if a.set_pin is not None:             # 플러그인이 띄운 창은 이 파일을 직접 부른다(PMCC 창은 issue_window_feed.py 가 set_pin 을 부름)
+        if not a.state:
+            sys.stderr.write("--state 가 없습니다\n")
+            return 2
+        if a.set_pin != "auto" and not KEY_RE.fullmatch(a.set_pin):
+            sys.stderr.write("고정할 곳의 열쇠 모양이 이상합니다: %r\n" % (a.set_pin,))
+            return 2
+        set_pin(a.state, None if a.set_pin == "auto" else a.set_pin)
+        return 0
     data = a.data or registry.resolve_data_dir(env)
     today = a.today or dt.date.today().isoformat()
     sel = resolve(data, a.state, a.root, env)
