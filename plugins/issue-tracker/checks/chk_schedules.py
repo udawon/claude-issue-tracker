@@ -915,6 +915,15 @@ class TurnEndListShape(Base):
         self.assertEqual((r["state"], r["why"]), ("끝남", "지움"))
 
 
+class ProcessStartGuard(Base):
+    def test_a_reused_process_number_is_not_taken_as_the_session(self):
+        """반증 발견 3: 같은 번호를 다른 프로그램이 다시 쓰면(시작 시각이 다름) 세션은 닫힌 것이다 — 시작 시각 대조를 시험이 지킨다."""
+        create(self.data, "aaaa1111", REC_PROMPT, "*/30 * * * *", pid=0)
+        self.alive_session(pst=111)
+        self.assertEqual(rows(self.data, T0, _start=lambda pid: 111)[0]["state"], "도는 중")
+        self.assertEqual(rows(self.data, T0, _start=lambda pid: 112)[0]["state"], "멈춤")
+
+
 class MacRegistration(Base):
     """반증 S2: 맥 정기 작업 줄은 명령의 머리가 실제로 등록하는 꼴일 때만 · 이름을 알 때만 만든다 · 맥에 없으면 끝난다."""
     NOT_REG = ("grep -rn crontab docs/", "git commit -m 'docs: launchctl load 안내를 고친다'", 'echo "launchctl load a.plist"',
