@@ -1,6 +1,7 @@
 // 이슈 창 — 늘 위에 뜨는 작은 창(340×500). ISS-2026-11-27-issue-sticky-tracker 본 구현 A.
 // ★정본은 이 플러그인의 window/ 다(2026-12-01 ISS-2026-11-30-issue-tracker-plugin 「이슈 창 넣기」 · PMCC 저장소
-//   command-center/sticky/ 의 f6d7422 판을 옮겨 왔다). 바꾼 것: 머리 설명 · --data(창 입구에 줄 기록 자리) · --python.
+//   command-center/sticky/ 의 f6d7422 판을 옮겨 왔다). 바꾼 것: 머리 설명 · --data(창 입구에 줄 기록 자리) · --python ·
+//   자료 입구 파일이 사라지면 스스로 닫기(반증 1차 크리티컬 2 · 아래 「입구가 사라지면」).
 //
 // 맥 기본 도구만 쓴다: osascript(JavaScript) + AppKit 창(NSPanel) + 웹 보기(WKWebView). 설치할 것 없음.
 // 서버·포트를 쓰지 않는다 — 자료 입구 파이썬(--tree)을 10초마다 부르고, 바뀐 것만 화면에 넣는다.
@@ -33,6 +34,9 @@
 //   · 누르면 복사: 화면이 보낸 이슈 번호를 맥 클립보드에 넣는다
 //   · 두 번째로 띄우려 하면(issue_window_launch.py) 알림 'kr.pmcc.issue-window.show' 를 받아 이 창을 앞으로 꺼낸다
 //   · <상태 폴더>/issue_window.pid 에 자기 번호를 적고, 닫힐 때 지운다(자기 번호일 때만)
+//   · 입구가 사라지면: 자료 입구(--tree) 파일이 두 차례(10초 간격) 연달아 없으면 스스로 닫는다 — 판이 올라 옛 설치 폴더가
+//     지워진 창이 「못 읽음」 띠만 띄우고 새 창을 막던 것(반증 1차 크리티컬 2). 알림 'kr.pmcc.issue-window.check-gone' 을
+//     받으면 한 번 보고 없으면 닫는다(새 판 켜는 길이 보낸다 · 입구가 살아 있으면 무시). 아무도 이 창을 끄지 않는다 — 스스로 닫는다
 //
 // 점검용 환경 변수(점검 도구 command-center/tools/issue_window_check.py 만 쓴다 · 보통 실행에는 없음)
 //   PMCC_IW_TEST_OUT   이 파일에 일어난 일을 한 줄씩 적는다 — 이것이 있을 때만 아래 시험 신호를 받는다
@@ -52,6 +56,7 @@ ObjC.import('Cocoa');
 ObjC.import('WebKit');
 
 var SHOW_NOTE = 'kr.pmcc.issue-window.show';
+var CHECK_NOTE = 'kr.pmcc.issue-window.check-gone';     // 새 판 켜는 길이 「입구가 있나 스스로 보라」고 보낸다(lib/window_launch.CHECK_NOTE)
 var W0 = 340, H0 = 500, H_MIN = 260;     // W0 = 처음 폭이자 최소 폭(목록 설계 폭) · H0 = 처음 높이 · H_MIN = 최소 높이
 
 function env(k) { var v = $.NSProcessInfo.processInfo.environment.objectForKey(k); return v.isNil() ? '' : ObjC.unwrap(v); }
@@ -92,7 +97,7 @@ function parseArgs(argv) {
 //   io.setPin(열쇠|null) → 참/거짓 · io.push(자료 글) · io.page(화면에서 돌릴 JS 글) · io.log(글) · io.tlog(글)
 function makeCore(io, opt) {
   var S = { lastSig: '', lastBody: '', want: null, busy: false, ready: false, closing: false,
-            fails: 0, skip: 0, pendingPin: undefined, pageErr: '' };   // pendingPin: undefined 없음 · null 풀기 · 글자 열쇠
+            fails: 0, skip: 0, pendingPin: undefined, pageErr: '', missing: 0, gone: false };   // pendingPin: undefined 없음 · null 풀기 · 글자 열쇠
   var READ_FAIL = '이슈를 읽지 못했습니다. 잠시 뒤 다시 읽습니다(자세한 내용은 기록 파일 issue_window.log).';
   var READ_FAIL_SHORT = '이슈를 못 읽음 · 다시 시도 중';
   var DRAW_FAIL = '새 이슈 자료를 화면에 그리지 못했습니다. 다음 차례에 같은 자료로 다시 그립니다(자세한 내용은 기록 파일 issue_window.log).';
@@ -128,8 +133,23 @@ function makeCore(io, opt) {
     io.push(out);
     io.tlog('data sig=' + sig);
   }
+  // 자료 입구 파일이 사라졌나(옛 판 설치 폴더가 지워짐) — io.feedExists 가 없는 창(PMCC 옛 판 다리)은 보지 않는다
+  function feedGone() { return !!io.feedExists && !io.feedExists(); }
+  function closeGone() {
+    if (S.gone) return;
+    S.gone = true;
+    io.log('자료 입구 파일이 없어 창을 닫습니다(설치 폴더가 지워진 것으로 봄 · 새 세션이나 /issue-tracker:window 가 새 창을 띄웁니다)');
+    io.closeGone();
+  }
   function refresh() {
-    if (S.busy || !S.ready || S.closing) return;
+    if (S.busy || !S.ready || S.closing || S.gone) return;
+    if (feedGone()) {                                // 한 번 없음은 참는다(파일을 바꿔 끼우는 찰나) · 두 차례 연달아면 닫는다
+      S.missing++;
+      io.tlog('feed-missing ' + S.missing);
+      if (S.missing >= 2) closeGone();
+      return;
+    }
+    S.missing = 0;
     if (S.skip > 0) { S.skip--; return; }
     S.busy = true;
     try { read(); } catch (e) { io.log('새로 읽기 오류: ' + e); } finally { S.busy = false; }
@@ -152,6 +172,7 @@ function makeCore(io, opt) {
     refresh: refresh,
     ready: function () { S.ready = true; S.lastSig = ''; S.lastBody = ''; S.want = null; },
     close: function () { S.closing = true; },
+    checkGone: function () { if (S.gone || !feedGone()) return false; closeGone(); return true; },
     requestPin: function (key) {
       S.pendingPin = (typeof key === 'string' && key) ? key : null;
       io.tlog('pin-request ' + (S.pendingPin || 'auto'));
@@ -344,8 +365,11 @@ function run(argv) {
   }
 
   // 판단(언제 읽나 · 그리나 · 실패하면 · 고정 뒤) — 위 「⟦창 판단⟧」 덩어리. 여기서는 맥 창 다리만 꽂는다
-  var core = makeCore({ runFeed: runFeed, setPin: setPinTask, push: pushData, page: evalJS, log: log, tlog: tlog },
-                      { skipMax: SKIP_MAX });
+  var FIXTURE_MODE = !!env('PMCC_IW_DATA_FILE');        // 과거 자료를 보이는 점검 때는 입구를 보지 않는다
+  function feedExists() { return FIXTURE_MODE || fileExists(TREE); }
+  function closeGone() { tlog('close gone'); panel.performClose($.nil); }
+  var core = makeCore({ runFeed: runFeed, setPin: setPinTask, push: pushData, page: evalJS, log: log, tlog: tlog,
+                        feedExists: feedExists, closeGone: closeGone }, { skipMax: SKIP_MAX });
   // 끄는 동안에는 새로 읽기를 쉰다 — runFeed 는 파이썬이 끝날 때까지 기본 모드로 이벤트를 돌리며 기다리는데, 끄는 중(추적 모드)에
   // 그러면 그동안 끌기가 멈칫한다. 쉰 차례는 다음 차례(최대 10초 뒤)에 읽는다
   function refresh() { if (liveResizing) { tlog('refresh held live-resize'); return; } core.refresh(); }
@@ -470,6 +494,7 @@ function run(argv) {
         if (panel.miniaturized) panel.deminiaturize($.nil);
         panel.orderFrontRegardless; tlog('show'); } },
       'quit:': { types: ['void', ['id']], implementation: function (t) { panel.performClose($.nil); } },
+      'checkGone:': { types: ['void', ['id']], implementation: function (n) { try { core.checkGone(); } catch (e) { log('입구 확인 오류: ' + e); } } },
       'snap:': { types: ['void', ['id']], implementation: function (t) { snapshot(env('PMCC_IW_SNAPSHOT')); } },
       // ── 크기 조절 ── 옮기거나 크기가 바뀌면 저장을 미뤄 두고, 끄는 동안은 화면에 알려 다시 그리기를 미룬다
       'windowDidMove:': { types: ['void', ['id']], implementation: function (n) { try { scheduleSave(); } catch (e) { log('자리 저장 예약 오류: ' + e); } } },
@@ -525,6 +550,7 @@ function run(argv) {
 
   panel.delegate = ctl;
   $.NSDistributedNotificationCenter.defaultCenter.addObserverSelectorNameObject(ctl, 'showMe:', $(SHOW_NOTE), $.nil);
+  $.NSDistributedNotificationCenter.defaultCenter.addObserverSelectorNameObject(ctl, 'checkGone:', $(CHECK_NOTE), $.nil);
 
   if (!fileExists(HTML)) throw new Error('화면 파일이 없습니다: ' + HTML);
   var url = $.NSURL.fileURLWithPath($(HTML));

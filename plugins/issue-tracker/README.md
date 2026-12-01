@@ -291,6 +291,7 @@ claude 는 위로 세 단계까지만 찾습니다(실제로는 「claude, 셸, 
 | 창이 분해형(NFD)으로 넘긴 한글 폴더 경로도 같은 폴더로 봄(열쇠 · 이름) | chk_window `KoreanFolderRoot` |
 | 창 본체의 판단(다시 그리기 억제 · 그리기 실패 뒤 다시 · 고정 뒤 새로 읽기 · 크기·자리 기억 · 넓힌 만큼 큰 고리) | chk_window_body(PMCC 저장소에서 옮겨 온 시험 · osascript 로 화면 없이 돈다) |
 | 시험은 진짜 창·창 켜기를 띄우지 못하고, 띄우려 한 시험은 실패(모든 chk_*.py 가 덫을 읽음 · 새로 만든 환경에도 덫) | chk_window `NoRealWindowsInTests` |
+| 창 파일·입구 파일이 둘 다 사라진 창은 떠 있는 것으로 안 세고 새 창(세션 시작 · 명령) · 그 창에는 알림만 · 파일이 살아 있는 창(PMCC 대본 창 · 다른 설치본 · 창 파일만 옮겨진 창)과 못 읽는 창은 그대로 · 창은 입구가 두 차례 연달아 없으면 스스로 닫고 알림엔 한 번 보고 닫음 | chk_window `Launching` · chk_window_body `FeedGoneClosesWindow` |
 | 팀원이 읽는 화면 글에 줄표·「나무」·「잊힌」·「살아 있는」 없음 · 카드에 PMCC 은어 없음 | chk_entry `test_team_screen_texts_follow_the_tone_rules` · chk_onboard `Texts` |
 | 시험이 만든 임시 폴더는 시험이 지움 | chk_entry `test_temp_folders_only_through_support` |
 
@@ -314,6 +315,7 @@ claude 는 위로 세 단계까지만 찾습니다(실제로는 「claude, 셸, 
 - 저절로 띄우지 않는 세션: 화면 없이 도는 세션(`claude -p` · SDK 처럼 Claude Code 가 알려 주는 입구 이름이 sdk-cli · sdk-py · sdk-ts · mcp · local-agent 등인 세션) · 담당(서브에이전트) 세션 · 대화 요약(compact) · `/clear` · 기록 자리를 직접 준 세션(`ISSUE_TRACKER_DATA` · 시험용 · `ISSUE_TRACKER_WINDOW=1` 이면 띄움).
 - PM 폴더(pmcc-core)와 PM 이슈 파일·Mindshare 가 맡은 폴더에서도 창은 띄웁니다. 창은 보기일 뿐이고(그 폴더의 이슈를 보여 줌), 첫 화면 글은 여전히 띄우지 않습니다.
 - **이미 떠 있는지**는 이 맥 사용자의 프로그램 가운데 `issue_window.js` 를 돌리는 `osascript` 가 있는지로 봅니다. 그래서 다른 길로 띄운 같은 창(PMCC 저장소의 `PMCC-issue-window.command` 로 띄운 창 등)이 떠 있어도 하나 더 띄우지 않습니다. 「떠 있나」와 띄우기는 사용자마다 하나인 잠금 파일(임시 폴더) 안에서 해서, 두 세션을 거의 같이 열어도 하나만 뜹니다.
+- **판이 오를 때**: 옛 판 설치 폴더가 지워지면 그 판으로 뜬 창은 자료 입구 파일이 두 차례(10초 간격) 연달아 없을 때 스스로 닫힙니다. 새 판의 세션 시작이나 `/issue-tracker:window` 는 창 파일과 입구 파일이 둘 다 사라진 창을 떠 있는 것으로 세지 않고 새 창을 띄우며, 옛 창에는 「입구가 있나 스스로 보라」는 알림만 보냅니다(옛 창은 알림을 받으면 곧바로 닫힘). 켜는 길은 어떤 창도 끄지 않습니다. 파일이 하나라도 살아 있는 창(PMCC 대본 창 · 다른 설치본 창)은 그대로 둡니다(반증 1차 크리티컬 2 · 2026-12-01).
 - 창 상태는 기록 자리 안 `window/` 폴더(권한 700)에 둡니다: 창 번호(`issue_window.pid`) · 크기·자리와 고른 보기(`issue_window.json`) · 고정한 탭(`issue_window_pin.json`) · 기록 파일(`issue_window.log` · 512KB 넘으면 한 벌 돌림). 창이 뜨지 않으면 이 기록 파일을 봅니다.
 - 창이 10초마다 부르는 입구는 이 플러그인의 `lib/connect/feed.py` 이고, 띄울 때 이 설치본의 기록 자리(`--data`)를 넘깁니다. 그래서 다른 설치(개발판 등)의 기록과 섞이지 않습니다.
 - 확인한 것(2026-12-01 · Claude Code 2.1.332 · 격리한 설정 폴더에 git 원격 장터로 설치 · 터미널 대화형 세션):
@@ -405,6 +407,7 @@ python3 <이 폴더>/bin/issue-tracker export --json issues.json --js trees.js -
 - **이슈 창 「떠 있나」는 프로그램 이름과 명령줄로 봅니다.** 창 본체 파일 이름(`issue_window.js`)을 바꿔 띄운 창은 못 알아봐 하나 더 띄웁니다. 반대로 `osascript` 로 `issue_window.js` 라는 이름의 다른 대본을 돌리면 창이 떠 있는 것으로 봅니다. 다른 맥 사용자의 창은 보지 않습니다.
   PMCC 켜는 대본(f6d7422 판)은 자기 번호 파일만 보므로, 이 플러그인 창이 떠 있을 때 그 대본을 더블클릭하면 창이 둘이 됩니다.
   PMCC 쪽이 이 플러그인의 켜는 길(`lib/window_launch.py --root <PMCC 뿌리> --tree <PMCC 자료 입구> --state <PMCC 상태 폴더>`)을 부르게 바꾸면 풀립니다(같은 잠금 · 같은 「떠 있나」).
+- 창은 자료 입구 파일(`lib/connect/feed.py` · PMCC 창은 그 감싸개)이 20초 안팎 없으면 스스로 닫힙니다. 개발 중에 그 파일을 지웠다 되살리면 창이 닫힐 수 있습니다.
 - 이슈 창을 닫아도 다음에 세션을 열면 다시 뜹니다. 계속 안 보려면 `ISSUE_TRACKER_WINDOW=0` 을 둡니다. 세션 시작 때 뜬 창이 실패하면 화면에 알리지 않고 `window/issue_window.log` 에만 남깁니다.
 - 원격(ssh)으로 연 세션에서도 창을 띄우려 합니다. 화면이 없을 때 어떻게 되는지는 확인하지 않았습니다(실패하면 기록 파일에만 남습니다).
 

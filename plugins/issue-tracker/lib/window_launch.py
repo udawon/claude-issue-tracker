@@ -12,6 +12,11 @@
      (자료 입구·상태 폴더만 PMCC 것 · --data 는 안 넘김 · 그 상태 폴더 권한은 건드리지 않음)
 
 「떠 있나」: 이 사용자의 프로세스 가운데 issue_window.js 를 돌리는 osascript 가 있으면 떠 있다(list_windows).
+  ★다만 창 파일(issue_window.js)과 자료 입구(--tree) 파일이 둘 다 사라진 창은 떠 있는 것으로 세지 않는다(dead_window) —
+  판이 올라 옛 설치 폴더가 지워지면 그 창은 「못 읽음」 띠만 띄우고 새 창을 막았다(반증 1차 크리티컬 2). 그런 창에는
+  「입구가 있나 스스로 보라」 알림(CHECK_NOTE)만 보내고 새 창을 띄운다. 끄지는 않는다 — 창이 스스로 입구를 보고 닫는다
+  (window/issue_window.js · 두 차례 연달아 없으면 닫음 · 알림을 받으면 한 번 보고 닫음). 파일이 하나라도 살아 있는 창은
+  건드리지 않는다(PMCC 대본 창 · 다른 설치본 창 · 창 파일만 옮겨진 창).
   창 본체 자리·상태 폴더와 상관없이 보므로 PMCC 켜는 대본(PMCC-issue-window.command)으로 뜬 창도 떠 있는 것으로 본다.
   ps 를 못 돌리면 이 창의 번호 파일(<상태 폴더>/issue_window.pid)로만 본다.
   「떠 있나」와 띄우기는 사용자마다 하나인 잠금 파일(임시 폴더) 안에서 한다 — 두 세션을 거의 같이 열어도 하나만 뜬다.
@@ -53,6 +58,7 @@ PID_NAME = "issue_window.pid"
 LOG_NAME = "issue_window.log"
 LOG_MAX = 512 * 1024
 SHOW_NOTE = "kr.pmcc.issue-window.show"      # PMCC 켜는 대본과 같은 이름 — 어느 쪽이 띄운 창이든 앞으로 꺼낸다
+CHECK_NOTE = "kr.pmcc.issue-window.check-gone"   # 「자료 입구 파일이 있나 스스로 보고, 없으면 닫아라」(이 플러그인 창만 듣는다)
 OFF = ("0", "false", "off", "no")
 ON = ("1", "true", "on", "yes")
 HEADLESS = {"sdk-cli", "sdk-ts", "sdk-py", "mcp", "claude-code-github-action", "local-agent", "local_agent", "bench"}
@@ -223,6 +229,36 @@ def list_windows(_ps=None, _words=None, _command=None, _me=None):
     return out
 
 
+def window_files(words):
+    """창 명령줄 낱말 → (창 파일 자리, 자료 입구 자리). 못 읽으면 (None, None)."""
+    if not words or not is_window(words=words):
+        return None, None
+    js = next((str(w) for w in words[1:] if os.path.basename(str(w)) == WINDOW_FILE), None)
+    tree = None
+    for i, w in enumerate(words[:-1]):
+        if w == "--tree":
+            tree = str(words[i + 1])
+    return js, tree
+
+
+def dead_window(words):
+    """창 파일과 자료 입구 파일이 둘 다 사라진 창인가(옛 판 설치 폴더가 지워진 창). 하나라도 있거나 못 읽으면 살아 있는 것으로 본다."""
+    js, tree = window_files(words)
+    if not js or not tree or not os.path.isabs(js) or not os.path.isabs(tree):
+        return False
+    return not os.path.exists(js) and not os.path.exists(tree)
+
+
+def scan(state, _list=None, _alive=None, _words=None):
+    """→ (살아 있는 창 번호들, 설치 폴더가 사라진 창 번호들)."""
+    words_of = _words or proc_words_of
+    pids = running_all(state, _list=_list, _alive=_alive, _words=_words)
+    live, dead = [], []
+    for pid in pids:
+        (dead if dead_window(words_of(pid)) else live).append(pid)
+    return live, dead
+
+
 def read_pid(state):
     try:
         with open(os.path.join(state, PID_NAME), encoding="utf-8") as fh:
@@ -233,7 +269,12 @@ def read_pid(state):
 
 
 def running(state, _list=None, _alive=None, _words=None):
-    """떠 있는 이슈 창 번호들. ps 로 보고, ps 를 못 돌리면 이 창의 번호 파일로만 본다."""
+    """떠 있는(설치 폴더가 살아 있는) 이슈 창 번호들."""
+    return scan(state, _list=_list, _alive=_alive, _words=_words)[0]
+
+
+def running_all(state, _list=None, _alive=None, _words=None):
+    """이슈 창 번호들(죽은 창 포함). ps 로 보고, ps 를 못 돌리면 이 창의 번호 파일로만 본다."""
     pids = (_list or list_windows)()
     if pids is not None:
         return pids
@@ -249,6 +290,13 @@ def post_show():
     """떠 있는 창에 「앞으로 나와라」(맥의 분산 알림 · 같은 사용자 안에서만 오간다 · 대상 폴더 없이 = 어느 창이든)."""
     js = ("ObjC.import('Foundation');$.NSDistributedNotificationCenter.defaultCenter"
           ".postNotificationNameObjectUserInfoDeliverImmediately(%s, $.nil, $.nil, true);" % json.dumps(SHOW_NOTE))
+    subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", js], capture_output=True, timeout=10)
+
+
+def post_check_gone():
+    """설치 폴더가 사라진 창에 「입구가 있나 스스로 보라」(입구가 살아 있는 창은 무시한다 · 끄지 않는다)."""
+    js = ("ObjC.import('Foundation');$.NSDistributedNotificationCenter.defaultCenter"
+          ".postNotificationNameObjectUserInfoDeliverImmediately(%s, $.nil, $.nil, true);" % json.dumps(CHECK_NOTE))
     subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", js], capture_output=True, timeout=10)
 
 
@@ -303,7 +351,7 @@ def window_cmd(data_dir, root, py=None, js=None, tree=None, state=None):
 
 
 def launch(data_dir, root, auto=False, wait=10.0, env=None, platform=None, py=None, tree=None, state=None, _list=None,
-           _spawn=None, _show=None, _lock=None, _js=None):
+           _spawn=None, _show=None, _lock=None, _js=None, _words=None, _check=None):
     """→ (종료 코드, 사람에게 보일 한 줄). auto=True 는 세션 시작(떠 있으면 아무것도 안 함) · False 는 명령(떠 있으면 앞으로).
     tree·state: 다른 자료 입구·상태 폴더(PMCC 켜는 대본용 · 둘 다 줘야 함). 그 상태 폴더의 권한은 건드리지 않는다."""
     env = os.environ if env is None else env
@@ -332,7 +380,14 @@ def launch(data_dir, root, auto=False, wait=10.0, env=None, platform=None, py=No
     import fcntl                              # 맥에서만 여기까지 온다
     with open(_lock or lock_path(), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if running(state, _list=_list):
+        live, dead = scan(state, _list=_list, _words=_words)
+        if dead:                              # 옛 판 설치 폴더가 지워진 창: 세지 않고, 스스로 닫으라고만 알린다
+            try:
+                (_check or post_check_gone)()
+            except (OSError, subprocess.SubprocessError):
+                pass
+            log_line(state, "설치 폴더가 사라진 창 %s 은 세지 않고 새 창을 띄웁니다(그 창에는 스스로 닫으라고 알림)" % dead)
+        if live:
             if auto:
                 return 0, TEXT_UP
             try:

@@ -231,6 +231,47 @@ class Launching(unittest.TestCase):
         self.assertEqual(lines[0]["kind"], "window")
         self.assertIn(JS, lines[0]["argv"])
 
+    def words_of(self, js, tree, state="/s"):
+        return ["/usr/bin/osascript", "-l", "JavaScript", js, "--root", "/w", "--state", state, "--html",
+                os.path.join(os.path.dirname(js), "issue_window.html"), "--tree", tree, "--python", "/usr/bin/python3"]
+
+    def test_a_window_whose_install_folder_is_gone_is_replaced(self):
+        """반증 1차 크리티컬 2: 옛 판 설치 폴더가 지워진 창이 떠 있으면 「이미 떠 있습니다」로 끝나 못 되살렸다.
+        이제 그 창은 떠 있는 것으로 세지 않고 새 창을 띄우며, 옛 창에는 「입구가 있나 스스로 보라」는 알림만 보낸다(끄지 않는다)."""
+        gone = os.path.join(self.tmp, "cache", "issue-tracker", "old")              # 만들지 않음 = 지워진 판
+        words = {501: self.words_of(os.path.join(gone, "window", "issue_window.js"),
+                                    os.path.join(gone, "lib", "connect", "feed.py"))}
+        checked = []
+        for auto in (True, False):
+            self.spawned[:] = []
+            code, text = self.launch(auto=auto, _list=lambda: [501], _words=words.get, _check=lambda: checked.append(1))
+            self.assertEqual((code, len(self.spawned)), (0, 1), (auto, text))
+            self.assertIn("띄웠", text)
+        self.assertEqual(len(checked), 2)
+
+    def test_windows_whose_files_are_alive_are_left_alone(self):
+        """파일이 살아 있는 창(PMCC 대본 창 · 다른 설치본 창)은 건드리지 않고 떠 있는 것으로 센다.
+        창 파일만 지워졌고 입구가 살아 있는 창(PMCC 가 창 본체를 옮긴 뒤의 PMCC 창)도 살아 있는 것으로 본다."""
+        pm = os.path.join(self.tmp, "pmcc", "command-center")
+        js, tree = os.path.join(pm, "sticky", "issue_window.js"), os.path.join(pm, "lib", "issue_window_feed.py")
+        for f in (js, tree):
+            os.makedirs(os.path.dirname(f), exist_ok=True)
+            with open(f, "w", encoding="utf-8") as fh:
+                fh.write("//\n")
+        cases = {601: self.words_of(js, tree), 602: self.words_of(JS, FEED),
+                 603: self.words_of(os.path.join(self.tmp, "moved", "issue_window.js"), tree)}
+        checked = []
+        for pid in cases:
+            code, text = self.launch(auto=True, _list=lambda pid=pid: [pid], _words=cases.get,
+                                     _check=lambda: checked.append(1))
+            self.assertEqual((code, self.spawned), (0, []), pid)
+            self.assertIn("이미 떠 있", text)
+        self.assertEqual(checked, [])
+
+    def test_unreadable_window_words_count_as_alive(self):
+        code, text = self.launch(auto=True, _list=lambda: [777], _words=lambda pid: None, _check=lambda: 1 / 0)
+        self.assertEqual((code, self.spawned), (0, []))
+
     def test_another_feed_and_state_for_the_pmcc_launcher(self):
         """PMCC 켜는 대본이 이 플러그인 창 본체를 쓰는 길(창 본체 한 벌): 자료 입구와 상태 폴더만 PMCC 것으로 바꾼다.
         기록 자리(--data)는 넘기지 않고(PMCC 입구가 플러그인을 스스로 찾는다), 남의 상태 폴더 권한은 건드리지 않는다."""
@@ -543,6 +584,8 @@ class WindowFilesAndDocs(unittest.TestCase):
         self.assertEqual(js.count("⟦창 판단 시작⟧"), 1)
         self.assertIn("A.data", js)                 # 창 입구에 이 설치본 기록 자리를 넘긴다
         self.assertIn("A.python", js)
+        self.assertIn("var CHECK_NOTE = %r;" % wl().CHECK_NOTE, js)     # 켜는 길과 창이 같은 알림 이름(죽은 창 스스로 닫기)
+        self.assertIn("feedExists: feedExists, closeGone: closeGone", js)
         self.assertIn("window.PMCC", self.read(HTML))
 
     def test_readme_and_install_guide_have_a_window_section(self):

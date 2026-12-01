@@ -3,6 +3,7 @@
 창 본체(window/issue_window.js · window/issue_window.html)의 정본이 이 플러그인으로 옮겨 오며(2026-12-01 · ISS-2026-11-30-issue-tracker-plugin
 「이슈 창 넣기」) PMCC 저장소의 command-center/tests/test_issue_window_js.py(f6d7422)를 그대로 옮겨 왔다. 바꾼 것은 파일 자리와
 임시 폴더(support.tmpdir)뿐이고, 시나리오·기대값은 한 글자도 안 바꿨다.
+덧붙인 것: FeedGone*(반증 1차 크리티컬 2 · 자료 입구 파일이 사라진 창은 두 차례 연달아 확인한 뒤 스스로 닫는다 · 알림을 받으면 한 번 보고 닫는다).
 
 ISS-2026-11-27-issue-sticky-tracker · DEC-20261130-230. verifier 2026-11-30: 이 판단들은 손으로 돌리는 점검 도구에만 있고
 전체 시험에는 한 건도 없었다(변이 M9~M12 가 안 잡힘). 실제 창(osascript + 웹 보기)은 화면이 있어야 떠서 전체 시험에 못 넣는다.
@@ -163,6 +164,32 @@ var SC = {
       empty: srcKey(null)
     });
   }
+};
+// 자료 입구 파일이 사라지면(옛 판 설치 폴더가 지워짐) 창이 스스로 닫는다 — 한 번 없음은 참고, 두 차례 연달아면 닫는다
+SC.feed_gone = function () {
+  var exists = true, closed = 0, calls = 0, logs = [];
+  var io = {runFeed: function () { calls++; return ok(DOCS.a1); }, setPin: function () { return true; },
+            push: function () {}, page: function () {}, log: function (m) { logs.push(m); }, tlog: function () {},
+            feedExists: function () { return exists; }, closeGone: function () { closed++; }};
+  var c = makeCore(io, {skipMax: 4}), o = {};
+  c.ready();
+  c.refresh(); o.read_while_present = calls;
+  exists = false; c.refresh(); o.closed_after_one_miss = closed; o.read_while_missing = calls;
+  exists = true; c.refresh(); o.read_after_back = calls;
+  exists = false; c.refresh(); o.closed_after_reset_and_one_miss = closed;
+  c.refresh(); o.closed_after_two_misses = closed;
+  c.refresh(); c.refresh(); o.closed_only_once = closed;
+  o.logged = logs.filter(function (m) { return m.indexOf('자료 입구') >= 0; }).length;
+  var c2 = makeCore(io, {skipMax: 4});
+  c2.ready(); exists = true; closed = 0;
+  o.check_present = c2.checkGone(); o.check_present_closed = closed;
+  exists = false; o.check_gone = c2.checkGone(); o.check_gone_closed = closed;
+  var plain = {runFeed: function () { calls++; return ok(DOCS.a1); }, setPin: function () { return true; },
+               push: function () {}, page: function () {}, log: function () {}, tlog: function () {}};
+  var c3 = makeCore(plain, {skipMax: 4});
+  c3.ready(); var before = calls; c3.refresh(); c3.refresh();
+  o.no_watch_reads = calls - before; o.no_watch_check = c3.checkGone();
+  return JSON.stringify(o);
 };
 function run(argv) { return SC[argv[0]](argv.length > 1 ? JSON.parse(argv[1]) : null); }
 '''
@@ -551,6 +578,24 @@ class CarryPlaceWhenProjectChanges(_JS):
         self.assertTrue(o["d"]["moved"])
         self.assertTrue(o["fallbackSameKey"], "플러그인이 잠깐 실패해 PMCC 만으로 바뀌어도 같은 프로젝트로 본다")
         self.assertEqual(o["empty"], "")
+
+
+class FeedGoneClosesWindow(_JS):
+    def test_window_closes_itself_once_its_feed_file_is_gone(self):
+        """반증 1차 크리티컬 2: 옛 판 설치 폴더가 지워진 창은 「이슈를 못 읽음」 띠를 띄운 채 남아 새 창을 막았다.
+        이제 창은 자료 입구 파일이 두 차례 연달아 없으면 스스로 닫는다(한 번은 참는다 · 그동안 읽지 않는다 · 닫기는 한 번만).
+        「스스로 보라」 알림(checkGone)은 한 번 보고 없으면 닫는다. 입구를 볼 줄 모르는 창(feedExists 없음)은 닫지 않는다."""
+        o = self.js("feed_gone")
+        self.assertEqual(o["read_while_present"], 1)
+        self.assertEqual((o["closed_after_one_miss"], o["read_while_missing"]), (0, 1))
+        self.assertEqual(o["read_after_back"], 2)
+        self.assertEqual(o["closed_after_reset_and_one_miss"], 0)
+        self.assertEqual(o["closed_after_two_misses"], 1)
+        self.assertEqual(o["closed_only_once"], 1)
+        self.assertEqual(o["logged"], 1)
+        self.assertEqual((o["check_present"], o["check_present_closed"]), (False, 0))
+        self.assertEqual((o["check_gone"], o["check_gone_closed"]), (True, 1))
+        self.assertEqual((o["no_watch_reads"], o["no_watch_check"]), (2, False))
 
 
 if __name__ == "__main__":
