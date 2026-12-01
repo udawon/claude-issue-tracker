@@ -61,7 +61,7 @@ KIND_LABEL = {"session": "세션 예약", "cloud": "클라우드 예약", "deskt
               "timer": "타이머"}
 TIMER_MIN_SECS = 60                      # 타이머로 볼 가장 짧은 기다림(사람이 「N분 뒤」로 시키는 가장 작은 단위 · 이 맥 10/07~12/01 실측: 기다리기만 하는 백그라운드 sleep 은 짧아도 90초)
 TIMER_GRACE = 5                          # 울릴 시각 앞뒤 몇 초까지 「울림」으로 보나(훅 시각이 sleep 시작보다 늦다 · 걸린 시간 실측 0.7초)
-TIMER_REARM_MIN = 15 * 60                # 울린 뒤 이 안에 같은 알릴 글·같은 길이로 다시 걸면 한 줄로 잇는다(실측 최대 12분 · 타이머 길이와 상관없이 15분)
+TIMER_REARM_MIN = 15 * 60                # 울린 뒤 이 안에 명령 속 같은 알릴 글·같은 길이로 다시 걸면 한 줄로 잇는다(실측 최대 12분 · 타이머 길이와 상관없이 15분)
 DESKTOP_GLOBS = ("claude-code-sessions/*/*/scheduled-tasks.json", "local-agent-mode-sessions/*/*/scheduled-tasks.json")
 APP_PROC = "Claude.app/Contents/MacOS/Claude"
 LAUNCHCTL = "/bin/launchctl"
@@ -718,7 +718,7 @@ def dur_text(secs):
 
 
 def _timer(db, payload, secs, at, proj):
-    """타이머 한 줄을 적는다. 같은 세션에서 같은 알릴 글을 같은 길이로 울린 뒤 15분 안에 다시 건 것이면 그 줄을 이어 쓴다."""
+    """타이머 한 줄을 적는다. 같은 세션에서 명령 속 같은 알릴 글을 같은 길이로 울린 뒤 15분 안에 다시 건 것이면 그 줄을 이어 쓴다."""
     inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     tid = _task_id(payload.get("tool_response"))
     if not tid:
@@ -729,12 +729,14 @@ def _timer(db, payload, secs, at, proj):
     fire = start + dt.timedelta(seconds=secs)
     desc = inp.get("description") if isinstance(inp.get("description"), str) else ""
     title = tell_text(str(inp.get("command") or "")) or (clean_title(desc) if desc.strip() else "")
-    # 잇기 열쇠: 알릴 글 전체(없으면 설명 전체)의 지문 · 제목은 36자에서 잘려 뒤가 다른 두 알림이 같아 보이므로 잘리기 전 글로 · 둘 다 없으면 잇지 않는다
-    key = tell_text(str(inp.get("command") or ""), whole=True) or re.sub(r"\s+", " ", desc).strip()
+    # 잇기 열쇠: 명령 속 알릴 글 전체의 지문 · 제목은 36자에서 잘려 뒤가 다른 두 알림이 같아 보이므로 잘리기 전 글로.
+    # 알릴 글이 없으면 잇지 않는다 · 설명은 Claude 가 매번 붙이는 이름이라 알릴 내용이 달라도 같다(「3분 타이머 실행」·「Timer」 ·
+    # 검증 2회차 N1 · PM 기술 결정 2026-12-02: 틀린 「반복」 한 줄보다 하루 뒤 빠지는 끝남 줄이 쌓이는 쪽) → 설명은 제목 대비로만
+    key = tell_text(str(inp.get("command") or ""), whole=True)
     tfp = fp(db, "timer|" + key) if key else None
     issue, via = link_issue(desc + " " + str(inp.get("command") or ""))   # 직접 준 번호가 없으니 그 타이머 글(설명·명령) 속 번호만
     rid = "timer:%s:%s" % (sess, tid)
-    # 다시 걸기 잇기(반증 1회차 V1 수리 · PM 기술 결정 2026-12-02): 같은 세션 + 같은 알릴 글(없으면 같은 설명) + 초까지 같은 길이 +
+    # 다시 걸기 잇기(반증 1회차 V1 수리 · PM 기술 결정 2026-12-02): 같은 세션 + 명령 속 같은 알릴 글(없으면 잇지 않음) + 초까지 같은 길이 +
     # 앞 타이머가 울린 뒤 15분 안일 때만. 그 밖에는 언제나 새 줄이고 앞 줄의 끝남은 그대로 남는다(서로 다른 알림을 합쳐
     # 「N분마다 반복」으로 틀리게 보이고 앞 줄을 지웠다 · 앞 판은 길이 ±60초 · 창이 타이머 길이만큼이었다)
     prev, prev_end = None, None

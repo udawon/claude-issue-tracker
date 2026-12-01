@@ -17,13 +17,14 @@ ISS-2026-12-01-tracker-schedules 2단계 시제품. 지시 글·이름은 모두
   Forgotten*  오래 도는 예약을 8일·15일 넘게 아무도 안 다루면 잊혀져가는·잊혀진
   Feed*       창 자료에 meta.schedules 가 실리고, 예약이 바뀌면 지문(meta.sig)이 바뀐다 · 칸 안에 "sig" 열쇠가 없다(창이 첫 "sig" 를 지문으로 읽는다)
   Timer*      백그라운드 Bash 타이머(기다리기와 알리기만 · 1분 이상 · 본 세션): 걸면 「도는 중」(다음 = 시작 + N초) · 끝 알림·턴 끝 목록에서
-              빠지면 끝남(울림 / 울리기 전에 멈춤) · 세션이 닫히면 「멈춤(다시 열어도 안 이어짐)」 · 울린 뒤 곧 같은 길이로 다시 걸면 한 줄 ·
+              빠지면 끝남(울림 / 울리기 전에 멈춤) · 세션이 닫히면 「멈춤(다시 열어도 안 이어짐)」 · 같은 세션에서 명령 속 같은 알릴 글을 같은 길이로 울린 뒤 15분 안에 다시 걸 때만 한 줄 ·
               제목은 알릴 글(echo 등) · 없으면 Bash 설명 · 없으면 길이 ·
               폴링 반복·빌드 기다리기·전경·담당 세션·번호 없는 응답은 줄을 안 만든다
   Folder*     줄마다 건 폴더 이름(DEC-20261201-245): 모르면 빈칸(짐작 안 함) · 합친 꼴(NFC) · 앱 예약은 도는 폴더 다음 만든 폴더 ·
               클라우드는 만든 동작의 폴더만 · 창 둘째 줄 오른쪽에 따로(지금 폴더 줄에도 · 40% 까지 말줄임)
 """
 import datetime as dt
+import hashlib
 import json
 import os
 import stat
@@ -1484,14 +1485,60 @@ class TimerRearmBounds(Base):
         bg_bash(self.data, "sleep 300", task="a2", desc=None, at=T0 + dt.timedelta(seconds=360))
         self.assertEqual(len(rows(self.data, T0 + dt.timedelta(seconds=361), _start=ALIVE)), 2)
 
-    def test_same_description_joins_when_there_are_no_words_and_a_claude_title_stays(self):
+    def test_without_words_in_the_command_the_description_never_joins_and_a_claude_title_stays(self):
+        """검증 2회차 N1: 설명은 Claude 가 매번 붙이는 이름이라 알릴 내용이 달라도 같을 수 있다(「3분 타이머 실행」·「Timer」).
+        명령 안에 알릴 글이 없으면 잇지 않는다(설명은 제목 대비로만 · PM 기술 결정 2026-12-02)."""
         s = S()
         bg_bash(self.data, "sleep 300", task="a1", desc="5분 점검 타이머")
         self.alive_session()
         s.note(self.data, {"id": "a1", "title": "배포 로그 다시 보기"}, env={}, at=T0)
         self.ring("a1", T0 + dt.timedelta(seconds=301))
         bg_bash(self.data, "sleep 300", task="a2", desc="5분 점검 타이머", at=T0 + dt.timedelta(seconds=360))
-        self.assertEqual(self.got(T0 + dt.timedelta(seconds=361)), [("배포 로그 다시 보기", "도는 중", "5분마다 반복")])
+        self.assertEqual(self.got(T0 + dt.timedelta(seconds=361)),
+                         [("5분 점검 타이머", "도는 중", "5분 뒤 한 번"), ("배포 로그 다시 보기", "끝남", "5분 뒤 한 번")])
+
+    def test_q1_the_owner_shape_twice_with_the_same_description_is_two_rows(self):
+        """원님 손 시험 꼴(date; sleep 180; date · 설명 「3분 타이머 실행」)을 울린 뒤 15분 안에 다시 걸어도 앞 줄은 남는다."""
+        bg_bash(self.data, TIMER_CMD, task="a1")
+        self.alive_session()
+        self.ring("a1", T0 + dt.timedelta(seconds=181))
+        bg_bash(self.data, TIMER_CMD, task="a2", at=T0 + dt.timedelta(seconds=400))
+        self.assertEqual(self.got(T0 + dt.timedelta(seconds=401)),
+                         [("3분 타이머 실행", "끝남", "3분 뒤 한 번"), ("3분 타이머 실행", "도는 중", "3분 뒤 한 번")])
+
+    def test_q4_a_plain_done_with_a_common_description_is_two_rows(self):
+        for task, at in (("a1", T0), ("a2", T0 + dt.timedelta(seconds=400))):
+            bg_bash(self.data, "sleep 180; echo done", task=task, desc="Timer", at=at)
+            if task == "a1":
+                self.alive_session()
+                self.ring("a1", T0 + dt.timedelta(seconds=181))
+        r = rows(self.data, T0 + dt.timedelta(seconds=401), _start=ALIVE)
+        self.assertEqual(sorted((x["state"], x["when"]) for x in r), [("끝남", "3분 뒤 한 번"), ("도는 중", "3분 뒤 한 번")])
+
+    def test_one_not_rung_yet_is_never_joined_even_seconds_before_it_rings(self):
+        """검증 2회차 N2: 아직 안 울린 줄(울릴 시각이 몇 초 남음)과는 잇지 않는다."""
+        bg_bash(self.data, "sleep 180; echo '약 먹을 시간'", task="a1")
+        self.alive_session()
+        bg_bash(self.data, "sleep 180; echo '약 먹을 시간'", task="a2", at=T0 + dt.timedelta(seconds=177))
+        r = rows(self.data, T0 + dt.timedelta(seconds=178), _start=ALIVE)
+        self.assertEqual(sorted((x["state"], x["when"]) for x in r), [("도는 중", "3분 뒤 한 번"), ("도는 중", "3분 뒤 한 번")])
+
+    def test_the_join_key_is_a_salted_fingerprint_not_the_words(self):
+        """검증 2회차 N2: 잇기 열쇠는 기록 자리마다 다른 소금을 친 지문이다. 같은 글이라도 기록 자리가 다르면 지문이 다르고,
+        소금 없는 해시나 원문(36자 뒤쪽 포함)은 파일에 없다."""
+        words = "비밀번호 바꾸기 그리고 아주 긴 뒷부분까지 적어 둔 알림 글 SECRETTAIL"
+        other = os.path.join(self.tmp, "data2")
+        os.makedirs(other)
+        got = []
+        for data in (self.data, other):
+            bg_bash(data, "sleep 300; echo '%s'" % words, task="a1")
+            raw = open(os.path.join(data, "schedules.json"), encoding="utf-8").read()
+            self.assertNotIn("SECRETTAIL", raw)
+            got.append([v for v in json.loads(raw)["items"].values()][0]["tfp"])
+        self.assertRegex(got[0], r"^[0-9a-f]{16}$")
+        self.assertNotEqual(got[0], got[1])
+        for plain in (words, "timer|" + words):
+            self.assertNotEqual(got[0], hashlib.sha256(plain.encode("utf-8")).hexdigest()[:16])
 
     def test_the_measured_progress_report_chain_stays_one_row(self):
         """실측 꼴(Mindshare 11/01~02): 같은 알릴 글 · 같은 1800초를 울린 뒤 0~12분 사이에 다시 11번 걸었다. 설명은 바뀌었다."""
@@ -1506,6 +1553,17 @@ class TimerRearmBounds(Base):
             at = at + dt.timedelta(minutes=gap)
         r = rows(self.data, at, _start=ALIVE)
         self.assertEqual([(x["title"], x["state"], x["when"]) for x in r], [("30분 진행 보고 시간", "끝남", "30분마다 반복")])
+
+    def test_another_sessions_empty_turn_end_never_ends_this_one(self):
+        """검증 2회차 N2: 턴 끝의 진행 중 목록은 그 세션 것이다. 다른 세션이 빈 목록으로 턴을 끝내도 이 세션 타이머는 돈다."""
+        bg_bash(self.data, "sleep 600; echo '첫째 세션 알림'", task="b0000001")
+        bg_bash(self.data, "sleep 60; echo '둘째 세션 알림'", task="b0000002", sid="other-session")
+        self.alive_session()
+        self.alive_session(sid="other-session")
+        S().on_stop(self.data, {"session_id": "other-session", "cwd": "/w/app", "background_tasks": []}, env={},
+                    at=T0 + dt.timedelta(seconds=120), pid=0)
+        got = {x["title"]: (x["state"], x["why"]) for x in rows(self.data, T0 + dt.timedelta(seconds=121), _start=ALIVE)}
+        self.assertEqual(got, {"첫째 세션 알림": ("도는 중", "세션이 열려 있는 동안 돎"), "둘째 세션 알림": ("끝남", "울림")})
 
     def test_an_end_notice_from_another_session_never_ends_this_one(self):
         """세션마다 작업 번호를 따로 뽑으므로 두 세션이 같은 번호를 가질 수 있다. 끝 알림은 그 세션의 타이머만 끝낸다."""
