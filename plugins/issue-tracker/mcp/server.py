@@ -124,6 +124,11 @@ def run_tool_inner(store, name, args, at, pj):
             it, created = ic.new_issue(db, args.get("title"), at, parent=args.get("parent") or None, proj=pj,
                                        later=bool(args.get("later")), until=args.get("until") or None)
             snap = dict(it)
+        if created:
+            try:                          # 이 폴더 카드가 답을 기다리는 중이면 「여기서 적었다」 표시(같은 이름 다른 폴더와 가름)
+                registry.note_written(store.dir, os.environ.get("CLAUDE_PROJECT_DIR"), here())
+            except Exception:  # noqa: BLE001 — 표시를 못 남겨도 이슈는 만들어졌다
+                pass
         kind = "서브" if snap["pa"] else "메인"
         if not created:
             return "[%s] 이미 있는 이슈입니다: %s 「%s」(%s). 새로 만들지 않았습니다." % (snap["code"], snap["code"], snap["title"], snap["st"])

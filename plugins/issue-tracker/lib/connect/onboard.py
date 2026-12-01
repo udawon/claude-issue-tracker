@@ -7,11 +7,13 @@
             한 장으로 제안(예 / 고쳐서 / 나중에). 동의 없이 아무것도 안 만든다. 「예」로 만든 이슈는 이 컴퓨터 기록에만 적는다
   silent  : 아무것도 없음 → 묻지 않고 이 컴퓨터 기록으로 시작
 찾기는 네트워크 0: 파일·.git/config·git log 만 본다(GitHub 이슈는 연결을 고른 뒤에 처음 읽는다). 노션은 찾지도 권하지도 않는다.
+새로 연 세션만: 카드는 세션 시작 까닭(source)이 startup 인 세션에서만 띄우고 답을 받는다. 이어 열기(resume · fork)는
+  첫 말이 앞 대화의 물음에 대한 답이기 쉽고(재검증 발견 1), /clear 는 같은 자리라 「다음 세션에 한 번 더」를 쓰면 안 된다(발견 2).
 답 받기: 카드가 뜬 뒤 **첫 사람 말** 하나만 본다(기계 글은 세지 않는다). 그 말이 정해 둔 대답 꼴(_reply · TOKEN_MAX 자 이하:
-  번호 「1」·「1번」·「1)」·「첫 번째」 · 예 쪽 「넵」·「예 만들어줘」 · 나중에 쪽 「나중에요」·「됐어」)이거나 「고쳐서 …」 꼴이면
-  이 훅이 받는다(Claude 가 대신 고르지 않게). 답이 아니면(작업 요청 · 목록 밖의 말) 이번
+  번호 「1」·「1번」·「1)」·「첫 번째」 · 예 쪽 「넵」·「예 만들어줘」·「좋습니다」 · 나중에 쪽 「나중에요」·「됐어」)이거나
+  「고쳐서 …」 꼴이면 이 훅이 받는다(Claude 가 대신 고르지 않게). 답이 아니면(작업 요청 · 목록 밖의 말) 이번
   세션은 카드를 접고 더는 답을 받지 않는다(반증 2회차 B-1: 전에는 카드를 지나친 한참 뒤의 「응」이 후보를 전부 만들었다).
-  접힌 카드는 다음 세션에 한 번 더 보이고, 그때도 답이 없으면 「나중에」로 보고 이 컴퓨터 기록으로 둔다(how=unanswered).
+  접힌 카드는 다음에 새로 여는 세션에 한 번 더 보이고, 그때도 답이 없으면 「나중에」로 보고 이 컴퓨터 기록으로 둔다(how=unanswered).
 헤드리스(claude -p · SDK)에서는 묻지도 기억하지도 않고, 다른 세션에 떠 있는 카드도 건드리지 않는다.
   다른 도구가 저장소에 띄우는 헤드리스 세션이 질문을 먹지 않게. (시험용 예외: ISSUE_TRACKER_TEST_AS_HUMAN=1)
 대화 요약(compact)은 새 세션이 아니다: 다시 찾기 횟수를 안 쓰고, 카드를 새로 띄우거나 다시 보이지도 않는다(반증 2회차 D-1).
@@ -46,6 +48,7 @@ RETRY_MAX = 2              # git 이 느려 못 뽑은 찾기를 다음 세션�
 EDIT_PREFIX = "고쳐서"      # 카드 답으로 받는 긴 말은 이 꼴 하나(카드에 적힌 꼴)
 HIDDEN = "[가림]"
 TOKEN_MAX = 15             # 카드 답으로 보는 말의 길이 상한(받는 꼴 가운데 가장 긴 「네, 좋아요! 만들어 주세요」가 15자)
+FRESH_SOURCES = ("startup", None)   # 카드를 띄우고 답을 받는 세션 시작 까닭: 새로 연 세션뿐(None = 까닭을 안 주는 판 · 시험)
 ISSUE_REF = re.compile(r"(?i)\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|refs?)\s*:?\s+#\d+")
 GH_URL = re.compile(r"github\.com[:/]+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 
@@ -96,9 +99,11 @@ _SECRET_AUTH = re.compile(r"(?<![A-Za-z0-9])(Bearer|bearer|BEARER|Basic|BASIC)(\
 _SECRET_KV = re.compile(                         # 열쇠 이름 + 가르는 표 + (값은 앞보기로만 · 값 안의 다른 열쇠도 찾게)
     r"(?:(?<![A-Za-z0-9_\-.])(?P<q>[\"']?)(?P<name>[A-Za-z][A-Za-z0-9_\-.]*)(?P=q)"
     r"|(?P<kname>비밀번호|비번|암호|토큰|패스워드|(?<![가-힣])키))"
-    r"\s*(?:=>|->|[:=：])\s*(?=(?P<v>\"[^\"\n]*\"?|'[^'\n]*'?|[^\s,;)」\"']+))")
+    r"\s*(?:=>|->|[:=：])\s*(?=(?P<v>\"(?:[^\"\\\n]|\\.|\"\")*\"?|'(?:[^'\\\n]|\\.|'')*'?|\S+))")
+# 값은 빈칸까지 통째로 본다(쉼표·쌍반점·괄호·따옴표가 든 비밀번호 뒷부분이 남던 것 · 재검증 발견 4). 따옴표 값은 '' · \" 를 안에 둔다
 _SECRET_KO_BARE = re.compile(r"(?:비밀번호|비번|암호|패스워드|토큰)(?:는|은|이|가|도|를|을|로|으로)?[ \t]+"
-                             r"([A-Za-z0-9!@#$%^&*_+=.~\-]{4,})(?![A-Za-z0-9!@#$%^&*_+=.~\-])")   # 「비밀번호 hunter2」
+                             r"([A-Za-z0-9!@#$%^&*_+=.~\-,;()'\"]{4,})(?![A-Za-z0-9!@#$%^&*_+=.~\-,;()'\"])")   # 「비밀번호 hunter2」
+_AUTH_WORD = re.compile(r"(?:[A-Z]?[a-z]{2,})+(?:\.[a-z]{1,5})?")    # Basic·Bearer 뒤의 보통 낱말(Authentication · TokenAuth · Tutorial.md)
 _SECRET_AWS40 = re.compile(r"(?<![A-Za-z0-9+/._\-])(?=[A-Za-z0-9+/]*[+/])[A-Za-z0-9+/]{40}(?![A-Za-z0-9+/._\-=])")
 _SECRET_LONG = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{32,}(?![A-Za-z0-9])")      # 붙임표·빗금에서 끊는다(브랜치 이름·경로)
 _SECRET_B64 = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{30,}={1,2}")              # 끝이 = 인 base64 덩어리
@@ -161,7 +166,7 @@ def hide_secrets(text):
                                 else m.group(0), text)
     text = _SECRET_QUERY.sub(lambda m: m.group(1) + HIDDEN, text)
     text = _SECRET_PREFIXED.sub(HIDDEN, text)
-    text = _SECRET_AUTH.sub(lambda m: m.group(0) if re.fullmatch(r"[a-z]+", m.group(3))
+    text = _SECRET_AUTH.sub(lambda m: m.group(0) if _AUTH_WORD.fullmatch(m.group(3))   # 「Basic Authentication」은 제목(발견 5)
                             else m.group(1) + m.group(2) + HIDDEN, text)
     text = _hide_kv(text)
     text = _SECRET_KO_BARE.sub(_ko_bare, text)
@@ -369,7 +374,7 @@ def discover(folder, env, owned_only=False, today=None):
 
 # ─── 글 ────────────────────────────────────────────────────────
 WAY = ("· 이슈 하나 = 한 가지 일입니다. 큰 일(메인 이슈) 아래에 그 일을 하다 생긴 일(서브 이슈)을, 서브에서 또 생긴 일을 "
-       "한 단 더 아래에 둡니다(3단까지).\n"
+       "그 아래에 둡니다(몇 단이든 둘 수 있습니다).\n"
        "· 상태는 진행 · 보류 · 끝남 셋입니다. 보류에는 무엇을 기다리는지(날짜나 다른 이슈)를 함께 적습니다. "
        "그날이 오거나 그 일이 끝나면 다시 날을 셉니다.\n"
        "· 손대지 않은 지 8~14일이면 「잊혀져가는」, 15일부터 「잊혀진」으로 저절로 표시합니다. 이슈를 만들거나, 상태를 "
@@ -388,7 +393,7 @@ def options(r):
     return opts
 
 
-ANSWER_NOTE = "바로 다음 말로 답해 주세요. 다른 일부터 말씀하시면 이번에는 넘어가고, 다음 세션에 한 번 더 여쭙니다."
+ANSWER_NOTE = "바로 다음 말로 답해 주세요. 다른 일부터 말씀하시면 이번에는 넘어가고, 다음에 새로 여는 세션에서 한 번 더 여쭙니다."
 AGAIN_NOTE = ("지난 세션에 답이 없어 한 번 더 여쭙니다. 바로 다음 말로 답해 주세요. 이번에도 답이 없으면 이 컴퓨터에 적고 "
               "다시 묻지 않습니다.")
 
@@ -442,7 +447,7 @@ def context_text(r, card):
 
 def _fold_text(last):
     what = ("두 번 보여도 답이 없어 이 폴더는 이 컴퓨터 기록으로 씁니다. 다시 묻지 않습니다." if last
-            else "카드는 이번 세션에서 접었고, 다음 세션에 한 번 더 보입니다.")
+            else "카드는 이번 세션에서 접었고, 다음에 새로 여는 세션에서 한 번 더 보입니다.")
     return ("[이슈 추적기] 이 말은 연결 카드의 답으로 받지 않았습니다(카드는 바로 다음 말 하나만 답으로 받습니다). %s "
             "사용자가 카드에 답하려던 것이면 아직 연결하지 않았다고 한 줄로 알리세요. 아니면 카드 이야기는 꺼내지 말고 "
             "시킨 일만 하세요." % what)
@@ -461,30 +466,50 @@ def _show_again(data_dir, root, p, session_id, now):
         return {"system": None, "context": None, "conn": conn, "mode": "owned"}
     pend = {k: v for k, v in p.items() if k != "folded"}
     pend.update(session=session_id, shown=2, at=now)
-    items = [o.get("label", "") for o in p.get("options") or []] if p["mode"] == "ask" else p.get("candidates") or []
+    if p["mode"] == "propose":            # 저장해 둔 후보를 다시 가린다(옛 판 9add7ea 가 안 가리고 둔 카드 · 재검증 발견 5)
+        pend["candidates"] = [dict(c, title=hide_secrets(str(c.get("title") or "")), why=hide_secrets(str(c.get("why") or "")))
+                              for c in p.get("candidates") or [] if isinstance(c, dict)]
+    items = [o.get("label", "") for o in p.get("options") or []] if p["mode"] == "ask" else pend["candidates"]
     card = _card(p["mode"], items, again=True)
     conn = registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "pending", "pending": pend,
                                                      "at": now})
     return {"system": card, "context": _context(p["mode"], card), "conn": conn, "mode": p["mode"]}
 
 
+def _same_name_elsewhere(data_dir, root):
+    """같은 이름의 다른 폴더가 연결 기억에 있나(그러면 폴더 이름만으로 「이 폴더 이슈」를 가를 수 없다 · 재검증 발견 6)."""
+    name, key = registry.folder_name(root), registry.folder_key(root)
+    return any(isinstance(c, dict) and c.get("name") == name and k != key
+               for k, c in registry.load(data_dir)["folders"].items())
+
+
 def session_start(data_dir, folder, env, session_id, now=None, tracked=False, source=None):
     """tracked: 이 추적기 기록에 이 폴더 이름의 이슈가 이미 있음(앞 판부터 써 온 폴더). 그런 폴더는 처음 켠 폴더가 아니므로
     묻거나 제안하지 않고 이 추적기 기록으로 둔다(묻고 다른 곳을 고르면 그동안 적어 온 이슈가 안 보이게 된다).
-    source: 훅이 받은 세션 시작 까닭(startup · resume · clear · compact). compact 는 새 세션이 아니므로 아무것도 안 한다."""
+    source: 훅이 받은 세션 시작 까닭(Claude Code 2.1.332: startup · resume · clear · compact · fork). 카드는 새로 연 세션
+    (startup · 까닭을 안 주는 판은 None)에서만 띄우고 다시 보인다. 나머지는 카드도 다시 찾기 횟수도 쓰지 않는다:
+      resume·fork : 하던 대화를 이어 열면 첫 말은 앞 대화의 물음에 대한 답이기 쉽다(재검증 발견 1 · 실제 설치에서 재현).
+                    이어 열기는 세션 번호가 같다(2026-12-01 실측) — 카드를 띄운 그 세션을 이어 열었으면 그 세션의 답 받기를 닫는다
+      clear      : 같은 자리의 세션이다. 「다음 세션에 한 번 더」를 여기서 쓰지 않는다(발견 2)
+      compact    : 대화 요약은 새 세션이 아니다(반증 2회차 D-1 · 세션 번호가 같아 그 세션의 답 받기는 그대로)"""
     now = now or time.time()
     root = registry.project_root(folder)
     conn = registry.get_connection(data_dir, root)
     if _headless(env):                    # 묻지도 기억하지도 않고, 다른 세션에 떠 있는 카드도 건드리지 않는다(재검증 결함 2)
         return {"system": None, "context": None, "conn": conn}
-    if source == "compact":               # 대화 요약: 다시 찾기 횟수를 안 쓰고 카드도 새로 안 띄운다(반증 2회차 D-1)
+    if source not in FRESH_SOURCES:
+        if source in ("resume", "fork") and conn and conn.get("how") == "pending" \
+                and (conn.get("pending") or {}).get("session") == session_id:
+            conn = registry.save_connection(data_dir, root, dict(conn, pending=dict(conn["pending"], session=None)))
         return {"system": None, "context": None, "conn": conn}
     if conn and conn.get("how") == "pending":
         p = conn.get("pending") or {}
         if p.get("session") == session_id:
             return {"system": None, "context": None, "conn": conn}
         shown = p.get("shown", 1)
-        if tracked:                       # 카드를 지나친 사이 이 추적기로 이슈를 적기 시작함: 다시 묻지 않는다(다른 곳을 고르면 그 이슈가 안 보임)
+        if p.get("wrote") or (tracked and not _same_name_elsewhere(data_dir, root)):
+            # 카드를 지나친 사이 이 폴더에서 이 추적기로 이슈를 적었음: 다시 묻지 않는다(다른 곳을 고르면 그 이슈가 안 보임).
+            # 적은 표시(wrote · 도구 서버·터미널 명령이 남김)가 우선이고, 폴더 이름으로는 같은 이름 폴더가 없을 때만 본다
             conn = registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "tracked", "at": now})
             return {"system": None, "context": None, "conn": conn, "mode": "tracked"}
         if isinstance(shown, int) and shown < 2 and p.get("mode") in ("ask", "propose"):
@@ -537,22 +562,33 @@ def ensure_owned(data_dir, folder, now=None):
 
 
 def _token(prompt):
-    s = re.sub(r"[\s.!~,。]+$", "", (prompt or "").strip()).strip().lower()
+    s = re.sub(r"[\s.!~,。]+$", "", (prompt or "").strip())
+    s = re.sub(r"(?<=\S)\s*[ㅋㅎ]+$", "", s)                    # 끝의 웃음(넵 ㅎㅎ · 네 ㅋㅋ)은 문장부호처럼 꾸밈으로 본다
+    s = re.sub(r"[\s.!~,。]+$", "", s).strip().lower()
     return s if len(s) <= TOKEN_MAX else None
 
 
-# 카드 답으로 받는 꼴(추가 수리 2026-12-01: 전에는 「넵」·「그래」·「예 만들어줘」·「나중에요」가 목록 밖이라 카드를 접었다).
-# 낱말 하나나 둘(「네 좋아요」) 뒤에 짧은 동사 하나까지만. 그 낱말로 시작해도 뒤에 다른 말이 붙으면(「네 그럼 로그인 화면부터
-# 봐줘」 · 「예외 처리 추가해줘」) 답이 아니다. 「네?」처럼 물음표가 붙은 말도 답이 아니다(되묻는 말).
+# 카드 답으로 받는 꼴. 규칙 하나: 대답 낱말(예 쪽 · 나중에 쪽 · 번호) 하나나 둘, 그 뒤 짧은 동사 하나, 꾸밈(요 · 문장부호 · ㅋㅎ)
+# 까지만 받는다. 목적어나 다른 말이 붙으면(「네 그럼 로그인 화면부터 봐줘」 · 「응 커밋해줘」) 답이 아니다. 「네?」처럼 물음표가
+# 붙은 말도 답이 아니다(되묻는 말).
+# 카드는 새로 연 세션에서만 답을 받으므로(이어 열기 수리 2026-12-01) 카드가 그 세션의 유일한 물음이다. 그래서 동사만 있는 말
+# (「진행해줘」 · 「해줘」)과 한 글자 대답(「어」 · 「ㅇ」)도 카드에 대한 말로 받고, 승낙·알겠다는 말(「좋습니다」 · 「알겠어」 ·
+# 「그렇게 해 주세요」)도 받는다(전에는 「괜찮습니다」는 받고 「좋습니다」는 접었다 · 반증 B-다).
+# 나중에 쪽은 「나중에 · 다음에 · 이따」 뒤에만 동사가 붙는다. 「아니 해」 · 「됐어 해」처럼 거절 낱말 뒤의 「해」는 「그냥 해」로도
+# 읽혀 답이 아니다(반증 B-나).
 _GAP = r"[\s,.!~]+"
-_YES_WORD = r"(?:예|네네|네|넵넵|넵|넹|응응|응|웅|ㅇㅇ|ㅇㅋ|ㅇ|어|그래|좋아|오케이|okay|ok|yes|y)요?"
-_YES_VERB = r"(?:(?:만들어|부탁해|부탁드려|진행해)(?:\s*(?:줘|주세요|요))?|해\s*(?:줘|주세요|요)|부탁(?:합니다|드립니다))"
-_LATER_WORD = r"(?:(?:나중에|다음에|이따가|이따|됐어|괜찮아|아니오|아니|아뇨|안\s*해|nope|no|n|ㄴㄴ)요?|괜찮습니다|됐습니다)"
+_YES_WORD = (r"(?:(?:예|네네|네|넵넵|넵|넹|응응|응|웅|ㅇㅇ|ㅇㅋ|ㅇ|어|그래|좋아|오케이|오키|okay|ok|yes|y|콜|알겠어|알았어)요?"
+             r"|좋습니다|알겠습니다|알았습니다)")
+_YES_VERB = (r"(?:그렇게\s*)?(?:(?:만들어|부탁해|부탁드려|진행해)(?:\s*(?:줘|주세요|요))?|해\s*(?:줘|주세요|요)?"
+             r"|(?:진행|만들|부탁)?하자|만들자|진행(?:합시다)?|부탁(?:합니다|드립니다))")
+_LATER_NEG = r"(?:(?:됐어|괜찮아|아니오|아니|아뇨|안\s*해|nope|no|n|ㄴㄴ)요?|괜찮습니다|됐습니다)"
+_LATER_TIME = r"(?:나중에|다음에|이따가|이따)요?"
 _LATER_VERB = r"(?:할게|할께|할래|볼게|해|하자)요?"
 _NUM_WORD = r"(?:(?P<d>\d{1,3})\s*번?\)?|(?P<o>첫|두|세)\s*번째|(?P<c>첫|둘|셋)째)(?:으로|로)?(?:이요|요|이에요|입니다)?"
-_NUM_VERB = r"(?:%s|(?:할게|할께|할래|갈게)요?)" % _YES_VERB
+_NUM_VERB = r"(?:%s|(?:할게|할께|할래|갈게|갈래|가자)요?)" % _YES_VERB
 _YES_RE = re.compile(r"(?:{w}(?:{g}{w})?(?:{g}{v})?|{v})".format(w=_YES_WORD, v=_YES_VERB, g=_GAP))
-_LATER_RE = re.compile(r"{w}(?:{g}{w})?(?:{g}{v})?".format(w=_LATER_WORD, v=_LATER_VERB, g=_GAP))
+_LATER_RE = re.compile(r"(?:{n}(?:{g}{n})?(?:{g}{t}(?:{g}{v})?)?|{t}(?:{g}{v})?)".format(
+    n=_LATER_NEG, t=_LATER_TIME, v=_LATER_VERB, g=_GAP))
 _NUM_RE = re.compile(r"{n}(?:{g}{v})?".format(n=_NUM_WORD, v=_NUM_VERB, g=_GAP))   # 1 · 1번이요 · 1) · 첫 번째 · 1번으로 해 주세요
 _ORDINAL = {"첫": 1, "두": 2, "둘": 2, "세": 3, "셋": 3}
 
@@ -617,7 +653,7 @@ def _answer(data_dir, root, p, prompt, now, creator):
         label = LABELS.get(kind, kind) if kind != "plugin_store" else "이 컴퓨터의 이슈 추적기 기록"
         return {"context": "[이슈 추적기] 사용자가 고른 대로 이 폴더를 「%s」에 연결했습니다. 이 폴더의 이슈는 이제 그곳에서 읽습니다. "
                            "사용자에게 한 줄로만 알리세요." % label, "created": []}
-    titles = [c["title"] for c in p.get("candidates") or []]
+    titles = [hide_secrets(str(c.get("title") or "")) for c in p.get("candidates") or [] if isinstance(c, dict)]  # 한 번 더 가림
     if said_as == "yes":
         made = creator(data_dir, registry.folder_name(root), titles, now) if creator else []   # 만드는 일은 issues_core 하나(훅이 넘김)
         registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "proposed-yes", "at": now})

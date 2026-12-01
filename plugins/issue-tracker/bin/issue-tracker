@@ -100,6 +100,11 @@ def main(argv=None):
                 it, created = ic.new_issue(db, " ".join(ns.title), at, parent=ns.parent, proj=proj, later=ns.later,
                                            until=ns.until)
                 snap = dict(it)
+            if created:
+                try:                      # 이 폴더 카드가 답을 기다리는 중이면 「여기서 적었다」 표시(도구 서버와 같음)
+                    registry.note_written(store.dir, os.environ.get("CLAUDE_PROJECT_DIR"), os.getcwd())
+                except Exception:  # noqa: BLE001
+                    pass
             print("[%s] %s: %s 「%s」(%s)" % (snap["code"], "만들었습니다" if created else "이미 있습니다",
                                             snap["code"], snap["title"], snap["st"]))
             if store.moved_aside:

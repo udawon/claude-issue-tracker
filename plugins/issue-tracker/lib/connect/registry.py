@@ -107,6 +107,21 @@ def save_connection(data_dir: str, folder: str, conn: dict) -> dict:
     return rec
 
 
+def note_written(data_dir: str, *starts) -> bool:
+    """이 추적기 기록에 이 폴더 이슈를 막 만들었다(도구 서버 · 터미널 명령). 그 폴더 카드가 답을 기다리는 중이면 표시(wrote)를 남겨
+    다음 세션이 다시 묻지 않게 한다. 폴더 이름만 보던 판단은 같은 이름의 다른 폴더 이슈에도 걸렸다(재검증 발견 6)."""
+    for s in starts:
+        if not s:
+            continue
+        root = project_root(str(s))
+        conn = get_connection(data_dir, root)
+        if isinstance(conn, dict) and conn.get("how") == "pending" and isinstance(conn.get("pending"), dict):
+            if not conn["pending"].get("wrote"):
+                save_connection(data_dir, root, dict(conn, pending=dict(conn["pending"], wrote=True)))
+            return True
+    return False
+
+
 def find(data_dir: str, start):
     """start 와 그 위 폴더 가운데 연결 기억이 있는 가장 가까운 폴더 → (그 폴더 경로, 열쇠, 연결) 또는 None.
     아래 폴더에서 불러도 같은 답이 나오게 위로 올라간다."""
