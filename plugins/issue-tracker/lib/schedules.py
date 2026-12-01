@@ -61,7 +61,7 @@ KIND_LABEL = {"session": "세션 예약", "cloud": "클라우드 예약", "deskt
               "timer": "타이머"}
 TIMER_MIN_SECS = 60                      # 타이머로 볼 가장 짧은 기다림(사람이 「N분 뒤」로 시키는 가장 작은 단위 · 이 맥 10/07~12/01 실측: 기다리기만 하는 백그라운드 sleep 은 짧아도 90초)
 TIMER_GRACE = 5                          # 울릴 시각 앞뒤 몇 초까지 「울림」으로 보나(훅 시각이 sleep 시작보다 늦다 · 걸린 시간 실측 0.7초)
-TIMER_REARM_MIN = 15 * 60                # 울린 뒤 이 안에(또는 그 타이머 길이 안에) 같은 길이로 다시 걸면 한 줄로 잇는다(실측 최대 12분)
+TIMER_REARM_MIN = 15 * 60                # 울린 뒤 이 안에 같은 알릴 글·같은 길이로 다시 걸면 한 줄로 잇는다(실측 최대 12분 · 타이머 길이와 상관없이 15분)
 DESKTOP_GLOBS = ("claude-code-sessions/*/*/scheduled-tasks.json", "local-agent-mode-sessions/*/*/scheduled-tasks.json")
 APP_PROC = "Claude.app/Contents/MacOS/Claude"
 LAUNCHCTL = "/bin/launchctl"
@@ -664,9 +664,10 @@ _TELL_NOTE = re.compile(r"display\s+(?:notification|dialog|alert)\s+\"([^\"]*)\"
 _TELL_PLAIN = {"done", "ok", "waited", "finished", "complete", "completed", "끝", "완료", "종료", "알림", "타이머"}
 
 
-def tell_text(cmd):
+def tell_text(cmd, whole=False):
     """타이머가 울릴 때 알릴 글(echo·printf·say 의 글 · 알림 띄우기의 글) → 한 줄. 짧거나(끝·done) 때만 담으면 빈 글.
-    원님 2번 「지시 내용은 요약본으로」: 이 맥 실측 타이머 13건 중 12건에 알릴 글이 있었고 설명보다 내용을 담았다."""
+    원님 2번 「지시 내용은 요약본으로」: 이 맥 실측 타이머 13건 중 12건에 알릴 글이 있었고 설명보다 내용을 담았다.
+    whole=True 면 가리기·자르기 전 글 전체(빈칸만 고름)를 낸다 · 다시 걸기 잇기 열쇠(지문)로만 쓰고 기록에는 남기지 않는다."""
     bits = []
     for head, args in _commands(cmd):
         if head in ("echo", "printf", "say"):
@@ -685,7 +686,9 @@ def tell_text(cmd):
     text = re.sub(r"\$\([^)]*\)|\\[abfnrtv]|%[sdif]", " ", " ".join(bits))
     t = clean_title(text)
     core = re.sub(r"[\W_]+", "", t)
-    return t if len(core) >= 4 and t.lower().strip(" .!") not in _TELL_PLAIN else ""
+    if len(core) < 4 or t.lower().strip(" .!") in _TELL_PLAIN:
+        return ""
+    return re.sub(r"\s+", " ", text).strip() if whole else t
 
 
 def _task_id(res):
@@ -715,7 +718,7 @@ def dur_text(secs):
 
 
 def _timer(db, payload, secs, at, proj):
-    """타이머 한 줄을 적는다. 울린 뒤 곧 같은 길이로 다시 건 것(같은 세션)이면 그 줄을 이어 쓴다."""
+    """타이머 한 줄을 적는다. 같은 세션에서 같은 알릴 글을 같은 길이로 울린 뒤 15분 안에 다시 건 것이면 그 줄을 이어 쓴다."""
     inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     tid = _task_id(payload.get("tool_response"))
     if not tid:
@@ -726,20 +729,25 @@ def _timer(db, payload, secs, at, proj):
     fire = start + dt.timedelta(seconds=secs)
     desc = inp.get("description") if isinstance(inp.get("description"), str) else ""
     title = tell_text(str(inp.get("command") or "")) or (clean_title(desc) if desc.strip() else "")
+    # 잇기 열쇠: 알릴 글 전체(없으면 설명 전체)의 지문 · 제목은 36자에서 잘려 뒤가 다른 두 알림이 같아 보이므로 잘리기 전 글로 · 둘 다 없으면 잇지 않는다
+    key = tell_text(str(inp.get("command") or ""), whole=True) or re.sub(r"\s+", " ", desc).strip()
+    tfp = fp(db, "timer|" + key) if key else None
     issue, via = link_issue(desc + " " + str(inp.get("command") or ""))   # 직접 준 번호가 없으니 그 타이머 글(설명·명령) 속 번호만
     rid = "timer:%s:%s" % (sess, tid)
-    prev = None
-    if rid not in db["items"]:
+    # 다시 걸기 잇기(반증 1회차 V1 수리 · PM 기술 결정 2026-12-02): 같은 세션 + 같은 알릴 글(없으면 같은 설명) + 초까지 같은 길이 +
+    # 앞 타이머가 울린 뒤 15분 안일 때만. 그 밖에는 언제나 새 줄이고 앞 줄의 끝남은 그대로 남는다(서로 다른 알림을 합쳐
+    # 「N분마다 반복」으로 틀리게 보이고 앞 줄을 지웠다 · 앞 판은 길이 ±60초 · 창이 타이머 길이만큼이었다)
+    prev, prev_end = None, None
+    if rid not in db["items"] and tfp:
         for k, it in db["items"].items():
-            if it.get("kind") != "timer" or it.get("sess") != sess:
+            if it.get("kind") != "timer" or it.get("sess") != sess or it.get("tfp") != tfp or \
+                    int(round(float(it.get("secs") or 0))) != int(round(secs)):
                 continue
             end = parse_t(it.get("gone")) if it.get("gone") else parse_t(it.get("fire_at"))
             rang = it.get("gone_why") == "울림" if it.get("gone") else (end is not None and end <= at + dt.timedelta(seconds=TIMER_GRACE))
-            old = float(it.get("secs") or 0)
-            if rang and end and dt.timedelta(0) <= at - end <= dt.timedelta(seconds=max(TIMER_REARM_MIN, old)) and \
-                    abs(old - secs) <= max(60.0, old * 0.1):
-                prev = k
-                break
+            if rang and end and dt.timedelta(0) <= at - end <= dt.timedelta(seconds=TIMER_REARM_MIN) and \
+                    (prev_end is None or end > prev_end):
+                prev, prev_end = k, end
     if prev:                              # 다시 걸기: 줄은 하나 · 번호·시각을 지금 것으로 · 마지막 울린 때를 남김
         it = db["items"].pop(prev)
         if not it.get("gone"):            # 알림·턴 끝 목록 없이 시각만 지난 것: 그 시각에 울린 것으로
@@ -748,7 +756,7 @@ def _timer(db, payload, secs, at, proj):
     else:
         it = db["items"].get(rid) or {"created": iso(at)}
     it.update({"kind": "timer", "nid": tid, "tool": "Bash", "sess": sess, "proj": proj or it.get("proj"), "secs": secs,
-               "fire_at": iso(fire), "seen": iso(at), "touched": iso(at)})
+               "fire_at": iso(fire), "seen": iso(at), "touched": iso(at), "tfp": tfp})
     if not it.get("ctitle"):              # Claude 가 schedule_note 로 지은 제목이 있으면 그대로 · 없으면 알릴 글 · Bash 설명(Claude 가 쓴 것) · 길이
         it["title"] = title or "%s 타이머" % dur_text(secs)
     if issue and not (it.get("issue") and it.get("issue_via") == "직접"):

@@ -1395,6 +1395,129 @@ class TimerRearm(Base):
                          [("15분 알림", "도는 중"), ("30분 보고", "도는 중"), ("5분 알림", "끝남")])
 
 
+class TimerRearmBounds(Base):
+    """반증 1회차 V1·V2(2026-12-02): 잇기가 서로 다른 알림을 합치고 「N분마다 반복」으로 틀리게 보이며 앞 줄의 끝남을 지웠다
+    (허용폭 ±60초 · 창이 타이머 길이만큼). 잇기는 같은 세션 + 같은 알릴 글(없으면 같은 설명) + 초까지 같은 길이 + 앞 타이머가 울린 뒤
+    15분 안일 때만. 그 밖에는 언제나 새 줄이고 앞 줄의 끝남은 남는다(PM 기술 결정)."""
+    def ring(self, task, at, sid=SID):
+        S().on_prompt(self.data, {"session_id": sid, "prompt": notice(task)}, env={}, at=at, pid=0)
+
+    def got(self, at):
+        return sorted((x["title"], x["state"], x["when"]) for x in rows(self.data, at, _start=ALIVE))
+
+    def test_c1_a_different_reminder_of_the_same_length_is_its_own_row(self):
+        bg_bash(self.data, "sleep 180; echo '약 먹을 시간'", task="a1", desc="3분 알림")
+        self.alive_session()
+        self.ring("a1", T0 + dt.timedelta(seconds=181))
+        bg_bash(self.data, "sleep 180; echo '회의 들어가기'", task="a2", desc="3분 알림", at=T0 + dt.timedelta(seconds=400))
+        self.assertEqual(self.got(T0 + dt.timedelta(seconds=401)),
+                         [("약 먹을 시간", "끝남", "3분 뒤 한 번"), ("회의 들어가기", "도는 중", "3분 뒤 한 번")])
+
+    def test_c2_c3_a_different_length_even_by_a_second_is_its_own_row(self):
+        for i, secs in enumerate((120, 240, 181)):
+            self.setUp()
+            bg_bash(self.data, "sleep 180; echo '약 먹을 시간'", task="a1")
+            self.alive_session()
+            self.ring("a1", T0 + dt.timedelta(seconds=181))
+            bg_bash(self.data, "sleep %d; echo '약 먹을 시간'" % secs, task="a2", at=T0 + dt.timedelta(seconds=300))
+            r = rows(self.data, T0 + dt.timedelta(seconds=301), _start=ALIVE)
+            self.assertEqual(sorted(x["state"] for x in r), ["끝남", "도는 중"], secs)
+            self.assertFalse(any("반복" in x["when"] for x in r), secs)
+
+    def test_c4_another_session_never_joins(self):
+        bg_bash(self.data, "sleep 180; echo '약 먹을 시간'", task="a1")
+        self.alive_session()
+        self.alive_session(sid="other-session")
+        self.ring("a1", T0 + dt.timedelta(seconds=181))
+        bg_bash(self.data, "sleep 180; echo '약 먹을 시간'", task="a2", sid="other-session", at=T0 + dt.timedelta(seconds=300))
+        self.assertEqual(self.got(T0 + dt.timedelta(seconds=301)),
+                         [("약 먹을 시간", "끝남", "3분 뒤 한 번"), ("약 먹을 시간", "도는 중", "3분 뒤 한 번")])
+
+    def test_c5_only_within_fifteen_minutes_after_the_ring_even_for_a_long_timer(self):
+        rang = T0 + dt.timedelta(seconds=3600)
+        for gap, joined in ((dt.timedelta(minutes=58), False), (dt.timedelta(minutes=15, seconds=5), False),
+                            (dt.timedelta(minutes=14, seconds=55), True)):
+            self.setUp()
+            bg_bash(self.data, "sleep 3600; echo '한 시간 보고'", task="a1")
+            self.alive_session()
+            self.ring("a1", rang)
+            bg_bash(self.data, "sleep 3600; echo '한 시간 보고'", task="a2", at=rang + gap)
+            r = rows(self.data, rang + gap + dt.timedelta(seconds=1), _start=ALIVE)
+            self.assertEqual(len(r), 1 if joined else 2, gap)
+            self.assertEqual(any("반복" in x["when"] for x in r), joined, gap)
+
+    def test_words_that_differ_only_after_the_title_cut_never_join(self):
+        """제목은 36자에서 잘린다. 잇기 열쇠는 잘리기 전 글 전체여야 뒤가 다른 두 알림이 한 줄이 되지 않는다."""
+        head = "가나다라마바사아자차카타파하가나다라마바사아자차카타파하가나다라마바사아"
+        bg_bash(self.data, "sleep 300; echo '%s 첫째 일'" % head, task="a1")
+        self.alive_session()
+        self.ring("a1", T0 + dt.timedelta(seconds=301))
+        bg_bash(self.data, "sleep 300; echo '%s 둘째 일'" % head, task="a2", at=T0 + dt.timedelta(seconds=360))
+        r = rows(self.data, T0 + dt.timedelta(seconds=361), _start=ALIVE)
+        self.assertEqual(r[0]["title"], r[-1]["title"])           # 칸에서는 같아 보인다
+        self.assertEqual(sorted(x["state"] for x in r), ["끝남", "도는 중"])
+
+    def test_two_identical_timers_rearm_joins_the_one_that_rang_last(self):
+        s = S()
+        bg_bash(self.data, "sleep 180; echo '약 먹을 시간'", task="a1")
+        self.alive_session()
+        bg_bash(self.data, "sleep 180; echo '약 먹을 시간'", task="a2", at=T0 + dt.timedelta(seconds=60))
+        self.ring("a1", T0 + dt.timedelta(seconds=180))
+        self.ring("a2", T0 + dt.timedelta(seconds=240))
+        bg_bash(self.data, "sleep 180; echo '약 먹을 시간'", task="a3", at=T0 + dt.timedelta(seconds=300))
+        got = sorted((x["state"], x["when"], x["last"]) for x in rows(self.data, T0 + dt.timedelta(seconds=301), _start=ALIVE))
+        self.assertEqual(got, [("끝남", "3분 뒤 한 번", s.when_text(T0 + dt.timedelta(seconds=180), T0)),
+                               ("도는 중", "3분마다 반복", s.when_text(T0 + dt.timedelta(seconds=240), T0))])
+
+    def test_one_stopped_before_it_rang_is_not_joined(self):
+        bg_bash(self.data, "sleep 600; echo '십분 알림 시간'", task="a1")
+        self.alive_session()
+        S().on_prompt(self.data, {"session_id": SID, "prompt": notice("a1", "killed")}, env={}, at=T0 + dt.timedelta(seconds=50), pid=0)
+        bg_bash(self.data, "sleep 600; echo '십분 알림 시간'", task="a2", at=T0 + dt.timedelta(seconds=60))
+        got = sorted((x["state"], x["why"], x["when"]) for x in rows(self.data, T0 + dt.timedelta(seconds=61), _start=ALIVE))
+        self.assertEqual(got, [("끝남", "울리기 전에 멈춤", "10분 뒤 한 번"), ("도는 중", "세션이 열려 있는 동안 돎", "10분 뒤 한 번")])
+
+    def test_no_words_and_no_description_never_join(self):
+        bg_bash(self.data, "sleep 300", task="a1", desc=None)
+        self.alive_session()
+        self.ring("a1", T0 + dt.timedelta(seconds=301))
+        bg_bash(self.data, "sleep 300", task="a2", desc=None, at=T0 + dt.timedelta(seconds=360))
+        self.assertEqual(len(rows(self.data, T0 + dt.timedelta(seconds=361), _start=ALIVE)), 2)
+
+    def test_same_description_joins_when_there_are_no_words_and_a_claude_title_stays(self):
+        s = S()
+        bg_bash(self.data, "sleep 300", task="a1", desc="5분 점검 타이머")
+        self.alive_session()
+        s.note(self.data, {"id": "a1", "title": "배포 로그 다시 보기"}, env={}, at=T0)
+        self.ring("a1", T0 + dt.timedelta(seconds=301))
+        bg_bash(self.data, "sleep 300", task="a2", desc="5분 점검 타이머", at=T0 + dt.timedelta(seconds=360))
+        self.assertEqual(self.got(T0 + dt.timedelta(seconds=361)), [("배포 로그 다시 보기", "도는 중", "5분마다 반복")])
+
+    def test_the_measured_progress_report_chain_stays_one_row(self):
+        """실측 꼴(Mindshare 11/01~02): 같은 알릴 글 · 같은 1800초를 울린 뒤 0~12분 사이에 다시 11번 걸었다. 설명은 바뀌었다."""
+        at = T0
+        for i, gap in enumerate((0, 0, 1, 0, 1, 12, 0, 0, 0, 0)):
+            bg_bash(self.data, 'sleep 1800; echo "30분 진행 보고 시간"', task="r%03d" % i,
+                    desc=("Timer for next 30-minute progress report" if i % 2 else "Timer for 30-minute progress report"), at=at)
+            if i == 0:
+                self.alive_session()
+            at = at + dt.timedelta(seconds=1800)
+            self.ring("r%03d" % i, at)
+            at = at + dt.timedelta(minutes=gap)
+        r = rows(self.data, at, _start=ALIVE)
+        self.assertEqual([(x["title"], x["state"], x["when"]) for x in r], [("30분 진행 보고 시간", "끝남", "30분마다 반복")])
+
+    def test_an_end_notice_from_another_session_never_ends_this_one(self):
+        """세션마다 작업 번호를 따로 뽑으므로 두 세션이 같은 번호를 가질 수 있다. 끝 알림은 그 세션의 타이머만 끝낸다."""
+        bg_bash(self.data, "sleep 600; echo '첫째 세션 알림'", task="bsame0001")
+        bg_bash(self.data, "sleep 600; echo '둘째 세션 알림'", task="bsame0001", sid="other-session")
+        self.alive_session()
+        self.alive_session(sid="other-session")
+        self.ring("bsame0001", T0 + dt.timedelta(seconds=601), sid="other-session")
+        got = {x["title"]: x["state"] for x in rows(self.data, T0 + dt.timedelta(seconds=300), _start=ALIVE)}
+        self.assertEqual(got, {"첫째 세션 알림": "도는 중", "둘째 세션 알림": "끝남"})
+
+
 class TimerHook(Base):
     def run_hook(self, event, payload):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
