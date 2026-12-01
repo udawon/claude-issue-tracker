@@ -33,6 +33,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 try:
     import fcntl
@@ -385,6 +386,12 @@ def tx(data_dir):
 
 def fp(db, text):
     return hashlib.sha256((db.get("salt", "") + "|" + str(text)).encode("utf-8")).hexdigest()[:16]
+
+
+def folder(name):
+    """줄에 보일 폴더 이름: 합친 꼴(NFC). 맥은 한글 폴더 이름을 분해형(NFD)으로 넘기기도 해(feed.stored_path · 2026-12-01 실측)
+    같은 폴더가 「지금 폴더」로 안 맞거나 자모가 갈린 채 보일 수 있다. 모르면 빈 글(창이 「폴더 모름」)."""
+    return unicodedata.normalize("NFC", name) if isinstance(name, str) else ""
 
 
 def proj_of(payload, env):
@@ -810,7 +817,8 @@ def _cloud(data_dir, inp, res, at, proj):
             it.update({"kind": "cloud", "nid": t["id"], "title": _cut(mask(t.get("name") or "")) or summarize(text),
                        "cron": t.get("cron_expression") or None, "fire_at": iso(parse_t(t.get("run_once_at"))),
                        "next": iso(parse_t(t.get("next_run_at"))), "enabled": t.get("enabled", True) is not False,
-                       "seen": iso(at), "touched": iso(at), "issue": issue, "issue_via": via, "proj": it.get("proj") or proj})
+                       "seen": iso(at), "touched": iso(at), "issue": issue, "issue_via": via,
+                       "proj": it.get("proj") or (proj if action.startswith("create") else None)})   # 만든 폴더만(목록·실행으로 처음 본 폴더는 건 폴더가 아니다)
             it.pop("gone", None)
             db["items"][rid] = it
         if action == "list":             # 목록에 없는 옛 클라우드 예약 = 지워진 것
@@ -1106,7 +1114,7 @@ def _row(kind, title, state, alert, why, at, nxt=None, last=None, issue=None, pr
         alert = True
     return {"id": rid, "kind": kind, "kind_label": KIND_LABEL.get(kind, kind), "title": title or "(이름 없음)", "state": state,
             "alert": bool(alert), "why": why or "", "next": when_text(nxt, at) if nxt else "", "last": when_text(last, at) if last else "",
-            "issue": issue or "", "proj": proj or "", "when": when or "", "forg": forg or "", "days": days,
+            "issue": issue or "", "proj": folder(proj), "when": when or "", "forg": forg or "", "days": days,
             "_sort": (0 if alert else 1, sort, iso(nxt) or "9999")}
 
 
@@ -1156,12 +1164,14 @@ def view(data_dir, at=None, env=None, proj=None, _start=proc_start, ps_text=None
                 continue
             rows.append(_row("desktop", _cut(mask(t["name"])) or "(이름 없음)", st, alert, why,
                              at, nxt=nxt, last=t["last"], issue=link.get("issue"),
-                             proj=os.path.basename(t["cwd"].rstrip("/")) if t["cwd"] else "", when=cron_text(t["cron"]) if t["cron"] else "한 번",
+                             proj=(os.path.basename(t["cwd"].rstrip("/")) if t["cwd"] else "") or link.get("proj"),   # 도는 폴더 · 없으면 Claude 가 만든 폴더
+                             when=cron_text(t["cron"]) if t["cron"] else "한 번",
                              touched=link.get("touched") or iso(t["created"]), sort=3, rid="desktop:" + t["id"],
                              long_running=st == "도는 중" and bool(t["cron"])))
-    if proj:                              # 지금 보는 프로젝트를 앞으로
+    if proj:                              # 지금 보는 프로젝트를 앞으로(줄의 이름과 같은 꼴로 견준다 · 분해형 한글)
+        want = folder(proj)
         for r in rows:
-            r["_sort"] = (r["_sort"][0], 0 if r["proj"] == proj else 1) + r["_sort"][1:]
+            r["_sort"] = (r["_sort"][0], 0 if r["proj"] == want else 1) + r["_sort"][1:]
     rows.sort(key=lambda r: r["_sort"])
     for r in rows:
         r.pop("_sort", None)

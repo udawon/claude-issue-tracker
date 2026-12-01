@@ -16,6 +16,8 @@ ISS-2026-12-01-tracker-schedules 2단계 시제품. 지시 글·이름은 모두
   Mac*        Bash 로 launchctl load 한 것: launchctl print 로 상태 · 종료 코드가 0 이 아니면 「실패」 · 맥에 없으면 「끝남」
   Forgotten*  오래 도는 예약을 8일·15일 넘게 아무도 안 다루면 잊혀져가는·잊혀진
   Feed*       창 자료에 meta.schedules 가 실리고, 예약이 바뀌면 지문(meta.sig)이 바뀐다 · 칸 안에 "sig" 열쇠가 없다(창이 첫 "sig" 를 지문으로 읽는다)
+  Folder*     줄마다 건 폴더 이름(DEC-20261201-245): 모르면 빈칸(짐작 안 함) · 합친 꼴(NFC) · 앱 예약은 도는 폴더 다음 만든 폴더 ·
+              클라우드는 만든 동작의 폴더만 · 창 둘째 줄 오른쪽에 따로(지금 폴더 줄에도 · 40% 까지 말줄임)
 """
 import datetime as dt
 import json
@@ -24,6 +26,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 import unittest
 
 import support  # noqa: E402  임시 폴더는 여기서만(시험이 끝나면 지움)
@@ -999,6 +1002,107 @@ class OutsideNudgeHead(Base):
                     "curl -s -X POST https://slack.com/api/chat.scheduleMessage -d post_at=1796119440",
                     "slack-cli chat schedule-message --channel C1 --post-at 1796119440 'hi'"):
             self.assertTrue(self.nudged(cmd), cmd)
+
+
+# ─── 줄마다 건 폴더 이름(원님 손 시험 2026-12-01 22:36 · DEC-20261201-245 「추천대로」) ─────────────
+def nfc(s):
+    return unicodedata.normalize("NFC", s)
+
+
+def nfd(s):
+    return unicodedata.normalize("NFD", s)
+
+
+class FolderName(Base):
+    """원님 손 시험: ~/Desktop/예약시험 에서 건 세션 예약이 PMCC 탭 예약 칸에 「끝남」으로 보였는데 어느 폴더 것인지 안 보여 헷갈렸다.
+    예약 칸이 모든 폴더 예약을 모으는 것(지금 폴더 것이 앞)은 그대로 두고, 줄마다 건 폴더 이름(proj)을 싣는다.
+    폴더를 모르면 빈칸이다(창이 「폴더 모름」) — 처음 본 폴더·지금 폴더로 짐작해 채우지 않는다(짐작한 이름이 사실처럼 보인다).
+    맥은 한글 폴더 이름을 분해형(NFD)으로 넘기기도 한다(chk_window KoreanFolderRoot) → 줄에는 합친 꼴(NFC) · 지금 폴더 앞세우기도 꼴과 상관없이."""
+
+    def test_each_kind_carries_the_folder_it_was_set_in_and_unknown_stays_blank(self):
+        s = S()
+        create(self.data, "aaaa0001", REC_PROMPT, "*/30 * * * *", pid=0, cwd="/w/app")
+        s.note(self.data, {"title": "팀장에게 회의 자료 DM", "when": "2026-12-02 08:00", "via": "Slack 예약 발송(aside)"},
+               env={}, proj="예약시험", at=T0)
+        s.note(self.data, {"title": "거래처에 견적 메일", "when": "2026-12-03 09:00", "via": "Gmail 예약 발송"}, env={}, proj=None, at=T0)
+        s.post_tool(self.data, {"cwd": "/w/ops", "tool_name": "Bash",
+                                "tool_input": {"command": "launchctl load ~/Library/LaunchAgents/com.example.a.plist"}}, env={}, at=T0, pid=0)
+        ok = lambda argv: ("state = running\n", 0)  # noqa: E731
+        got = {r["title"]: r["proj"] for r in rows(self.data, T0, launch_runner=ok)}
+        self.assertEqual(got["팀장에게 회의 자료 DM"], "예약시험")
+        self.assertEqual(got["거래처에 견적 메일"], "")
+        self.assertEqual(got["맥 정기 작업 com.example.a"], "ops")
+        self.assertEqual([v for k, v in got.items() if k.startswith("[점검]")], ["app"])
+
+    def test_korean_folder_handed_over_decomposed_is_shown_composed_and_still_counts_as_this_folder(self):
+        name = nfc("예약시험")
+        create(self.data, "aaaa0001", REC_PROMPT, "*/30 * * * *", pid=0, cwd="/w/app")
+        create(self.data, "aaaa0002", REC_PROMPT, "*/30 * * * *", pid=0, cwd="/Users/x/Desktop/" + nfd(name))
+        self.assertNotEqual(nfd(name), name)
+        for given in (name, nfd(name)):
+            rs = rows(self.data, T0, proj=given)
+            self.assertEqual([r["proj"] for r in rs], [name, "app"], given == name)   # 합친 꼴 · 지금 폴더 것이 앞
+
+    def write_app(self, tasks):
+        d = os.path.join(self.tmp, "app", "claude-code-sessions", "acc", "org")
+        os.makedirs(d)
+        with open(os.path.join(d, "scheduled-tasks.json"), "w", encoding="utf-8") as fh:
+            json.dump({"scheduledTasks": tasks, "recordedSkips": {}}, fh)
+        return os.path.join(self.tmp, "app")
+
+    def test_app_task_folder_is_its_working_folder_then_where_claude_made_it_else_blank(self):
+        base = {"cronExpression": "0 6 * * *", "enabled": True, "createdAt": T0.timestamp() * 1000, "madeByClaude": True}
+        tasks = [dict(base, id="in-folder", displayName="분기 보고 묶기", cwd="/Users/x/Documents/" + nfd("분기보고서") + "/"),
+                 dict(base, id="made-here", displayName="아침 뉴스 요약", cwd=""),
+                 dict(base, id="no-folder", displayName="주간 정리")]
+        app = self.write_app(tasks)
+        S().post_tool(self.data, {"session_id": SID, "cwd": "/w/PMCC", "tool_name": "mcp__scheduled-tasks__create_scheduled_task",
+                                  "tool_input": {"taskId": "made-here", "prompt": "아침 뉴스 요약"}, "tool_response": {}},
+                      env={}, at=T0, pid=0)
+        got = {r["title"]: r["proj"] for r in S().view(self.data, at=T0, env={"ISSUE_TRACKER_DESKTOP_DIR": app},
+                                                       ps_text="/Applications/Claude.app/Contents/MacOS/Claude\n")["rows"]}
+        self.assertEqual(got, {"분기 보고 묶기": nfc("분기보고서"), "아침 뉴스 요약": "PMCC", "주간 정리": ""})
+
+    def test_cloud_folder_is_where_it_was_created_not_where_it_was_first_seen(self):
+        """클라우드 예약은 세션 밖(웹)에서도 만든다. 목록 보기·실행으로 처음 본 폴더를 건 폴더로 적으면 그 폴더 것처럼 보인다
+        (원님 헷갈림과 같은 꼴). 만든 동작(create…)에서 받은 폴더만 적는다."""
+        s = S()
+
+        def call(cwd, action, triggers):
+            s.post_tool(self.data, {"session_id": SID, "cwd": cwd, "tool_name": "RemoteTrigger", "tool_input": {"action": action},
+                                    "tool_response": {"status": 200, "json": json.dumps({"data": triggers}), "summary": "ok"}},
+                        env={}, at=T0, pid=0)
+        made = {"id": "trig_made", "name": "주간 보고 정리", "cron_expression": "0 0 * * 1", "enabled": True}
+        web = {"id": "trig_web", "name": "웹에서 만든 점검", "cron_expression": "0 1 * * 1", "enabled": True}
+        hook = {"id": "trig_hook", "name": "깃허브 알림 받기", "run_once_at": "2026-12-05T00:00:00Z", "enabled": True}
+        call("/w/app", "create", [made])
+        call("/w/PMCC", "list", [made, web])
+        call("/w/ops", "run", [web])
+        call("/w/ops", "update", [web])
+        call("/w/hooks", "create_webhook_trigger", [hook])
+        got = {r["title"]: r["proj"] for r in rows(self.data, T0)}
+        self.assertEqual(got, {"주간 보고 정리": "app", "웹에서 만든 점검": "", "깃허브 알림 받기": "hooks"})
+
+
+class FolderOnTheSecondLine(unittest.TestCase):
+    def test_folder_sits_at_the_right_of_the_second_line_and_keeps_its_own_cut(self):
+        """폴더 이름은 둘째 줄 오른쪽에 따로(첫 줄 오른쪽 「다음 시각」 아래 · 줄마다 · 모르면 「폴더 모름」).
+        둘째 줄 끝에 이어 붙이면 살펴볼 것의 까닭이 길 때 말줄임에 통째로 잘린다 · 셋째 줄에 붙이면 이슈 번호가 잘린다."""
+        src = read(os.path.join(PLUGIN, "window", "issue_window.html"))
+        block = src[src.index("⟦예약 칸 시작⟧"):src.index("⟦예약 칸 끝⟧")]
+        # 줄마다 조건 없이(지금 보는 폴더의 줄에도 · 이름이 없는 줄을 「지금 폴더 것」으로 읽게 두면 탭이 바뀔 때마다 뜻이 뒤집힌다)
+        self.assertIn("b.appendChild(bt);b.appendChild(el('span','skf',schedFolder(r)));", block)
+        self.assertIn("el('span','sk2t')", block)                       # 왼쪽(까닭·종류·언제)은 따로 말줄임
+        self.assertNotIn("'프로젝트 '", block)                           # 풍선도 「폴더」
+        self.assertIn("schedFolderTip(r)]", block)                       # 풍선 끝 줄(모르면 「폴더 모름」 한 번)
+        page = src[src.index("⟦화면 판단 시작⟧"):src.index("⟦화면 판단 끝⟧")]
+        self.assertIn("function schedFolder(", page)
+        css = {ln.split("{", 1)[0].strip(): ln for ln in src.splitlines() if ln.startswith(".wsched .sk")}
+        self.assertIn("display:flex", css[".wsched .sk2"])
+        for k in ("max-width:40%", "text-overflow:ellipsis", "flex:0 0 auto"):     # 왼쪽(살펴볼 것의 까닭)에 60% 는 남긴다
+            self.assertIn(k, css[".wsched .skf"], k)
+        for k in ("min-width:0", "text-overflow:ellipsis"):
+            self.assertIn(k, css[".wsched .sk2t"], k)
 
 
 if __name__ == "__main__":

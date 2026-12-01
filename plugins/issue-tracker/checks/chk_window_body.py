@@ -25,6 +25,8 @@ ISS-2026-11-27-issue-sticky-tracker · DEC-20261130-230. verifier 2026-11-30: �
   RadialGrows*      창이 넓어진 만큼 고리를 크게 그린다 — 단 처음 크기(340)에서는 옛 그림과 똑같다(옛 계산을 그대로
                     옮겨 와 맞대 본다) · 작은 나무가 큰 창에서 끝없이 커지지 않는다 · 빨라진 겹침 검사가 옛 검사와 같은 답
   SizeGate*         창을 끄는 동안에는 다시 그리지 않고, 놓으면 한 번만 그린다(끄는 동안 버벅임 방지)
+
+예약 칸(DEC-20261201-245): ScheduleFolderLabel* 줄마다 건 폴더 이름 · 모르면 「폴더 모름」 · 분해형 한글은 합친 꼴 · 풍선은 「폴더 이름」 한 번
 """
 from __future__ import annotations
 
@@ -326,6 +328,12 @@ SC.size_gate = function () {
 };
 '''
 
+# ── 예약 칸 줄의 폴더 이름(⟦화면 판단⟧ 덩어리의 schedFolder · DEC-20261201-245) ──
+SCHED_DRIVER = r'''
+SC.sched_folder = function (rows) { return JSON.stringify(rows.map(function (r) { return schedFolder(r); })); };
+SC.sched_folder_tip = function (rows) { return JSON.stringify(rows.map(function (r) { return schedFolderTip(r); })); };
+'''
+
 
 @unittest.skipUnless(os.path.exists(OSASCRIPT), "맥 기본 JavaScript(osascript)가 없는 기계")
 class _JS(unittest.TestCase):
@@ -340,7 +348,7 @@ class _JS(unittest.TestCase):
         with open(cls.prog, "w", encoding="utf-8") as fh:
             fh.write(core + "\n" + page + "\n" + LAYOUT_PRELUDE + "\n" + lay + "\n" +
                      DRIVER.replace("__DOCS__", json.dumps(DOCS, ensure_ascii=False)) + "\n" + FRAME_DRIVER + "\n" +
-                     LAYOUT_DRIVER)
+                     LAYOUT_DRIVER + "\n" + SCHED_DRIVER)
 
     @classmethod
     def tearDownClass(cls):
@@ -596,6 +604,25 @@ class FeedGoneClosesWindow(_JS):
         self.assertEqual((o["check_present"], o["check_present_closed"]), (False, 0))
         self.assertEqual((o["check_gone"], o["check_gone_closed"]), (True, 1))
         self.assertEqual((o["no_watch_reads"], o["no_watch_check"]), (2, False))
+
+
+class ScheduleFolderLabel(_JS):
+    """원님 손 시험(2026-12-01 22:36 · DEC-20261201-245 「추천대로」): 예약 칸 줄마다 건 폴더 이름을 보인다.
+    폴더를 모르면(빈칸·없음·빈칸뿐) 「폴더 모름」 — 비워 두면 지금 보는 폴더 것처럼 읽힌다(원님 헷갈림과 같은 꼴).
+    맥이 분해형(NFD)으로 넘긴 한글은 합친 꼴(NFC)로 · 줄바꿈·탭은 빈칸 하나로(말줄임이 한 줄에서 돈다)."""
+
+    def test_folder_label_is_the_name_or_says_it_is_unknown(self):
+        import unicodedata
+        name = unicodedata.normalize("NFC", "예약시험")
+        got = self.js("sched_folder", [{"proj": "PMCC"}, {"proj": ""}, {"proj": None}, {}, {"proj": "  "},
+                                       {"proj": unicodedata.normalize("NFD", name)}, {"proj": " 긴 이름\n둘째 줄 "}])
+        self.assertEqual(got, ["PMCC", "폴더 모름", "폴더 모름", "폴더 모름", "폴더 모름", name, "긴 이름 둘째 줄"])
+        self.assertEqual([unicodedata.is_normalized("NFC", g) for g in got], [True] * len(got))
+
+    def test_balloon_says_folder_name_or_folder_unknown_once(self):
+        """풍선(마우스 올림) 끝 줄: 「폴더 이름」 · 모르면 「폴더 모름」(실물 2026-12-01: 「폴더 폴더 모름」으로 겹쳐 보였다)."""
+        got = self.js("sched_folder_tip", [{"proj": "PMCC"}, {"proj": ""}, {}, {"proj": " \t"}])
+        self.assertEqual(got, ["폴더 PMCC", "폴더 모름", "폴더 모름", "폴더 모름"])
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@
     ④ 창 크기를 따른다(세로로 늘리면 줄이 더 보이고, 넓히면 방사형 고리가 커진다 · 목록 한 줄은 640px 까지) · 끄는 동안은
        다시 그리지 않고 놓은 뒤 한 번(PMCC.live) · 맥 밝게/어둡게 · 움직임 줄이기 설정을 따른다
     ⑥ 「예약」 칸(ISS-2026-12-01-tracker-schedules) — 이슈 목록과 바닥줄 사이에 따로 둔 칸. 자료 meta.schedules(lib/schedules.view).
-       Claude 를 통해 건 예약마다 상태 점 · 요약 한 줄 · 다음 시각 / 종류 · 언제 · 까닭 · 이슈. 예약이 없으면 칸을 숨긴다.
+       Claude 를 통해 건 예약마다 상태 점 · 요약 한 줄 · 다음 시각 / 종류 · 언제 · 까닭 · 건 폴더(오른쪽) / 이슈. 예약이 없으면 칸을 숨긴다.
        보기만 한다(끄기·지우기 없음) — 누를 수 있는 것은 칸 접기·펼치기(<details>)뿐
   관측 전용(헌법 §8) — 이슈 상태를 바꾸는 단추는 없다. 누르는 것은 접기·펼치기·복사·보기 바꾸기·볼 프로젝트 고르기뿐이다.
 -->
@@ -386,7 +386,11 @@ html[data-theme="dark"] .wsched .skd.unk{background:#FF9F0A}
 .wsched .skr.end .skt{color:var(--done-ink)}
 .wsched .skn{flex:0 0 auto;font-size:11px;color:var(--text-2);font-variant-numeric:tabular-nums}
 .wsched .skn.w{color:var(--forg-ink);font-weight:600}
-.wsched .sk2{font-size:11px;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 둘째 줄 = 왼쪽(까닭·종류·언제 · 넘치면 말줄임) + 오른쪽 건 폴더(첫 줄 「다음 시각」 아래 · 줄의 40% 까지 · 넘치면 폴더 이름만 말줄임 · 왼쪽 살펴볼 것의 까닭에 60% 는 남김).
+   폴더를 왼쪽 글 끝에 이어 붙이면 살펴볼 것의 까닭이 길 때 통째로 잘린다(DEC-20261201-245 · 원님 「줄마다 건 폴더 이름」) */
+.wsched .sk2{display:flex;align-items:baseline;gap:6px;min-width:0;font-size:11px;color:var(--text-2)}
+.wsched .sk2t{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wsched .skf{flex:0 0 auto;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wsched .sk2 .w{color:var(--forg-ink)}
 .wsched .sk2 .fg{color:var(--forg-ink);font-weight:600}
 .wsched .sk3{font-size:11px;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
@@ -901,6 +905,13 @@ function levelPick(prevKey,rootId,vw,vh,sizing){var k=rootId+'@'+vw+'x'+vh;
   if(prevKey===k)return {key:k,pick:false};
   if(sizing&&typeof prevKey==='string'&&prevKey.indexOf(rootId+'@')===0)return {key:prevKey,pick:false};
   return {key:k,pick:true};}
+/* 예약 칸 줄의 건 폴더 이름(2026-12-01 원님 손 시험 · DEC-20261201-245 「추천대로」). 지금 보는 폴더의 줄에도 붙인다 — 이름이 없는 줄을
+   「지금 폴더 것」으로 읽게 두면 따라가기·탭으로 보는 폴더가 바뀔 때마다 그 뜻이 뒤집힌다. 모르면 「폴더 모름」(빈칸도 같은 오해).
+   맥이 분해형(NFD)으로 넘긴 한글은 합친 꼴로(자료 입구도 합쳐 보내지만 한 번 더) · 줄바꿈·탭은 빈칸 하나로(말줄임이 한 줄에서 돈다) */
+function schedFolderName(r){var p=r&&typeof r.proj==='string'?r.proj:'';if(p.normalize)p=p.normalize('NFC');
+  return p.replace(/\s+/g,' ').replace(/^ | $/g,'');}
+function schedFolder(r){return schedFolderName(r)||'폴더 모름';}
+function schedFolderTip(r){var n=schedFolderName(r);return n?'폴더 '+n:'폴더 모름';}     /* 풍선 끝 줄(「폴더 폴더 모름」으로 겹치지 않게) */
 function makeSizeGate(shortMs,longMs){var live=false,dirty=false,moved=false;
   return {
     resized:function(){dirty=true;if(live)moved=true;return live?longMs:shortMs;},     /* 이만큼 뒤에 그린다(새 크기 사건마다 다시 잰다) */
@@ -1014,15 +1025,16 @@ Sticky.prototype.drawSched=function(){
     var bad=SCHED_DOT[r.state]==='bad'||r.state==='모름';   /* 도는 중인데 만료 임박·잊힘이면 오른쪽은 그대로 다음 시각 */
     a.appendChild(el('span','skn'+(bad?' w':''),bad?r.state:(r.next?('다음 '+r.next):(r.last?('마지막 '+r.last):r.state))));
     x.appendChild(a);
-    /* 둘째 줄: 살펴볼 것이면 까닭을 맨 앞(빨강) · 그다음 종류 · 언제 · (평소 까닭은 끝에) */
-    var b=el('div','sk2'),bits=[r.kind_label];if(r.when)bits.push(r.when);if(bad&&r.next)bits.push('다음 '+r.next);
-    if(r.alert&&r.why){b.appendChild(el('span','w',r.why));b.appendChild(document.createTextNode(' · '));}
-    if(r.forg)b.appendChild(el('span','fg',r.forg+(r.days?' '+r.days+'일':'')+' · '));
-    b.appendChild(document.createTextNode(bits.join(' · ')+(!r.alert&&r.why?' · '+r.why:'')));
+    /* 둘째 줄: 살펴볼 것이면 까닭을 맨 앞(빨강) · 그다음 종류 · 언제 · (평소 까닭은 끝에) · 오른쪽에 건 폴더(schedFolder · 모르면 「폴더 모름」) */
+    var b=el('div','sk2'),bt=el('span','sk2t'),bits=[r.kind_label];if(r.when)bits.push(r.when);if(bad&&r.next)bits.push('다음 '+r.next);
+    if(r.alert&&r.why){bt.appendChild(el('span','w',r.why));bt.appendChild(document.createTextNode(' · '));}
+    if(r.forg)bt.appendChild(el('span','fg',r.forg+(r.days?' '+r.days+'일':'')+' · '));
+    bt.appendChild(document.createTextNode(bits.join(' · ')+(!r.alert&&r.why?' · '+r.why:'')));
+    b.appendChild(bt);b.appendChild(el('span','skf',schedFolder(r)));
     x.appendChild(b);
     /* 셋째 줄: 이슈 번호를 줄이지 않고 그대로(PMCC 번호는 32자 안팎이라 둘째 줄 끝에 붙이면 말줄임에 잘린다 · 없으면 줄도 없음) */
     if(r.issue)x.appendChild(el('div','sk3','이슈 '+r.issue));
-    li.title=[r.title,r.state+(r.why?' · '+r.why:''),r.kind_label+(r.when?' · '+r.when:''),r.next?'다음 '+r.next:'',r.last?'마지막 '+r.last:'',r.issue,r.proj?'프로젝트 '+r.proj:''].filter(Boolean).join('\n');
+    li.title=[r.title,r.state+(r.why?' · '+r.why:''),r.kind_label+(r.when?' · '+r.when:''),r.next?'다음 '+r.next:'',r.last?'마지막 '+r.last:'',r.issue,schedFolderTip(r)].filter(Boolean).join('\n');
     li.appendChild(x);ul.appendChild(li);
   });
   d.appendChild(ul);ul.scrollTop=top;
