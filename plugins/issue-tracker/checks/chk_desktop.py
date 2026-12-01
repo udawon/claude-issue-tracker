@@ -43,6 +43,7 @@ DAY = ic.local_date(ic.parse_t(NOW)).strftime("%y%m%d")
 DESK = "claude-desktop"
 TOOL = "mcp__plugin_issue-tracker_tracker__"
 FIRST = "첫 답 맨 앞"
+QMARK = "[붙일 질문]"
 # 팀원이 읽는 질문에 그대로 나오면 안 되는 말(chk_onboard JARGON 과 같은 축 · 줄표 포함)
 JARGON = ("엑스트라", "PMCC", "CAND", "정산", "원장", "outbox", "갈래", "일감", "장치", "반증", "in_review", "이슈 창", "—",
           "나무", "잊힌", "살아 있")
@@ -127,9 +128,11 @@ class DesktopAsk(DeskBase):
         for need in ("issue_connect", "TODO.md", "훑지", "첫 답 맨 끝", "이 컴퓨터에만"):
             self.assertIn(need, ctx, need)
         self.assertNotIn("바로 다음 말", ctx)                            # 다음 말 하나 규칙은 앱에서 안 씀
-        q = ctx[ctx.index("질문:"):]
+        q = ctx[ctx.index(QMARK) + len(QMARK):]
         for w in JARGON:
             self.assertNotIn(w, q, w)
+        self.assertNotIn("질문:", ctx)                                     # 실제 claude 실측(2026-12-01): 「질문:」 머리표를 그대로
+        self.assertIn("옮기지 마", ctx)                                      # 옮겨 적었다 → 머리표는 옮기지 말라고 적는다
         c = self.conn(td)
         self.assertEqual((c["kind"], c["how"], c["pending"]["via"], c["pending"]["shown"]), ("plugin_store", "pending", "tool", 1))
 
