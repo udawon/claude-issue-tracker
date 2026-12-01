@@ -618,13 +618,24 @@ class ClaudeTitle(Base):
         with self.assertRaises(ValueError):
             s.note(self.data, {"id": "nope0000", "title": "없는 예약"}, env={}, at=T0)
 
-    def test_a_title_note_without_id_for_a_just_made_cron_does_not_make_a_second_row(self):
-        """Claude 가 id 를 빼고 cron 식을 when 으로 주면 바깥 예약 줄을 새로 만들지 않고 방금 건 세션 예약에 붙인다."""
+    def test_a_note_without_id_is_its_own_outside_row_even_right_after_a_cron(self):
+        """반증 S3ⓑ: id 없는 적기가 같은 cron 식·같은 시각의 세션 예약에 붙던 길(15분 안)을 없앴다 — 별개 Slack 예약이 사라졌다.
+        세션 예약 제목은 훅이 알려 준 id 로만 붙고, id 가 없으면 바깥 예약으로 새로 적힌다."""
         s = S()
-        create(self.data, "d00d0001", REC_PROMPT, "*/30 * * * *", pid=0)
-        s.note(self.data, {"title": "빌드 상태 점검", "when": "*/30 * * * *"}, env={}, proj="app", at=T0 + dt.timedelta(minutes=2))
-        r = rows(self.data, T0 + dt.timedelta(minutes=2), _start=ALIVE)
-        self.assertEqual([(x["kind"], x["title"]) for x in r], [("session", "빌드 상태 점검")])
+        create(self.data, "d00d0001", REC_PROMPT, "0 9 * * 1-5", pid=0)
+        s.note(self.data, {"title": "팀장에게 주간 보고 DM", "when": "0  9 * * 1-5", "via": "Slack 예약 발송(aside)"}, env={}, proj="app",
+               at=T0 + dt.timedelta(minutes=1))
+        one = (T0 + dt.timedelta(minutes=1)).timestamp() * 1000
+        create(self.data, "d00d0002", ONE_PROMPT, "11 17 1 12 *", recurring=False, nxt=one, pid=0)
+        s.note(self.data, {"title": "거래처에 견적 메일", "when": (T0 + dt.timedelta(minutes=1)).astimezone().strftime("%Y-%m-%d %H:%M"),
+                           "via": "Gmail 예약 발송"}, env={}, proj="app", at=T0)
+        r = sorted((x["kind"], x["title"]) for x in rows(self.data, T0, _start=ALIVE))
+        self.assertEqual(r, sorted([("session", s.summarize(REC_PROMPT)), ("session", s.summarize(ONE_PROMPT)),
+                                    ("outside", "팀장에게 주간 보고 DM"), ("outside", "거래처에 견적 메일")]))
+
+    def test_title_nudge_says_the_id_is_required(self):
+        n = create(self.data, "d00d0003", REC_PROMPT, "*/30 * * * *", pid=0)
+        self.assertIn("id 를 꼭", n)
 
     def test_title_is_cleaned_like_the_rule_summary(self):
         s = S()

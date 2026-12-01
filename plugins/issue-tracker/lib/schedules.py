@@ -499,9 +499,9 @@ NUDGE = ("이슈 추적기: 방금 Claude Code 밖에서 나중에 실행되는 
 # ScheduleWakeup 은 같은 글로 다시 깨울 때마다 묻지 않는다(글이 바뀔 때만 다시).
 TITLE_NUDGE = ("이슈 추적기: 방금 건 예약이 이슈 창 「예약」 칸에 예약 글 앞부분으로 보이고 있습니다. "
                "%sschedule_note 를 id=%s 와 title=이 예약이 하는 일을 사람이 읽을 요약 한 줄(20자 안팎 · 때·이슈 번호·비밀값은 빼고)%s "
-               "로 한 번만 불러 주세요. 새 줄을 만들지 않고 그 예약의 제목만 바꿉니다. 사용자에게 이 일을 따로 말하지 않아도 됩니다.")
+               "로 한 번만 불러 주세요. id 를 꼭 그대로 넣어 주세요(id 를 빼면 이 예약에 붙지 않고 새 바깥 예약 줄이 생깁니다). "
+               "새 줄을 만들지 않고 그 예약의 제목만 바꿉니다. 사용자에게 이 일을 따로 말하지 않아도 됩니다.")
 ISSUE_ASK = " · issue=어느 이슈 때문인지(이 폴더가 쓰는 이슈 번호 그대로 · 모르면 빼고)"
-JUST_MADE_MIN = 15                        # id 없이 cron 식·시각만 준 제목 적기를 방금 건 세션 예약에 붙여 주는 시간(분)
 
 
 def title_nudge(rid, it):
@@ -930,7 +930,8 @@ TOOL = {
     "description": ("Claude Code 밖에서 나중에 실행되는 일을 걸었을 때 그 예약을 이슈 창 「예약」 칸에 적는다(보기용 기록만 · 실제 예약은 "
                     "건드리지 않음). 예: aside·브라우저로 건 Slack 예약 발송, 메일 예약 발송, 캘린더 알림, 맥 정기 작업(launchd·crontab), "
                     "그 밖의 도구로 건 예약. CronCreate·ScheduleWakeup·RemoteTrigger·데스크톱 앱 예약은 저절로 잡히므로 새로 적지 않는다. "
-                    "다만 세션 예약을 건 직후 훅이 id 를 알려 주며 제목을 청하면 그 id 와 title 만 주어 한 번 부른다(새 줄 없이 제목만 바뀜). "
+                    "다만 세션 예약을 건 직후 훅이 id 를 알려 주며 제목을 청하면 그 id 와 title 만 주어 한 번 부른다(새 줄 없이 제목만 바뀜 · "
+                    "id 를 빼면 그 예약에 붙지 않고 새 바깥 예약으로 적힌다). "
                     "예약이 나갔는지 확인했거나 취소했으면 같은 id 로 result 를 준다. 사용자가 「예약 칸에 적어」라고 하지 않아도 예약을 건 "
                     "그 턴에 한 번 부른다."),
     "inputSchema": {"type": "object", "properties": {
@@ -982,10 +983,7 @@ def note(data_dir, args, env=None, proj=None, at=None):
         if not fire:
             raise ValueError("when 을 읽지 못했습니다: 'YYYY-MM-DD HH:MM' 또는 cron 식으로 주세요.")
     issue, via = link_issue(title, args.get("issue"))
-    with tx(data_dir) as db:
-        key = _just_made(db, cron, fire, proj, at)
-        if key:                           # id 를 빼고 방금 건 세션 예약의 cron 식·시각을 when 으로 준 것: 새 줄 대신 그 예약의 제목으로
-            return _set_title(db["items"][key], title, args.get("issue"), at)
+    with tx(data_dir) as db:              # id 가 없으면 언제나 바깥 예약(반증 S3ⓑ: 같은 식·시각의 세션 예약에 붙여 별개 예약이 사라졌다)
         rid = "outside:" + fp(db, "%s|%s|%s" % (title, when, args.get("via") or ""))[:10]
         it = db["items"].get(rid) or {"created": iso(at)}
         it.update({"kind": "outside", "nid": rid, "title": title, "via": _cut(mask(args.get("via") or ""), 30) or "바깥 예약",
@@ -1006,22 +1004,6 @@ def _find(db, rid):
             return k
     hits = [k for k, it in items.items() if it.get("nid") == rid and it.get("kind") in ("session", "cloud", "outside", "mac")
             and not it.get("gone")]
-    return hits[0] if len(hits) == 1 else None
-
-
-def _just_made(db, cron, fire, proj, at):
-    """id 없이 온 제목 적기가 방금(JUST_MADE_MIN 분 안) 건, 제목 없는 세션 예약 하나를 가리키면 그 열쇠."""
-    hits = []
-    for k, it in db["items"].items():
-        if it.get("kind") != "session" or it.get("gone") or it.get("ctitle") or (proj and it.get("proj") not in (None, "", proj)):
-            continue
-        made = parse_t(it.get("created"))
-        if not made or not (0 <= (at - made).total_seconds() <= JUST_MADE_MIN * 60):
-            continue
-        fa = parse_t(it.get("fire_at"))
-        if (cron and " ".join(str(it.get("cron") or "").split()) == " ".join(cron.split())) or \
-                (fire and fa and abs((fa - fire).total_seconds()) <= 60):
-            hits.append(k)
     return hits[0] if len(hits) == 1 else None
 
 
