@@ -4,6 +4,7 @@ Claude Code 에서 「이 일 이슈로 만들어 줘」라고 하면 할 일을
 처음 여는 폴더에 이슈를 적어 둔 곳(이슈 폴더 · 할 일 파일 · GitHub 이슈 등)이 있으면 한 번 묻고 그곳에 연결합니다(자세한 것은 플러그인 폴더의 README).
 이슈 번호는 `ISS-261201-quarter-report` 처럼 **ISS-날짜-이름** 꼴입니다(이름은 Claude 가 제목을 보고 영어로 짓습니다). 이어 볼 곳을 바꾸려면 `/issue-tracker:connect` 를 입력합니다.
 기록은 내 맥 안의 파일에만 남습니다. GitHub 이슈를 연결한 폴더에서만 `gh` 로 그 저장소의 이슈를 읽어 옵니다(읽기만).
+새 판이 나오면 새 대화를 열 때 「지금 업데이트할까요? 예 / 아니오 / 나중에」를 묻습니다. 그래서 하루 한 번 이 저장소의 판 번호·바뀐 점 파일 둘을 읽습니다(끄기 `ISSUE_TRACKER_UPDATE_CHECK=0`).
 맥에서는 `claude` 를 열 때 화면 위에 늘 떠 있는 작은 **이슈 창**이 저절로 뜹니다(다시 켜기 `/issue-tracker:window` · 끄기 `ISSUE_TRACKER_WINDOW=0` · 맥 전용 · 자세한 것은 [docs/install.md](docs/install.md) 「이슈 창」).
 
 ## 설치 (두 줄)
@@ -31,6 +32,18 @@ claude plugin install issue-tracker@claude-issue-tracker --scope user
 ## 원본
 
 이 저장소의 `plugins/issue-tracker/` 가 원본입니다. 다른 자리에 있는 같은 폴더는 사본이고, 원본을 고친 뒤 `diff -rq` 로 맞춥니다(따라 맞추는 도구는 없습니다).
+
+## 새 판 내보내기 (관리자용)
+
+커밋마다 묻지 않습니다. **판 번호를 올려 main 에 올린 것**이 「내보낸 새 판」입니다.
+
+1. `plugins/issue-tracker/.claude-plugin/plugin.json` 의 `"version"` 을 올립니다(예: `0.4.0` → `0.4.1` · 숫자.숫자.숫자).
+2. `plugins/issue-tracker/CHANGELOG.md` 맨 위에 `## 0.4.1` 절을 하나 더하고, 팀원이 알아들을 말로 1~3줄을 `- ` 로 적습니다(물음에 그대로 보임 · 시험이 판 번호와 맞는지 봄).
+3. 시험을 돌리고(아래 「시험」) 두 파일을 함께 커밋해 main 에 올립니다(push).
+4. 그 뒤 팀원이 새 대화를 열면 하루 안에 묻습니다(그날 이미 확인한 맥은 다음 날 · 바로 보려면 `/issue-tracker:update`).
+
+판 번호를 안 올린 커밋은 이미 설치한 사람에게 가지 않습니다(Claude Code 도 판 번호가 바뀐 때만 새 사본을 받음 · `claude plugin update` 도 「already at the latest version」).
+다만 새로 설치하는 사람은 main 맨 끝을 받습니다. 아직 내보내지 않을 작업은 다른 가지에 두었다가, 내보낼 때 main 에 합치고 판 번호를 올리는 편이 안전합니다.
 
 ## 시험
 
