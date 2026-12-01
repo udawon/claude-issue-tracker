@@ -1,5 +1,5 @@
 {
-  "description": "issue-tracker — 끝에 || true: 스크립트를 못 열거나 python3 가 없어도 종료 0 (PreToolUse 의 종료 2 는 도구를 막는다 · 3단계 결함). PostToolUse 는 5단계에서 뺐다(세션별 기록 focus 를 없앴다 — 손댄 날은 도구 서버만 옮긴다)",
+  "description": "issue-tracker — 끝에 || true: 스크립트를 못 열거나 python3 가 없어도 종료 0 (PreToolUse 의 종료 2 는 도구를 막는다 · 3단계 결함). PostToolUse·Stop 은 「예약」 칸만 받는다(lib/schedules · 2026-12-01 · 5단계에서 뺀 세션별 기록 focus 와 다르다 — 이슈 손댄 날은 여전히 도구 서버만 옮긴다). PostToolUse matcher 첫 묶음은 이름 그대로 맞추는 목록(정규식 아님 · claude 2.1.332 는 글자·숫자·_·| 만이면 이름 목록으로 본다), 둘째 묶음은 연결 도구 중 이름에 schedul·remind 가 든 것",
   "hooks": {
     "SessionStart": [
       {
@@ -31,6 +31,39 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" PreToolUse 2>/dev/null || true",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "CronCreate|CronDelete|CronList|ScheduleWakeup|RemoteTrigger|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" PostToolUse 2>/dev/null || true",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^mcp__.*([Ss]chedul|[Rr]emind)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" PostToolUse 2>/dev/null || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" Stop 2>/dev/null || true",
+            "timeout": 5
           }
         ]
       }

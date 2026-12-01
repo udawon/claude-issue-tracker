@@ -16,6 +16,12 @@
                       md 폴더·할 일 파일·GitHub 에 연결한 폴더에서는 additionalContext 가 「이슈가 어디 있고 어떻게 적는지」로 바뀐다
   UserPromptSubmit  : 따라가기 신호(follow.json · 사람 말일 때만 · PM 폴더에서도) · 연결 카드에 대한 짧은 답(번호·예·나중에)과
                       「고쳐서 …」를 훅이 받아 정함(그 밖의 말은 카드 답이 아님) · (GUIDE 에 turn 이 있을 때만) 짧은 알림 + 이 폴더의 열린 이슈
+  PostToolUse·Stop  : 「예약」 칸(lib/schedules · ISS-2026-12-01-tracker-schedules)만 — 세션 예약(CronCreate·CronDelete·CronList·
+                      ScheduleWakeup)·클라우드 예약(RemoteTrigger)·앱 예약 도구·맥 정기 작업(Bash 의 launchctl·crontab)을 적고, Stop 의
+                      session_crons(그 세션의 진짜 목록)와 맞춘다. 바깥 예약처럼 보이는 Bash·연결 도구 뒤에는 「schedule_note 로 적어
+                      주세요」 한 줄(additionalContext). 이슈 기록은 읽지도 않고, 예약과 상관없는 도구는 파일을 열지도 않는다.
+                      모든 폴더에서 돈다(PM 폴더·Mindshare 포함 — 원님 「claude code 에서 걸어놓은 예약은 모두」). 막는 출력은 안 낸다
+  UserPromptSubmit 끝: 세션 예약이 돌면 그 예약 글이 그대로 들어온다 — 지문이 같으면 「돌았음」으로 적는다(모든 폴더)
   PreToolUse        : 이 플러그인의 도구(issue_new·issue_update·issue_list)만 승인 창 없이 허용
                       (ISSUE_TRACKER_AUTOALLOW 가 0·false·off·no 면 아무것도 안 함 → 평소처럼 승인 창)
                       같은 이름의 다른 서버가 보이거나, 훅을 띄운 claude 명령줄을 못 읽으면 허용하지 않는다(막는 쪽)
@@ -49,12 +55,31 @@ def out(obj):
 ALLOW_WHY = {"": "이슈 추적기 자기 도구(이 컴퓨터 안 기록만 바꿈)",
              "issue_list": "이슈 추적기 자기 도구(이 컴퓨터 안 기록을 읽기만 함)",
              "issue_window": "이슈 추적기 자기 도구(맥 이슈 창만 띄움 · 기록은 안 바꿈)",
-             "issue_connect": "이슈 추적기 자기 도구(이 폴더를 어디와 이어 볼지 이 컴퓨터 안 연결 기억만 바꿈)"}
+             "issue_connect": "이슈 추적기 자기 도구(이 폴더를 어디와 이어 볼지 이 컴퓨터 안 연결 기억만 바꿈)",
+             "schedule_note": "이슈 추적기 자기 도구(이 컴퓨터 안 예약 칸 기록만 바꿈 · 실제 예약은 안 건드림)"}
 
 
 def own_tool(name):
     import issues_core as ic
-    return isinstance(name, str) and name.startswith(ic.TOOL_PREFIX) and name[len(ic.TOOL_PREFIX):] in ic.TOOL_NAMES
+    return isinstance(name, str) and name.startswith(ic.TOOL_PREFIX) and name[len(ic.TOOL_PREFIX):] in ic.TOOL_NAMES + (SCHEDULE_TOOL,)
+
+
+SCHEDULE_TOOL = "schedule_note"          # 예약 칸에 바깥 예약을 적는 도구(mcp/server.py · lib/schedules.TOOL)
+
+
+def schedule_hook(event, p):
+    """PostToolUse·Stop: 예약 칸만. 예약과 상관없는 도구면 이슈 기록 쪽은 import 도 안 하고 돌아간다(Bash 마다 불리므로)."""
+    import schedules as sc
+    if event == "PostToolUse" and not sc.wants(p):
+        return
+    import issues_core as ic
+    data_dir = ic.resolve_data_dir(os.environ)
+    if event == "Stop":
+        sc.on_stop(data_dir, p)           # 막는 출력(decision)은 내지 않는다
+        return
+    ctx = sc.post_tool(data_dir, p)
+    if ctx:
+        out({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": ctx}})
 
 
 def _connect(name):
@@ -65,7 +90,6 @@ def _connect(name):
 
 
 def main():
-    import issues_core as ic
     event = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
         p = json.loads(sys.stdin.read() or "{}")
@@ -74,6 +98,10 @@ def main():
     if not isinstance(p, dict):
         return
     event = event or p.get("hook_event_name") or ""
+    if event in ("PostToolUse", "Stop"):  # 예약 칸만(모든 폴더 · 이슈 알림·카드와 상관없음)
+        schedule_hook(event, p)
+        return
+    import issues_core as ic
     env = os.environ
     places = ic.guide_places(env)
     status_mode = env.get("ISSUE_TRACKER_STATUS", "tell")
@@ -123,6 +151,12 @@ def main():
                 ob.ensure_owned(data_dir, project_dir)
         except Exception:  # noqa: BLE001
             pass
+    if event == "UserPromptSubmit":       # 예약 칸: 세션 예약이 돌았는지(예약 글과 지문이 같은 말) · 모든 폴더
+        try:
+            import schedules as sc
+            sc.on_prompt(data_dir, p)
+        except Exception:  # noqa: BLE001 — 예약 칸이 깨져도 이슈 쪽은 돈다
+            pass
     if event == "SessionStart" and project_dir and not p.get("agent_type") and ob:
         try:                              # PM·Mindshare 표시 폴더는 아래에서 조용히 끝나므로 연결만 먼저 적어 둔다
             ob.ensure_owned(data_dir, project_dir)
@@ -133,7 +167,9 @@ def main():
         name = p.get("tool_name")
         if own_tool(name):
             short = name[len(ic.TOOL_PREFIX):]
-            if short == "issue_connect":  # 연결 고르기: 연결한 폴더에서도 바꿀 수 있어야 한다(그게 이 도구의 일) · PM 폴더만 평소 승인 창
+            if short == SCHEDULE_TOOL:    # 예약 칸 적기: 이슈 체계가 아니라 모든 폴더(PM 폴더·Mindshare 포함)에서 된다
+                refusal = None
+            elif short == "issue_connect":  # 연결 고르기: 연결한 폴더에서도 바꿀 수 있어야 한다(그게 이 도구의 일) · PM 폴더만 평소 승인 창
                 refusal = ic.pm_refusal(env.get("CLAUDE_PROJECT_DIR"), cwd)
             else:
                 refusal = write_refusal()

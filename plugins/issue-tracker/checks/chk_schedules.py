@@ -407,5 +407,70 @@ class IssueLink(Base):
         self.assertEqual(s.link_issue("빌드 확인", None, self.data, "other", T0), (None, None))
 
 
+class Never(Base):
+    def run_hook(self, event, payload, raw=None):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
+        env.update({"ISSUE_TRACKER_DATA": self.data, "ISSUE_TRACKER_NOW": T0.isoformat(), "ISSUE_TRACKER_DESKTOP_DIR": ""})
+        return subprocess.run([PY, HOOK, event], input=raw if raw is not None else json.dumps(payload), capture_output=True,
+                              text=True, env=env, timeout=30)
+
+    def test_hooks_json_wires_post_tool_and_stop_for_schedules(self):
+        spec = json.loads(read(os.path.join(PLUGIN, "hooks", "hooks.json")))["hooks"]
+        self.assertIn("Stop", spec)
+        import re
+        groups = [g.get("matcher", "") for g in spec.get("PostToolUse", [])]
+
+        def fires(tool):                  # claude 2.1.332 판정 그대로: 글자·숫자·_·| 만이면 이름 목록, 아니면 정규식 test(앞뒤 고정 없음)
+            for m in groups:
+                if re.fullmatch(r"[a-zA-Z0-9_|]+", m):
+                    if tool in m.split("|"):
+                        return True
+                elif re.search(m, tool):
+                    return True
+            return False
+        for name in ("CronCreate", "CronDelete", "ScheduleWakeup", "CronList", "RemoteTrigger", "Bash",
+                     "mcp__scheduled-tasks__create_scheduled_task", "mcp__scheduled-tasks__list_scheduled_tasks",
+                     "mcp__someslack__slack_schedule_message"):
+            self.assertTrue(fires(name), name)
+        for name in ("Read", "Edit", "Write", "BashOutput", "Grep", "mcp__someslack__slack_send_message"):
+            self.assertFalse(fires(name), name)
+        for short in ("issue_new", "issue_update", "issue_list", "issue_window", "issue_connect"):
+            self.assertFalse(fires("mcp__plugin_issue-tracker_tracker__" + short), short)   # 손댄 날 규칙: 이슈 도구에는 안 건다
+        import schedules                  # 자기 예약 적기 도구는 둘째 묶음에 걸리지만 훅이 바로 돌아간다
+        self.assertFalse(schedules.wants({"tool_name": "mcp__plugin_issue-tracker_tracker__schedule_note", "tool_input": {}}))
+
+    def test_real_hook_records_cron_and_stop_never_blocks(self):
+        p = self.run_hook("PostToolUse", {"session_id": SID, "cwd": self.tmp, "tool_name": "CronCreate",
+                                          "tool_input": {"cron": "*/30 * * * *", "prompt": REC_PROMPT, "recurring": True},
+                                          "tool_response": {"id": "b2dbdb18", "recurring": True, "nextFireAt": 1796112620960.0,
+                                                            "maxAgeMs": 2592000000}})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.data, "schedules.json")))
+        p = self.run_hook("Stop", {"session_id": SID, "cwd": self.tmp, "stop_hook_active": False, "session_crons": [
+            {"id": "b2dbdb18", "schedule": "*/30 * * * *", "recurring": True, "prompt": REC_PROMPT}]})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("decision", p.stdout)
+        self.assertNotIn("block", p.stdout)
+        for raw in ("", "nope", "[1]", '{"session_id": 5, "session_crons": "x"}'):
+            for ev in ("Stop", "PostToolUse"):
+                self.assertEqual(self.run_hook(ev, None, raw=raw).returncode, 0)
+
+    def test_real_hook_nudges_after_an_outside_schedule_bash(self):
+        p = self.run_hook("PostToolUse", {"session_id": SID, "cwd": self.tmp, "tool_name": "Bash",
+                                          "tool_input": {"command": "fake-slack schedule-message --at '2026-12-02 08:00' --to 팀장 '회의 자료'"},
+                                          "tool_response": {"stdout": "예약 완료"}})
+        out = json.loads(p.stdout)
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "PostToolUse")
+        self.assertIn("schedule_note", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_plain_bash_hook_is_quiet_and_fast_enough(self):
+        t = time.time()
+        for _ in range(5):
+            p = self.run_hook("PostToolUse", {"session_id": SID, "cwd": self.tmp, "tool_name": "Bash",
+                                              "tool_input": {"command": "git status"}, "tool_response": {"stdout": ""}})
+            self.assertEqual(p.stdout.strip(), "")
+        self.assertLess((time.time() - t) / 5, 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()
