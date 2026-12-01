@@ -1,0 +1,411 @@
+"""이슈 창 「예약」 칸 시험 — lib/schedules.py · 훅(PostToolUse·Stop·UserPromptSubmit) · 도구 schedule_note · 창 자료 입구(feed).
+
+ISS-2026-12-01-tracker-schedules 2단계 시제품. 지시 글·이름은 모두 지어낸 것이다(개인정보 없음).
+훅 입력 모양은 2026-12-01 격리 claude 2.1.332 실측(가상 터미널 1회 · 이어 열기 1회)을 그대로 옮겼다:
+  CronCreate 응답 {id, humanSchedule, recurring, durable, nextFireAt(ms), maxAgeMs(반복만)} · CronList {jobs:[…]} ·
+  Stop 의 session_crons [{id, schedule, recurring, prompt}] · 예약이 돌면 UserPromptSubmit 의 prompt 가 예약 글과 똑같다(머리표 없음) ·
+  다시 열면(--resume) 만료 전 예약이 같은 번호로 Stop 목록에 다시 나온다.
+지킬 것:
+  Never*      훅은 어떤 입력에도 종료 0 · Stop 에서 막는 출력(decision)을 내지 않는다 · 예약과 상관없는 Bash 는 파일을 열지도 않는다
+  Private*    예약 글 원문·세션 번호를 파일에 남기지 않는다 · 요약에 비밀값·연락처가 새지 않는다 · 파일 600
+  Session*    걸면 뜨고 · 지우면 끝남 · 한 번짜리는 돌면 끝남 · 세션이 닫히면 「멈춤(다시 열면 이어짐)」 · 다시 열면 다시 「도는 중」 ·
+              만료 임박 알림 · 만료되면 끝남 · 끝난 것은 하루 뒤 칸에서 빠짐
+  Cloud*      RemoteTrigger 응답(json 글) 속 예약을 찾고, 목록 보기에 없으면 지워진 것으로
+  Desktop*    앱 scheduled-tasks.json(앱 2026-11-21 판 모양) · 앱이 꺼지면 「멈춤」 · 꺼 둔 것은 「꺼짐」
+  Outside*    schedule_note 로 적은 바깥 예약: 시각 전 「예정」 → 지나면 「확인 필요」 → 결과를 적으면 끝남/실패
+  Mac*        Bash 로 launchctl load 한 것: launchctl print 로 상태 · 종료 코드가 0 이 아니면 「실패」
+  Forgotten*  오래 도는 예약을 8일·15일 넘게 아무도 안 다루면 잊혀져가는·잊혀진
+  Feed*       창 자료에 meta.schedules 가 실리고, 예약이 바뀌면 지문(meta.sig)이 바뀐다 · 칸 안에 "sig" 열쇠가 없다(창이 첫 "sig" 를 지문으로 읽는다)
+"""
+import datetime as dt
+import json
+import os
+import stat
+import subprocess
+import sys
+import time
+import unittest
+
+import support  # noqa: E402  임시 폴더는 여기서만(시험이 끝나면 지움)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PLUGIN = os.environ.get("TRACKER_PLUGIN_DIR") or os.path.dirname(HERE)
+LIB = os.path.join(PLUGIN, "lib")
+sys.path.insert(0, LIB)
+sys.path.insert(0, os.path.join(LIB, "connect"))
+HOOK = os.path.join(PLUGIN, "hooks", "hook.py")
+SERVER = os.path.join(PLUGIN, "mcp", "server.py")
+FEED = os.path.join(LIB, "connect", "feed.py")
+PY = sys.executable
+UTC = dt.timezone.utc
+T0 = dt.datetime(2026, 12, 1, 8, 10, tzinfo=UTC)          # 17:10 KST
+
+SID = "e84acaf1-0000-4000-8000-000000000001"
+REC_PROMPT = "[점검] 시험용 반복 예약입니다. 빌드 상태 확인하고 실패하면 알려 주세요."
+ONE_PROMPT = "[알림] 시험용 한 번 예약입니다. 회의 자료 확인 부탁 메시지를 보내 주세요."
+
+
+def S():
+    import schedules
+    return schedules
+
+
+def read(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def create(data, cid, prompt, cron, recurring=True, nxt=None, sid=SID, at=T0, pid=None, cwd="/w/app"):
+    res = {"id": cid, "humanSchedule": cron, "recurring": recurring, "durable": False,
+           "nextFireAt": nxt if nxt is not None else (at + dt.timedelta(minutes=1)).timestamp() * 1000}
+    if recurring:
+        res["maxAgeMs"] = 2592000000
+    return S().post_tool(data, {"session_id": sid, "cwd": cwd, "hook_event_name": "PostToolUse", "tool_name": "CronCreate",
+                                "tool_input": {"cron": cron, "prompt": prompt, "recurring": recurring}, "tool_response": res},
+                         env={}, at=at, pid=pid)
+
+
+def rows(data, at, **kw):
+    return S().view(data, at=at, env={"ISSUE_TRACKER_DESKTOP_DIR": ""}, **kw)["rows"]
+
+
+ALIVE = lambda pid: 111      # noqa: E731  번호가 살아 있고 시작 시각이 111
+DEAD = lambda pid: None      # noqa: E731
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = support.tmpdir("it-sched-", self)
+        self.data = os.path.join(self.tmp, "data")
+        os.makedirs(self.data)
+
+    def alive_session(self, sid=SID, pst=111):
+        s = S()
+        with s.tx(self.data) as db:
+            db["sessions"][s.fp(db, sid)] = {"pid": 4242, "pst": pst, "seen": s.iso(T0)}
+
+
+class CronMath(unittest.TestCase):
+    def test_next_fire_for_common_shapes(self):
+        s = S()
+        after = dt.datetime(2026, 12, 1, 17, 10, tzinfo=dt.timezone(dt.timedelta(hours=9)))
+        loc = lambda d: d.astimezone(after.tzinfo).strftime("%m-%d %H:%M")  # noqa: E731
+        os.environ["TZ"] = "Asia/Seoul"
+        time.tzset()
+        try:
+            self.assertEqual(loc(s.cron_next("*/30 * * * *", after)), "12-01 17:30")
+            self.assertEqual(loc(s.cron_next("0 8 * * 1-5", after)), "12-02 08:00")     # 12/2 수요일
+            self.assertEqual(loc(s.cron_next("0 8 * * 6", after)), "12-05 08:00")       # 토요일
+            self.assertEqual(loc(s.cron_next("11 17 1 12 *", after)), "12-01 17:11")
+            self.assertEqual(loc(s.cron_next("0 9 1 * *", after)), "01-01 09:00")
+            self.assertEqual(loc(s.cron_next("5/15 * * * *", after)), "12-01 17:20")
+            self.assertIsNone(s.cron_next("not a cron", after))
+            self.assertIsNone(s.cron_next("61 * * * *", after))
+            self.assertEqual(s.cron_text("0 8 * * 1-5"), "평일 08:00")
+            self.assertEqual(s.cron_text("* * * * *"), "1분마다")
+            self.assertEqual(s.cron_text("0 9 * * 1"), "매주 월 09:00")
+            # 클라우드 예약 식은 UTC — 이 컴퓨터 시각(서울)으로 옮겨 보이고, 요일이 넘어가면 요일도 옮긴다
+            self.assertEqual(s.cloud_when("0 0 * * 1", after), "매주 월 09:00")
+            self.assertEqual(s.cloud_when("0 20 * * 0", after), "매주 월 05:00")
+            self.assertEqual(s.cloud_when("0 */6 * * *", after), "6시간마다")
+            self.assertEqual(s.cloud_when("15 3 1 * *", after), "15 3 1 * * (UTC)")
+            self.assertEqual(loc(s.cron_next("0 0 * * 1", after, dt.timezone.utc)), "12-07 09:00")
+        finally:
+            os.environ.pop("TZ", None)
+            time.tzset()
+
+
+class Private(Base):
+    # 지어낸 값이다. 비밀값 꼴 글자를 소스에 그대로 두면 저장소 올리기 때 비밀값 검사(push protection)에 걸릴 수 있어 이어 붙여 만든다
+    SECRETS = ("xo" "xb-1234567890-abcdefghijklmn", "sk-" "ant-api03-ABCDEFGHIJKLMNOPQRSTUV", "gh" "p_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345",
+               "AK" "IAABCDEFGHIJKLMNOP", "hong.gildong@example.com", "010-1234-5678", "900101" "-1234567",
+               "ey" "JhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk", "password=Tiger!2026x",
+               "https://hooks.example.com/services/T000/B000/XYZ?token=abc")
+
+    FAKE_TOKEN = "xo" "xb-1234567890-abcdefghijklmn"
+
+    def test_summary_never_carries_a_secret_and_keeps_the_head(self):
+        s = S()
+        for sec in self.SECRETS:
+            t = s.summarize("[발송] %s 를 써서 내일 아침 회의 자료를 보내 주세요. 자세한 것은 ISS-261201-meeting-notes 참고" % sec)
+            self.assertNotIn(sec, t)
+            for piece in (sec[:12], sec[-8:]):
+                self.assertNotIn(piece, t, (sec, t))
+            self.assertTrue(t.startswith("[발송]"), t)
+            self.assertLessEqual(len(t), s.TITLE_MAX)
+            self.assertNotIn("ISS-261201", t)
+
+    def test_summary_drops_the_leading_time_words_shown_elsewhere(self):
+        s = S()
+        self.assertEqual(s.summarize("내일 아침 8시에 김팀장에게 DM 보내줘: 회의 자료 확인 부탁"), "김팀장에게 DM 보내줘")
+        self.assertEqual(s.summarize("매주 월요일 오전 9시 주간 보고 초안 정리"), "주간 보고 초안 정리")
+        self.assertEqual(s.summarize("30분마다 빌드 확인"), "빌드 확인")
+        self.assertEqual(s.summarize("내일 오전 10시"), "내일 오전 10시")          # 때 말뿐이면 그대로
+
+    def test_head_tag_keeps_its_words_when_the_issue_number_is_taken_out(self):
+        """실측(2026-12-01 이 맥 PMCC 세션 예약 52건): 머리표 안 이슈 번호를 빼면 「[긴 작업 점검 · ]」·「[PM 한도 재개」로 남았다."""
+        s = S()
+        self.assertEqual(s.summarize("[긴 작업 점검 · ISS-2026-11-30-issue-tracker-plugin] 마지막 보고 뒤 25분이 지났으면 짧게 보고"),
+                         "[긴 작업 점검] 마지막 보고 뒤 25분이 지났으면 짧게 보고")
+        t = s.summarize("[PM 한도 재개 · ISS-2026-10-23-biz-cert-verify-failure-root-cause · 15:00] 끊긴 작업을 이어서 진행")
+        self.assertTrue(t.startswith("[PM 한도 재개 · 15:00] 끊긴 작업"), t)   # 번호를 빼고 20자 안이면 그대로
+        self.assertEqual(s.summarize("[PMCC 진행 점검 · ISS-2026-11-30-issue-tracker-plugin / ISS-2026-12-01-tracker-schedules] 보고"),
+                         "[PMCC 진행 점검] 보고")
+        self.assertEqual(s.summarize("[점검 / ISS-261201-login-error-fix / 2차] 다시 확인"), "[점검 · 2차] 다시 확인")
+        self.assertEqual(s.summarize("# 빌드 상태 점검\n#마케팅 채널에 결과 올리기"), "빌드 상태 점검")
+        self.assertIn("#마케팅", s.summarize("#마케팅 채널에 주간 보고 올리기"))
+
+    def test_prompt_text_and_session_id_are_not_stored_and_file_is_private(self):
+        create(self.data, "b2dbdb18", REC_PROMPT + " 비밀 " + self.FAKE_TOKEN, "* * * * *", pid=0)
+        raw = read(os.path.join(self.data, "schedules.json"))
+        self.assertNotIn("빌드 상태 확인하고 실패하면 알려 주세요", raw)
+        self.assertNotIn(self.FAKE_TOKEN[:5], raw)
+        self.assertNotIn(SID, raw)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.data, "schedules.json")).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(self.data).st_mode), 0o700)
+
+
+class Session(Base):
+    def test_create_shows_running_while_the_session_lives(self):
+        create(self.data, "b2dbdb18", REC_PROMPT, "*/30 * * * *", pid=0)
+        self.alive_session()
+        r = rows(self.data, T0 + dt.timedelta(minutes=1), _start=ALIVE)
+        self.assertEqual(len(r), 1)
+        self.assertEqual((r[0]["kind"], r[0]["state"], r[0]["alert"]), ("session", "도는 중", False))
+        self.assertTrue(r[0]["title"].startswith("[점검]"))
+        self.assertTrue(r[0]["next"])
+        self.assertEqual(r[0]["when"], "30분마다")
+
+    def test_closed_session_is_stopped_and_says_reopen_continues(self):
+        create(self.data, "b2dbdb18", REC_PROMPT, "*/30 * * * *", pid=0)
+        self.alive_session()
+        r = rows(self.data, T0 + dt.timedelta(hours=2), _start=DEAD)[0]
+        self.assertEqual((r["state"], r["alert"]), ("멈춤", True))
+        self.assertIn("다시 열면 이어짐", r["why"])
+        self.assertEqual(r["next"], "")
+
+    def test_reopened_session_runs_again_with_the_same_id(self):
+        s = S()
+        create(self.data, "b2dbdb18", REC_PROMPT, "*/30 * * * *", pid=0)
+        self.alive_session(pst=111)
+        self.assertEqual(rows(self.data, T0 + dt.timedelta(hours=1), _start=DEAD)[0]["state"], "멈춤")
+        s.on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "session_crons": [
+            {"id": "b2dbdb18", "schedule": "*/30 * * * *", "recurring": True, "prompt": REC_PROMPT}]}, env={},
+            at=T0 + dt.timedelta(hours=2), pid=0)
+        self.alive_session(pst=222)       # 다시 연 세션의 새 프로세스
+        r = rows(self.data, T0 + dt.timedelta(hours=2), _start=lambda pid: 222)
+        self.assertEqual(len(r), 1)
+        self.assertEqual(r[0]["state"], "도는 중")
+
+    def test_delete_and_one_shot_fire_end_the_row_and_it_drops_after_a_day(self):
+        s = S()
+        create(self.data, "aaaa1111", REC_PROMPT, "*/30 * * * *", pid=0)
+        create(self.data, "bbbb2222", ONE_PROMPT, "11 17 1 12 *", recurring=False,
+               nxt=(T0 + dt.timedelta(minutes=1)).timestamp() * 1000, pid=0)
+        self.alive_session()
+        s.post_tool(self.data, {"session_id": SID, "tool_name": "CronDelete", "tool_input": {"id": "aaaa1111"},
+                                "tool_response": {"id": "aaaa1111"}}, env={}, at=T0 + dt.timedelta(minutes=2), pid=0)
+        self.assertTrue(s.on_prompt(self.data, {"session_id": SID, "prompt": ONE_PROMPT}, env={}, at=T0 + dt.timedelta(minutes=1), pid=0))
+        r = {x["title"][:4]: x for x in rows(self.data, T0 + dt.timedelta(minutes=3), _start=ALIVE)}
+        self.assertEqual(r["[점검]"]["state"], "끝남")
+        self.assertIn("지움", r["[점검]"]["why"])
+        self.assertEqual(r["[알림]"]["state"], "끝남")
+        self.assertIn("한 번 돌고 끝남", r["[알림]"]["why"])
+        self.assertTrue(r["[알림]"]["last"])
+        self.assertEqual(rows(self.data, T0 + dt.timedelta(hours=25), _start=ALIVE), [])
+
+    def test_stop_list_is_the_truth(self):
+        s = S()
+        create(self.data, "aaaa1111", REC_PROMPT, "*/30 * * * *", pid=0)
+        self.alive_session()
+        # 목록에서 사라지면(도구 호출 없이 지워짐 · 다른 길) 끝남, 기록에 없던 것이 목록에 있으면 더한다(플러그인 켜기 전에 건 것)
+        s.on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "session_crons": [
+            {"id": "cccc3333", "schedule": "0 8 * * 1-5", "recurring": True, "prompt": "[보고] 평일 아침 요약 보내기"}]},
+            env={}, at=T0 + dt.timedelta(minutes=5), pid=0)
+        r = {x["title"][:4]: x for x in rows(self.data, T0 + dt.timedelta(minutes=6), _start=ALIVE)}
+        self.assertEqual(r["[점검]"]["state"], "끝남")
+        self.assertEqual(r["[보고]"]["state"], "도는 중")
+        self.assertEqual(r["[보고]"]["when"], "평일 08:00")
+
+    def test_recurring_fire_counts_and_other_prompts_do_not_write(self):
+        s = S()
+        create(self.data, "aaaa1111", REC_PROMPT, "*/30 * * * *", pid=0)
+        path = os.path.join(self.data, "schedules.json")
+        before = (os.stat(path).st_mtime_ns, read(path))
+        self.assertFalse(s.on_prompt(self.data, {"session_id": SID, "prompt": "오늘 점심 뭐 먹지"}, env={}, at=T0, pid=0))
+        self.assertEqual((os.stat(path).st_mtime_ns, read(path)), before)
+        self.assertFalse(s.on_prompt(self.data, {"session_id": "other-session", "prompt": REC_PROMPT}, env={}, at=T0, pid=0))
+        self.assertTrue(s.on_prompt(self.data, {"session_id": SID, "prompt": REC_PROMPT + "\n"}, env={},
+                                    at=T0 + dt.timedelta(minutes=30), pid=0))
+        self.alive_session()
+        r = rows(self.data, T0 + dt.timedelta(minutes=31), _start=ALIVE)[0]
+        self.assertEqual(r["state"], "도는 중")
+        self.assertTrue(r["last"])
+
+    def test_expiry_warns_three_days_before_and_ends_after(self):
+        create(self.data, "aaaa1111", REC_PROMPT, "*/30 * * * *", pid=0)
+        self.alive_session()
+        self.assertFalse(rows(self.data, T0 + dt.timedelta(days=5), _start=ALIVE)[0]["why"].endswith("만료"))
+        r = rows(self.data, T0 + dt.timedelta(days=28), _start=ALIVE)[0]
+        self.assertEqual((r["state"], r["alert"]), ("도는 중", True))
+        self.assertIn("만료", r["why"])
+        r = rows(self.data, T0 + dt.timedelta(days=30, minutes=1), _start=ALIVE)
+        self.assertEqual(r[0]["state"], "끝남")
+
+    def test_unknown_process_is_said_not_guessed(self):
+        create(self.data, "aaaa1111", REC_PROMPT, "*/30 * * * *", pid=0)
+        r = rows(self.data, T0, _start=ALIVE)[0]
+        self.assertEqual(r["state"], "모름")
+
+
+class Cloud(Base):
+    def resp(self, triggers):
+        return {"status": 200, "json": json.dumps({"data": triggers}), "summary": "ok"}
+
+    def test_triggers_in_the_json_text_are_found_and_listing_without_them_ends_them(self):
+        s = S()
+        trig = {"id": "trig_01ABC", "name": "주간 보고 정리", "cron_expression": "0 0 * * 1", "enabled": True,
+                "next_run_at": "2026-12-07T00:00:00Z"}
+        s.post_tool(self.data, {"session_id": SID, "tool_name": "RemoteTrigger", "tool_input": {"action": "list"},
+                                "tool_response": self.resp([trig])}, env={}, at=T0, pid=0)
+        r = rows(self.data, T0 + dt.timedelta(hours=1))[0]
+        self.assertEqual((r["kind"], r["state"], r["title"]), ("cloud", "도는 중", "주간 보고 정리"))
+        self.assertIn("마지막 확인", r["why"])
+        self.assertTrue(r["next"])
+        r = rows(self.data, T0 + dt.timedelta(days=9))[0]
+        self.assertTrue(r["alert"])                     # 8일 넘게 아무도 안 봄
+        s.post_tool(self.data, {"session_id": SID, "tool_name": "RemoteTrigger", "tool_input": {"action": "list"},
+                                "tool_response": self.resp([])}, env={}, at=T0 + dt.timedelta(days=9), pid=0)
+        self.assertEqual(rows(self.data, T0 + dt.timedelta(days=9))[0]["state"], "끝남")
+
+    def test_disabled_trigger_is_off(self):
+        s = S()
+        s.post_tool(self.data, {"tool_name": "RemoteTrigger", "tool_input": {"action": "get", "trigger_id": "trig_2"},
+                                "tool_response": self.resp([{"id": "trig_2", "name": "끈 것", "cron_expression": "0 1 * * *",
+                                                             "enabled": False}])}, env={}, at=T0, pid=0)
+        self.assertEqual(rows(self.data, T0)[0]["state"], "꺼짐")
+
+
+class Desktop(Base):
+    def write_app(self, tasks):
+        d = os.path.join(self.tmp, "app", "claude-code-sessions", "acc", "org")
+        os.makedirs(d)
+        with open(os.path.join(d, "scheduled-tasks.json"), "w", encoding="utf-8") as fh:
+            json.dump({"scheduledTasks": tasks, "recordedSkips": {}, "sundayAliasBoundaryStamped": True}, fh)
+        return os.path.join(self.tmp, "app")
+
+    def task(self, **kw):
+        t = {"id": "morning-brief", "displayName": "아침 뉴스 요약", "cronExpression": "0 6 * * *", "enabled": True,
+             "filePath": "/x/SKILL.md", "createdAt": T0.timestamp() * 1000, "madeByClaude": True, "cwd": "/w/app"}
+        t.update(kw)
+        return t
+
+    def view(self, app, ps):
+        return S().view(self.data, at=T0, env={"ISSUE_TRACKER_DESKTOP_DIR": app}, ps_text=ps)["rows"]
+
+    def test_app_tasks_follow_the_app_process(self):
+        app = self.write_app([self.task(), self.task(id="off-one", displayName="꺼 둔 것", enabled=False),
+                              self.task(id="by-hand", displayName="앱에서 손으로 만든 것", madeByClaude=False)])
+        on = {r["title"]: r for r in self.view(app, "/Applications/Claude.app/Contents/MacOS/Claude\n/bin/zsh\n")}
+        self.assertEqual(on["아침 뉴스 요약"]["state"], "도는 중")
+        self.assertEqual(on["아침 뉴스 요약"]["when"], "매일 06:00")
+        self.assertEqual(on["꺼 둔 것"]["state"], "꺼짐")
+        self.assertNotIn("앱에서 손으로 만든 것", on)          # Claude 를 통해 건 예약만(원님 말씀 1)
+        off = {r["title"]: r for r in self.view(app, "/bin/zsh\n")}
+        self.assertEqual((off["아침 뉴스 요약"]["state"], off["아침 뉴스 요약"]["alert"]), ("멈춤", True))
+        self.assertIn("앱이 꺼져", off["아침 뉴스 요약"]["why"])
+
+    def test_broken_app_file_leaves_the_rest(self):
+        app = self.write_app([self.task()])
+        with open(os.path.join(app, "claude-code-sessions", "acc", "org", "scheduled-tasks.json"), "w") as fh:
+            fh.write("{broken")
+        create(self.data, "aaaa1111", REC_PROMPT, "*/30 * * * *", pid=0)
+        self.assertEqual(len(self.view(app, "")), 1)
+
+
+class Outside(Base):
+    def test_noted_slack_schedule_goes_planned_then_needs_check_then_done(self):
+        s = S()
+        when = (T0 + dt.timedelta(hours=15)).astimezone().strftime("%Y-%m-%d %H:%M")
+        text = s.note(self.data, {"title": "팀장에게 회의 자료 DM", "when": when, "via": "Slack 예약 발송(aside)",
+                                  "issue": "ISS-261201-meeting-notes"}, env={}, proj="app", at=T0)
+        rid = text.split("id=")[1].split(" ")[0]
+        r = rows(self.data, T0)[0]
+        self.assertEqual((r["kind"], r["state"], r["issue"]), ("outside", "예정", "ISS-261201-meeting-notes"))
+        r = rows(self.data, T0 + dt.timedelta(hours=16))[0]
+        self.assertEqual((r["state"], r["alert"]), ("확인 필요", True))
+        s.note(self.data, {"id": rid, "result": "sent"}, env={}, at=T0 + dt.timedelta(hours=16))
+        self.assertEqual(rows(self.data, T0 + dt.timedelta(hours=16))[0]["state"], "끝남")
+
+    def test_bad_note_is_refused_with_a_reason(self):
+        with self.assertRaises(ValueError):
+            S().note(self.data, {"title": "제목만"}, env={}, at=T0)
+        with self.assertRaises(ValueError):
+            S().note(self.data, {"title": "x", "when": "언젠가"}, env={}, at=T0)
+
+    def test_bash_that_looks_like_an_outside_schedule_gets_one_nudge_and_plain_bash_touches_nothing(self):
+        s = S()
+        n = s.post_tool(self.data, {"tool_name": "Bash", "tool_input": {"command": 'aside "내일 아침 8시에 슬랙 DM 예약 걸어줘"'}},
+                        env={}, at=T0, pid=0)
+        self.assertIn("schedule_note", n or "")
+        self.assertIsNone(s.post_tool(self.data, {"tool_name": "Bash", "tool_input": {"command": "ls -la && git status"}},
+                                      env={}, at=T0, pid=0))
+        # 도구 낱말 + 때 낱말만 있는 것(예약 발송이 아님)은 일깨우지 않는다 — 넓히면 실제 기록에서 12배로 늘었다(실측)
+        for cmd in ('aside "내일 아침 8시 슬랙 채널 새 글 확인해줘"', 'grep -rn "slack" lib/ && echo 오후 3시',
+                    'aside "예약 내역 화면 열어서 몇 건인지 읽어줘"'):
+            self.assertIsNone(s.post_tool(self.data, {"tool_name": "Bash", "tool_input": {"command": cmd}}, env={}, at=T0, pid=0), cmd)
+        for cmd in ('aside "Slack 에서 chat.scheduleMessage 로 예약 발송"', 'aside "팀장 DM 예약 걸어줘"', 'fake-slack --send-at 08:00 hi',
+                    'osascript -e \'tell application "Mail" to 예약 발송\''):
+            self.assertIn("schedule_note", s.post_tool(self.data, {"tool_name": "Bash", "tool_input": {"command": cmd}},
+                                                       env={}, at=T0, pid=0) or "", cmd)
+        self.assertFalse(os.path.exists(os.path.join(self.data, "schedules.json")))
+
+    def test_other_tools_schedule_with_a_time_field_is_written(self):
+        s = S()
+        s.post_tool(self.data, {"tool_name": "mcp__someslack__slack_schedule_message",
+                                "tool_input": {"channel_id": "D0123ABCDE", "message": "[공지] 내일 회의는 10시로 바뀝니다",
+                                               "post_at": int((T0 + dt.timedelta(hours=3)).timestamp())}}, env={}, at=T0, pid=0)
+        r = rows(self.data, T0)[0]
+        self.assertEqual((r["kind"], r["state"]), ("outside", "예정"))
+        self.assertNotIn("D0123ABCDE", read(os.path.join(self.data, "schedules.json")))
+
+
+class Mac(Base):
+    def test_launchctl_load_is_recorded_and_its_state_is_read(self):
+        s = S()
+        n = s.post_tool(self.data, {"tool_name": "Bash", "tool_input": {
+            "command": "launchctl load ~/Library/LaunchAgents/com.example.nightly-report.plist"}}, env={}, at=T0, pid=0)
+        self.assertIn("schedule_note", n)
+        ok = lambda lb: ("state = not running\n\truns = 12\n\tlast exit code = 0\n", 0)  # noqa: E731
+        bad = lambda lb: ("state = not running\n\truns = 12\n\tlast exit code = 1\n", 0)  # noqa: E731
+        gone = lambda lb: ("", 113)  # noqa: E731
+        self.assertEqual(rows(self.data, T0, launch_runner=ok)[0]["state"], "도는 중")
+        self.assertEqual(rows(self.data, T0, launch_runner=bad)[0]["state"], "실패")
+        self.assertEqual(rows(self.data, T0, launch_runner=gone)[0]["state"], "멈춤")
+
+
+class Forgotten(Base):
+    def test_long_running_untouched_rows_fade_like_issues(self):
+        create(self.data, "aaaa1111", REC_PROMPT, "0 8 * * *", pid=0)
+        self.alive_session()
+        self.assertEqual(rows(self.data, T0 + dt.timedelta(days=3), _start=ALIVE)[0]["forg"], "")
+        self.assertEqual(rows(self.data, T0 + dt.timedelta(days=9), _start=ALIVE)[0]["forg"], "잊혀져가는")
+        r = rows(self.data, T0 + dt.timedelta(days=16), _start=ALIVE)[0]
+        self.assertEqual((r["forg"], r["alert"]), ("잊혀진", True))
+
+
+class IssueLink(Base):
+    def test_issue_from_text_then_recent_issue_in_same_folder(self):
+        s = S()
+        self.assertEqual(s.link_issue("[점검] ISS-261201-login-error-fix 빌드 확인"), ("ISS-261201-login-error-fix", "글"))
+        with open(os.path.join(self.data, "issues.json"), "w", encoding="utf-8") as fh:
+            json.dump({"issues": {"IT-1": {"code": "ISS-261201-pay-page-fix", "proj": "app", "st": "진행",
+                                           "t1": (T0 - dt.timedelta(hours=1)).isoformat()},
+                                  "IT-2": {"code": "ISS-261120-old-thing", "proj": "app", "st": "진행",
+                                           "t1": (T0 - dt.timedelta(days=3)).isoformat()}}}, fh)
+        self.assertEqual(s.link_issue("빌드 확인", None, self.data, "app", T0), ("ISS-261201-pay-page-fix", "최근"))
+        self.assertEqual(s.link_issue("빌드 확인", None, self.data, "other", T0), (None, None))
+
+
+if __name__ == "__main__":
+    unittest.main()
