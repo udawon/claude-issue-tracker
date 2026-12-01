@@ -573,5 +573,102 @@ class NudgeWording(Base):
         self.assertIn(NUDGE_TOOL, n)
 
 
+class ClaudeTitle(Base):
+    """② 세션 예약 요약: 건 순간 훅이 Claude 에게 제목을 지어 schedule_note 로 적게 한다. 규칙 요약 36자는 대비로 남는다."""
+    LONG = ("[긴 작업 점검] 배포 서버 응답을 확인하고 5xx 가 나오면 마지막 커밋을 되돌릴지 정리해서 보고. "
+            "결과는 이슈 기록에 남기고 다음 점검은 30분 뒤.")
+
+    def rid_of(self, nudge):
+        import re
+        m = re.search(r"id=(session:[0-9a-f]+:[A-Za-z0-9_-]+)", nudge or "")
+        self.assertTrue(m, nudge)
+        return m.group(1)
+
+    def test_cron_create_nudges_once_with_the_row_id_and_a_title_replaces_the_rule_summary(self):
+        s = S()
+        n = create(self.data, "b2dbdb18", self.LONG, "*/30 * * * *", pid=0)
+        self.assertIn(NUDGE_TOOL, n or "")
+        self.assertIn("title", n)
+        rid = self.rid_of(n)
+        self.assertEqual(rows(self.data, T0, _start=ALIVE)[0]["title"], s.summarize(self.LONG))   # 대비: 규칙 요약
+        out = s.note(self.data, {"id": rid, "title": "배포 서버 5xx 점검"}, env={}, proj="app", at=T0)
+        self.assertIn("배포 서버 5xx 점검", out)
+        r = rows(self.data, T0, _start=ALIVE)
+        self.assertEqual(len(r), 1)                                                              # 두 줄이 되지 않는다
+        self.assertEqual((r[0]["kind"], r[0]["title"]), ("session", "배포 서버 5xx 점검"))
+        # 목록을 다시 읽거나(CronList) 턴이 끝나도(Stop) 제목은 그대로 · 일깨움도 다시 안 나간다
+        res = {"jobs": [{"id": "b2dbdb18", "cron": "*/30 * * * *", "prompt": self.LONG, "recurring": True}]}
+        self.assertIsNone(s.post_tool(self.data, {"session_id": SID, "cwd": "/w/app", "tool_name": "CronList", "tool_input": {},
+                                                  "tool_response": res}, env={}, at=T0, pid=0))
+        s.on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "session_crons": [
+            {"id": "b2dbdb18", "schedule": "*/30 * * * *", "recurring": True, "prompt": self.LONG}]}, env={}, at=T0, pid=0)
+        self.assertEqual(rows(self.data, T0, _start=ALIVE)[0]["title"], "배포 서버 5xx 점검")
+
+    def test_bare_cron_id_also_finds_the_row_and_unknown_id_is_refused(self):
+        s = S()
+        create(self.data, "c0ffee01", REC_PROMPT, "*/30 * * * *", pid=0)
+        s.note(self.data, {"id": "c0ffee01", "title": "빌드 상태 점검"}, env={}, at=T0)
+        self.assertEqual(rows(self.data, T0, _start=ALIVE)[0]["title"], "빌드 상태 점검")
+        with self.assertRaises(ValueError):
+            s.note(self.data, {"id": "nope0000", "title": "없는 예약"}, env={}, at=T0)
+
+    def test_a_title_note_without_id_for_a_just_made_cron_does_not_make_a_second_row(self):
+        """Claude 가 id 를 빼고 cron 식을 when 으로 주면 바깥 예약 줄을 새로 만들지 않고 방금 건 세션 예약에 붙인다."""
+        s = S()
+        create(self.data, "d00d0001", REC_PROMPT, "*/30 * * * *", pid=0)
+        s.note(self.data, {"title": "빌드 상태 점검", "when": "*/30 * * * *"}, env={}, proj="app", at=T0 + dt.timedelta(minutes=2))
+        r = rows(self.data, T0 + dt.timedelta(minutes=2), _start=ALIVE)
+        self.assertEqual([(x["kind"], x["title"]) for x in r], [("session", "빌드 상태 점검")])
+
+    def test_title_is_cleaned_like_the_rule_summary(self):
+        s = S()
+        n = create(self.data, "e0e0e0e0", REC_PROMPT, "0 9 * * 1-5", pid=0)
+        s.note(self.data, {"id": self.rid_of(n), "title": "평일 오전 9시 ISS-2026-12-01-sample-work 빌드 확인 후 " + "sk-" + "a" * 30},
+               env={}, at=T0)
+        t = rows(self.data, T0, _start=ALIVE)[0]["title"]
+        self.assertNotIn("ISS-", t)
+        self.assertNotIn("a" * 30, t)
+        self.assertTrue(t.startswith("빌드 확인"), t)
+        self.assertLessEqual(len(t), 36)
+
+    def test_issue_ask_only_when_the_issue_is_not_known(self):
+        n = create(self.data, "f0f0f0f0", "[점검] ISS-2026-12-01-sample-work 빌드 확인", "*/30 * * * *", pid=0)
+        self.assertNotIn("issue=", n)
+        n2 = create(self.data, "f0f0f0f1", REC_PROMPT, "*/30 * * * *", pid=0, cwd="/w/other")
+        self.assertIn("issue=", n2)
+        s = S()
+        s.note(self.data, {"id": self.rid_of(n2), "title": "빌드 점검", "issue": "AB-3"}, env={}, at=T0)
+        r = [x for x in rows(self.data, T0, _start=ALIVE) if x["title"] == "빌드 점검"][0]
+        self.assertEqual(r["issue"], "AB-3")
+
+    def test_wakeup_is_nudged_once_per_prompt(self):
+        s = S()
+
+        def wake(prompt, at):
+            return s.post_tool(self.data, {"session_id": SID, "cwd": "/w/app", "tool_name": "ScheduleWakeup",
+                                           "tool_input": {"delaySeconds": 1200, "prompt": prompt, "reason": "다시 보기"},
+                                           "tool_response": {"scheduledFor": (at + dt.timedelta(minutes=20)).isoformat()}},
+                               env={}, at=at, pid=0)
+        n = wake("/loop 배포 상태 다시 보기", T0)
+        self.assertIn(NUDGE_TOOL, n or "")
+        s.note(self.data, {"id": self.rid_of(n), "title": "배포 상태 다시 보기"}, env={}, at=T0)
+        self.assertIsNone(wake("/loop 배포 상태 다시 보기", T0 + dt.timedelta(minutes=20)))       # 고리마다 묻지 않는다
+        n3 = wake("/loop 매출 시트 갱신 확인", T0 + dt.timedelta(minutes=40))                      # 글이 바뀌면 다시
+        self.assertIn(NUDGE_TOOL, n3 or "")
+        self.assertNotEqual(rows(self.data, T0 + dt.timedelta(minutes=40), _start=ALIVE)[0]["title"], "배포 상태 다시 보기")
+
+    def test_real_hook_gives_the_title_nudge_to_claude_only(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
+        env.update({"ISSUE_TRACKER_DATA": self.data, "ISSUE_TRACKER_NOW": T0.isoformat(), "ISSUE_TRACKER_DESKTOP_DIR": ""})
+        p = subprocess.run([PY, HOOK, "PostToolUse"], input=json.dumps({
+            "session_id": SID, "cwd": self.tmp, "tool_name": "CronCreate",
+            "tool_input": {"cron": "*/30 * * * *", "prompt": REC_PROMPT, "recurring": True},
+            "tool_response": {"id": "b2dbdb18", "recurring": True, "nextFireAt": 1796112620960.0, "maxAgeMs": 2592000000}}),
+            capture_output=True, text=True, env=env, timeout=30)
+        out = json.loads(p.stdout)
+        self.assertNotIn("systemMessage", out)
+        self.assertIn(NUDGE_TOOL, out["hookSpecificOutput"]["additionalContext"])
+
+
 if __name__ == "__main__":
     unittest.main()

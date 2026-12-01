@@ -19,7 +19,8 @@
   PostToolUse·Stop  : 「예약」 칸(lib/schedules · ISS-2026-12-01-tracker-schedules)만 — 세션 예약(CronCreate·CronDelete·CronList·
                       ScheduleWakeup)·클라우드 예약(RemoteTrigger)·앱 예약 도구·맥 정기 작업(Bash 의 launchctl·crontab)을 적고, Stop 의
                       session_crons(그 세션의 진짜 목록)와 맞춘다. 바깥 예약처럼 보이는 Bash·연결 도구 뒤에는 「schedule_note 로 적어
-                      주세요」 한 줄(additionalContext). 이슈 기록은 읽지도 않고, 예약과 상관없는 도구는 파일을 열지도 않는다.
+                      주세요」 한 줄, 세션 예약(CronCreate·ScheduleWakeup)을 건 순간에는 「요약 제목을 지어 그 id 로 적어 주세요」 한 줄
+                      (둘 다 additionalContext · Claude 에게만). 이슈 기록은 읽지도 않고, 예약과 상관없는 도구는 파일을 열지도 않는다.
                       모든 폴더에서 돈다(PM 폴더·Mindshare 포함 — 원님 「claude code 에서 걸어놓은 예약은 모두」). 막는 출력은 안 낸다
   UserPromptSubmit 끝: 세션 예약이 돌면 그 예약 글이 그대로 들어온다 — 지문이 같으면 「돌았음」으로 적는다(모든 폴더)
   PreToolUse        : 이 플러그인의 도구(issue_new·issue_update·issue_list)만 승인 창 없이 허용

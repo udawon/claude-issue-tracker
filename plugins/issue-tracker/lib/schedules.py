@@ -282,9 +282,8 @@ def _drop_when(s):
     return out if len(out.strip()) >= 4 else s       # 때 말뿐이었으면 그대로
 
 
-def summarize(text, n=TITLE_MAX):
-    """예약 글 → 요약 한 줄(규칙): 가리기 → 이슈 번호 빼기(따로 보임) → 머리표 [..] 는 남김 → 첫 문장(또는 첫 마디) → n 자.
-    원문을 남기지 않으려고 쓰는 것이다(걸 때 Claude 가 지은 이름이 있으면 그것이 먼저)."""
+def _tidy(text):
+    """가리기 → 이슈 번호 빼기(번호는 칸에 따로 보인다) → 번호를 뺀 자리에 남는 구분자 정리."""
     s = mask(text)
     s = ISSUE_RE.sub("", s)
     # 번호를 뺀 자리에 남는 구분자 정리(실측 2026-12-01: PMCC 예약 글 머리표 「[긴 작업 점검 · <이슈 번호>]」가 「[긴 작업 점검 · ]」로 남았다)
@@ -292,6 +291,19 @@ def summarize(text, n=TITLE_MAX):
     s = re.sub(r"\s*[·/,]\s*(?=[\])])", "", s)                # 닫는 괄호 앞 구분자
     s = re.sub(r"(?<=[\[(])\s*[·/,]\s*", "", s)               # 여는 괄호 뒤 구분자
     s = re.sub(r"\[\s*\]|\(\s*\)", "", s)
+    return s
+
+
+def clean_title(text, n=TITLE_MAX):
+    """Claude 가 지은 제목 → 칸에 보일 한 줄. 규칙 요약과 같은 가림·번호 빼기·앞머리 때 말 빼기만 하고 문장은 자르지 않는다."""
+    s = re.sub(r"\s+", " ", _tidy(str(text or ""))).strip(_EDGE)
+    return _cut(_drop_when(s), n)
+
+
+def summarize(text, n=TITLE_MAX):
+    """예약 글 → 요약 한 줄(규칙): 가리기 → 이슈 번호 빼기(따로 보임) → 머리표 [..] 는 남김 → 첫 문장(또는 첫 마디) → n 자.
+    원문을 남기지 않으려고 쓰는 것이다(걸 때 Claude 가 지은 이름이 있으면 그것이 먼저)."""
+    s = _tidy(text)
     s = re.sub(r"^\s*(?:/loop\s+\S+\s+|/loop\s+)", "", s)
     s = re.sub(r"[*_`>]+", "", s)
     s = re.sub(r"(?m)^\s*#+\s+", "", s)                # 마크다운 제목 표시만 뺀다(「#마케팅」 같은 채널 이름은 둔다)
@@ -483,6 +495,23 @@ NUDGE = ("이슈 추적기: 방금 Claude Code 밖에서 나중에 실행되는 
          "이슈 창 「예약」 칸에서 그 예약을 잊지 않게 보여 줍니다. 예약이 아니었으면 이 말은 무시하세요." % OWN_PREFIX)
 
 
+# 세션 예약(CronCreate·ScheduleWakeup)을 건 순간: 칸에 보일 요약을 Claude 가 짓게 한다(PM 판정 ② · 원님 「지시 내용은 요약본으로」).
+# 규칙 요약(summarize · 앞부분 36자)은 Claude 가 안 지었을 때의 대비로 남는다. 같은 예약에는 한 번만(Claude 가 지으면 ctitle) ·
+# ScheduleWakeup 은 같은 글로 다시 깨울 때마다 묻지 않는다(글이 바뀔 때만 다시).
+TITLE_NUDGE = ("이슈 추적기: 방금 건 예약이 이슈 창 「예약」 칸에 예약 글 앞부분으로 보이고 있습니다. "
+               "%sschedule_note 를 id=%s 와 title=이 예약이 하는 일을 사람이 읽을 요약 한 줄(20자 안팎 · 때·이슈 번호·비밀값은 빼고)%s "
+               "로 한 번만 불러 주세요. 새 줄을 만들지 않고 그 예약의 제목만 바꿉니다. 사용자에게 이 일을 따로 말하지 않아도 됩니다.")
+ISSUE_ASK = " · issue=어느 이슈 때문인지(이 폴더가 쓰는 이슈 번호 그대로 · 모르면 빼고)"
+JUST_MADE_MIN = 15                        # id 없이 cron 식·시각만 준 제목 적기를 방금 건 세션 예약에 붙여 주는 시간(분)
+
+
+def title_nudge(rid, it):
+    """Claude 가 아직 제목을 안 지은 세션 예약이면 일깨움 글, 아니면 None."""
+    if it.get("ctitle"):
+        return None
+    return TITLE_NUDGE % (OWN_PREFIX, rid, "" if it.get("issue") else ISSUE_ASK)
+
+
 def wants(payload):
     """PostToolUse 를 받을 만한가 — 파일을 열기 전에 가린다(Bash 는 거의 모든 턴에 불린다)."""
     name = payload.get("tool_name") if isinstance(payload, dict) else None
@@ -501,12 +530,16 @@ def wants(payload):
 def _cron_row(db, rid, nid, prompt, cron, recurring, at, sess, proj, kind_tool, nxt=None, max_age_ms=None, data_dir=None):
     it = db["items"].get(rid) or {}
     created = it.get("created") or iso(at)
+    ph = fp(db, (prompt or "").strip())
+    if it.get("ph") and it["ph"] != ph:   # 같은 자리에 다른 글(ScheduleWakeup 이 새 글로 다시 깨움): 제목·이슈를 새로
+        for k in ("title", "ctitle", "issue", "issue_via"):
+            it.pop(k, None)
     issue, via = (it.get("issue"), it.get("issue_via")) if it.get("issue") else link_issue(prompt, None, data_dir, proj, at)
     age_days = (max_age_ms / 86400000.0) if isinstance(max_age_ms, (int, float)) and max_age_ms > 0 else (
         SESSION_MAX_AGE_DAYS if kind_tool == "CronCreate" else WAKEUP_MAX_AGE_DAYS)
     it.update({"kind": "session", "nid": nid, "tool": kind_tool, "title": it.get("title") or summarize(prompt),
                "cron": cron, "recurring": bool(recurring), "sess": sess, "proj": proj or it.get("proj"),
-               "created": created, "seen": iso(at), "ph": fp(db, (prompt or "").strip()),
+               "created": created, "seen": iso(at), "ph": ph,
                "issue": issue, "issue_via": via, "touched": iso(at) if not it else it.get("touched", created)})
     if recurring:
         it["expires"] = it.get("expires") or iso(parse_t(created) + dt.timedelta(days=age_days))
@@ -552,13 +585,15 @@ def post_tool(data_dir, payload, env=None, at=None, pid=None):
         if isinstance(res, list):        # MCP 꼴 응답이 오면 글 안의 JSON 을 꺼낸다(내장 도구는 dict 로 온다 · 실측)
             res = _json_in(res)
         res = res if isinstance(res, dict) else {}
+        nudge = None
         with tx(data_dir) as db:
             sess = fp(db, payload.get("session_id")) if payload.get("session_id") else None
             _note_session(db, sess, pid if pid is not None else claude_pid(), at, proj)
             if name == "CronCreate" and res.get("id"):
-                _cron_row(db, "session:%s:%s" % (sess, res["id"]), res["id"], inp.get("prompt"), inp.get("cron"),
-                          inp.get("recurring", True) is not False, at, sess, proj, "CronCreate",
-                          nxt=res.get("nextFireAt"), max_age_ms=res.get("maxAgeMs"), data_dir=data_dir)
+                rid = "session:%s:%s" % (sess, res["id"])
+                nudge = title_nudge(rid, _cron_row(db, rid, res["id"], inp.get("prompt"), inp.get("cron"),
+                                                   inp.get("recurring", True) is not False, at, sess, proj, "CronCreate",
+                                                   nxt=res.get("nextFireAt"), max_age_ms=res.get("maxAgeMs"), data_dir=data_dir))
             elif name == "ScheduleWakeup":
                 if inp.get("stop"):
                     for it in db["items"].values():
@@ -568,8 +603,9 @@ def post_tool(data_dir, payload, env=None, at=None, pid=None):
                     delay = inp.get("delaySeconds")
                     nxt = parse_t(res.get("scheduledFor")) or (at + dt.timedelta(seconds=float(delay)) if isinstance(delay, (int, float)) else None)
                     rid = "session:%s:wakeup" % sess
-                    _cron_row(db, rid, "wakeup", inp.get("prompt") or inp.get("reason") or "스스로 다시 깨우기(/loop)", None, True,
-                              at, sess, proj, "ScheduleWakeup", nxt=iso(nxt) if nxt else None, data_dir=data_dir)
+                    nudge = title_nudge(rid, _cron_row(db, rid, "wakeup", inp.get("prompt") or inp.get("reason") or "스스로 다시 깨우기(/loop)",
+                                                       None, True, at, sess, proj, "ScheduleWakeup", nxt=iso(nxt) if nxt else None,
+                                                       data_dir=data_dir))
             elif name == "CronDelete":
                 nid = inp.get("id")
                 it = db["items"].get("session:%s:%s" % (sess, nid))
@@ -583,7 +619,7 @@ def post_tool(data_dir, payload, env=None, at=None, pid=None):
                         it = _cron_row(db, rid, j["id"], j.get("prompt"), j.get("cron"), j.get("recurring", False) is True,
                                        at, sess, proj, "CronCreate", nxt=j.get("nextFireAt"), data_dir=data_dir)
                         it["touched"] = iso(at)            # 사람이 목록을 청해 봤다 = 다룬 것
-        return None
+        return nudge
     if name == CLOUD_TOOL:
         return _cloud(data_dir, inp, res, at, proj)
     if name.startswith(DESKTOP_PREFIX):  # 앱 예약 도구: 목록은 창이 파일로 읽는다. 여기서는 어느 이슈 때문인지만 이어 둔다
@@ -757,7 +793,8 @@ TOOL = {
     "name": TOOL_NAME,
     "description": ("Claude Code 밖에서 나중에 실행되는 일을 걸었을 때 그 예약을 이슈 창 「예약」 칸에 적는다(보기용 기록만 · 실제 예약은 "
                     "건드리지 않음). 예: aside·브라우저로 건 Slack 예약 발송, 메일 예약 발송, 캘린더 알림, 맥 정기 작업(launchd·crontab), "
-                    "그 밖의 도구로 건 예약. CronCreate·ScheduleWakeup·RemoteTrigger·데스크톱 앱 예약은 저절로 잡히므로 적지 않는다. "
+                    "그 밖의 도구로 건 예약. CronCreate·ScheduleWakeup·RemoteTrigger·데스크톱 앱 예약은 저절로 잡히므로 새로 적지 않는다. "
+                    "다만 세션 예약을 건 직후 훅이 id 를 알려 주며 제목을 청하면 그 id 와 title 만 주어 한 번 부른다(새 줄 없이 제목만 바뀜). "
                     "예약이 나갔는지 확인했거나 취소했으면 같은 id 로 result 를 준다. 사용자가 「예약 칸에 적어」라고 하지 않아도 예약을 건 "
                     "그 턴에 한 번 부른다."),
     "inputSchema": {"type": "object", "properties": {
@@ -765,7 +802,7 @@ TOOL = {
         "when": {"type": "string", "description": "언제: 'YYYY-MM-DD HH:MM'(이 컴퓨터 시각) 또는 반복이면 cron 식 '0 8 * * 1-5'"},
         "via": {"type": "string", "description": "어떤 길로: 예 「Slack 예약 발송(aside)」 · 「Gmail 예약 발송」 · 「launchd」"},
         "issue": {"type": "string", "description": "어느 이슈 때문인지(이슈 번호 · 모르면 비움)"},
-        "id": {"type": "string", "description": "결과를 적을 때: 처음 적을 때 돌려받은 예약 번호"},
+        "id": {"type": "string", "description": "결과를 적을 때: 처음 적을 때 돌려받은 예약 번호 · 제목만 적을 때: 훅이 알려 준 예약 번호"},
         "result": {"type": "string", "enum": ["sent", "failed", "cancelled"], "description": "결과를 적을 때: 나감 · 실패 · 취소"}},
         "required": []},
 }
@@ -777,6 +814,15 @@ def note(data_dir, args, env=None, proj=None, at=None):
     at = at or now(env)
     args = args if isinstance(args, dict) else {}
     rid, result = (args.get("id") or "").strip(), args.get("result")
+    if rid and not result and (args.get("title") or "").strip():     # 제목만 적기(세션 예약을 건 직후 훅이 청한 것 · 이름 고치기)
+        title = clean_title(args.get("title"))
+        if not title:
+            raise ValueError("title 이 비었습니다(가린 뒤 남는 글이 없음).")
+        with tx(data_dir) as db:
+            key = _find(db, rid)
+            if not key:
+                raise ValueError("그 번호의 예약이 없습니다: %s" % rid)
+            return _set_title(db["items"][key], title, args.get("issue"), at)
     if rid or result:
         if not rid or result not in ("sent", "failed", "cancelled"):
             raise ValueError("결과를 적으려면 id 와 result(sent·failed·cancelled)를 함께 주세요.")
@@ -801,6 +847,9 @@ def note(data_dir, args, env=None, proj=None, at=None):
             raise ValueError("when 을 읽지 못했습니다: 'YYYY-MM-DD HH:MM' 또는 cron 식으로 주세요.")
     issue, via = link_issue(title, args.get("issue"), data_dir, proj, at)
     with tx(data_dir) as db:
+        key = _just_made(db, cron, fire, proj, at)
+        if key:                           # id 를 빼고 방금 건 세션 예약의 cron 식·시각을 when 으로 준 것: 새 줄 대신 그 예약의 제목으로
+            return _set_title(db["items"][key], title, args.get("issue"), at)
         rid = "outside:" + fp(db, "%s|%s|%s" % (title, when, args.get("via") or ""))[:10]
         it = db["items"].get(rid) or {"created": iso(at)}
         it.update({"kind": "outside", "nid": rid, "title": title, "via": _cut(mask(args.get("via") or ""), 30) or "바깥 예약",
@@ -811,6 +860,41 @@ def note(data_dir, args, env=None, proj=None, at=None):
     shown = when_text(fire, at) if fire else cron_text(cron)
     return "예약 칸에 적었습니다: %s 「%s」 · %s · %s%s. 나갔는지 확인하면 id=%s 로 result 를 적어 주세요." % (
         rid, title, shown, it["via"], (" · 이슈 " + issue) if issue else "", rid)
+
+
+def _find(db, rid):
+    """예약 번호 → 기록 열쇠. 전체 번호(session:…:…) · 바깥 예약 번호 · 맨 번호(CronCreate 가 돌려준 id)가 하나로 가리킬 때."""
+    items = db["items"]
+    for k in (rid, "outside:" + rid):
+        if k in items and items[k].get("kind") != "desktop-link":
+            return k
+    hits = [k for k, it in items.items() if it.get("nid") == rid and it.get("kind") in ("session", "cloud", "outside", "mac")
+            and not it.get("gone")]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _just_made(db, cron, fire, proj, at):
+    """id 없이 온 제목 적기가 방금(JUST_MADE_MIN 분 안) 건, 제목 없는 세션 예약 하나를 가리키면 그 열쇠."""
+    hits = []
+    for k, it in db["items"].items():
+        if it.get("kind") != "session" or it.get("gone") or it.get("ctitle") or (proj and it.get("proj") not in (None, "", proj)):
+            continue
+        made = parse_t(it.get("created"))
+        if not made or not (0 <= (at - made).total_seconds() <= JUST_MADE_MIN * 60):
+            continue
+        fa = parse_t(it.get("fire_at"))
+        if (cron and " ".join(str(it.get("cron") or "").split()) == " ".join(cron.split())) or \
+                (fire and fa and abs((fa - fire).total_seconds()) <= 60):
+            hits.append(k)
+    return hits[0] if len(hits) == 1 else None
+
+
+def _set_title(it, title, issue, at):
+    it["title"], it["ctitle"] = title, True
+    if issue:
+        it["issue"], it["issue_via"] = str(issue).strip()[:80], "직접"
+    it["touched"] = it.get("touched") or iso(at)
+    return "예약 칸 제목을 적었습니다: 「%s」%s" % (title, (" · 이슈 " + it["issue"]) if it.get("issue") else "")
 
 
 # ─── 데스크톱 앱 · 맥 정기 작업(창이 읽을 때마다) ────────────────────
