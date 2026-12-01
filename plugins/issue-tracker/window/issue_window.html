@@ -199,6 +199,22 @@ li.s-gone{background:var(--forg-t2)}
 .win.v6 .lv-ex .cx.fg2{padding-top:4px;padding-bottom:5px}
 .win.v6 .l2f{display:flex;align-items:center;min-width:0;line-height:15px;white-space:nowrap}
 .win.v6 .l2f .st{font-size:11px}
+/* 이름이 긴 장부의 두 줄(longNameView · 2026-12-01): 위 줄 = 제목(단계 크기 그대로) + 오른쪽 상태 · 아래 줄 = 날짜 뗀 코드명.
+   코드명은 보조 글자색(--text-2 = 밝은 #636366 · 어두운 #98989D · MASTER 하한 #6E6E73 보다 짙다)·보통 굵기 · 크기는 지금 번호와 같다
+   (메인 11px · 서브·엑스트라 10.5px). 판정이 화면 하나에 한 번이라 같은 단계 줄은 높이가 같다(메인 44 · 서브 42 · 엑스트라 41 · 끝난 줄 40).
+   표시점·잇는 선(--mid)은 위 줄 가운데 = 위 여백 4 + 제목 줄 높이의 절반 */
+.win.v6 .cx.nm{justify-content:flex-start;gap:0;padding-top:4px;padding-bottom:5px}
+.l2n{display:flex;align-items:center;gap:6px;min-width:0;min-height:14px;line-height:14px;white-space:nowrap;color:var(--text-2)}
+.l2n .cd{flex:1 1 auto;max-width:none}
+.win.v6 .l2n .cd{font-weight:400}
+.l2n .st{margin-left:auto}
+.win.v6 li.nml.lv-main{--mid:14.5px}
+.win.v6 li.nml.lv-sub{--mid:13.5px}
+.win.v6 li.nml.lv-ex{--mid:13px}
+.win.v6 li.nml.lv-main > .rb{min-height:44px}
+.win.v6 li.nml.lv-sub > .rb{min-height:42px}
+.win.v6 li.nml.lv-ex > .rb{min-height:41px}
+.win.v6 li.nml.lv-fi > .rb{min-height:40px}
 /* 라 · 나무 묶음 바탕 (시험해 본 것 · 대비 미달로 뺀 안) */
 .win.lv-ra .blk-tree{background:var(--grp);border-radius:10px;padding:3px 3px 5px;margin-top:8px}
 .win.lv-ra .blk-tree:first-child{margin-top:4px}
@@ -273,6 +289,7 @@ html.sizing .wbody.rad svg.rsvg{position:absolute;left:0;top:0;width:100%;height
 .cl-f{display:inline-flex;align-items:center;color:var(--forg-ink)}
 .cl-f.s-gone{font-weight:600}
 .cl-t{font-size:12px;line-height:16px;font-weight:600;color:var(--text);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:2px}
+.cl-n{margin-top:1px;font-size:10.5px;line-height:14px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .me{fill:none;stroke:var(--br);vector-effect:non-scaling-stroke;stroke-width:1}
 .me.fg{stroke:var(--forg-solid);stroke-opacity:.55}
 .me.ff{stroke:var(--forg-solid);stroke-opacity:.34}
@@ -389,6 +406,15 @@ function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
 function codeText(c){var m=/^ISS-\d{6}-(.+)$/.exec(c||'');return m?m[1]:(c||'');}
 /* 누르면 복사할 것: 이 추적기의 안쪽 번호(IT-n)는 사람이 쓰지 않는 번호라 이슈 이름을 복사한다 · 다른 곳은 지금처럼 그 번호 */
 function copyRef(n,id){return n&&/^IT-\d+$/.test(id||'')&&n.code?n.code:id;}
+/* 목록 두 줄(2026-12-01 원님 「이슈명을 길게 늘어뜨렸잖아 … PMCC나 Mindshare는 이슈번호를 간략하게」): 창은 한 번에 한 곳의 자료만
+   그린다(자료 입구가 고른 곳 하나 · 탭을 바꾸거나 자동으로 따라가면 자료가 통째로 바뀐다 · 모아 보기도 같은 자료). 그래서 줄마다가
+   아니라 자료마다 한 번 가른다: 새 이름(ISS-YYMMDD-코드명)이 하나라도 있으면 그 화면의 이슈 줄을 모두 두 줄(위 제목 · 아래 코드명).
+   줄마다 가르면 옛 글자 번호와 새 이름이 섞인 폴더에서 줄 높이가 들쭉날쭉하다. PMCC 번호·BK-n·#n·옛 글자 번호만이면 지금처럼 한 줄 */
+var LONG_NAME_RE=/^ISS-\d{6}-./;
+function longNameView(T){function L(c){return LONG_NAME_RE.test(c||'');}
+  return (T.trees||[]).some(function(t){return (t.nodes||[]).some(function(n){return L(n.code);});})||(T.finished_trees||[]).some(function(f){return L(f.code);});}
+/* 마우스 올림 풍선(방사형 제목 막대 · 모아 보기 칸): 번호 + 제목 + (번호와 다르면) 누르면 복사되는 이름. 안쪽 번호(IT-n)는 안 보인다 */
+function tipText(n){var ref=copyRef(n,n.id),code=n.code||'';return ((code?code+' ':'')+(n.title||'')+(ref&&ref!==code?' · '+ref:'')).replace(/^\s+|\s+$/g,'');}
 function fmtDate(s){var m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(s||'');return m?(+m[2])+'월 '+(+m[3])+'일':s;}
 function stateText(n){return FORG[n.state]?n.state+' '+n.days+'일':n.state;}
 function counts(list){var c={};list.forEach(function(n){c[n.state]=(c[n.state]||0)+1;});return ORDER.filter(function(k){return c[k];}).map(function(k){return [k,c[k]];});}
@@ -415,7 +441,7 @@ function model(T){
     trees.push({t:t,idx:idx,root:root,nodes:nodes,byId:byId,shown:shown,hidden:nodes.filter(function(n){return !sh[n.id];}),F:F,hasForg:F.length>0});
   });
   trees.sort(function(a,b){return (b.hasForg-a.hasForg)||(a.idx-b.idx);});
-  return {T:T,trees:trees,finished:T.finished_trees||[]};
+  return {T:T,trees:trees,finished:T.finished_trees||[],nm:longNameView(T)};
 }
 function defaultLines(tr){var L=[{kind:'main',n:tr.root,depth:0}];tr.shown.slice(1).forEach(function(n){L.push({kind:'node',n:n,depth:n.depth});});if(tr.hidden.length)L.push({kind:'summary',depth:1,counts:counts(tr.hidden),root:tr.root.id});return L;}
 function fullLines(tr){return tr.nodes.map(function(n,i){return {kind:i?'node':'main',n:n,depth:n.depth};});}
@@ -630,7 +656,7 @@ Sticky.prototype.lState=function(n,compact){
   if(FORG[n.state])st.appendChild(el('span','fdot'));st.appendChild(document.createTextNode(stateText(n)));return st;
 };
 Sticky.prototype.lRow=function(ln,lines,i,tr){
-  var n=ln.n,d=ln.depth,k=ln.kind,v6=this.lv!=='4',two=this.lv==='na';
+  var n=ln.n,d=ln.depth,k=ln.kind,v6=this.lv!=='4',two=this.lv==='na',nm=!two&&!!(this.M&&this.M.nm);
   var lvl=k==='summary'?'sum':k==='fin'?'tail':k==='finitem'?'fi':(d===0?'main':(d===1?'sub':'ex'));
   var li=el('li','r lv-'+lvl+' k-'+k);
   if(n){li.dataset.id=n.id;var sc=SCLS[n.state];if(sc)li.classList.add('s-'+sc);}
@@ -648,6 +674,12 @@ Sticky.prototype.lRow=function(ln,lines,i,tr){
     if(two){
       cx.classList.add('two');cx.appendChild(tt);
       var l2=el('span','l2');l2.appendChild(el('span','cd',codeText(n.code)));if(cmp)l2.appendChild(cmp);l2.appendChild(this.lState(n,true));cx.appendChild(l2);
+    }else if(nm){
+      /* 이름이 긴 장부: 위 줄 = 제목(크기 그대로) + 접힌 수 + 오른쪽 상태 · 아래 줄 = 날짜 뗀 코드명(작은 회색).
+         잊힌 줄은 지금처럼 제목 자리를 넓히려고 상태를 아래 줄로 내린다(코드명 오른쪽) */
+      var fg=!!FORG[n.state];li.classList.add('nml');cx.classList.add('nm');
+      l1.appendChild(tt);if(cmp)l1.appendChild(cmp);if(!fg)l1.appendChild(this.lState(n,v6));cx.appendChild(l1);
+      var l2n=el('span','l2n');l2n.appendChild(el('span','cd',codeText(n.code)));if(fg)l2n.appendChild(this.lState(n,true));cx.appendChild(l2n);
     }else if(this.lv==='da'&&FORG[n.state]){
       /* 잊힌 줄만 두 줄: 상태 칸을 아래 줄로 내려 제목 자리를 넓힌다 */
       cx.classList.add('fg2');l1.appendChild(el('span','cd',codeText(n.code)));l1.appendChild(tt);if(cmp)l1.appendChild(cmp);cx.appendChild(l1);
@@ -673,7 +705,7 @@ Sticky.prototype.rTree=function(tr,anim,fx){
   var self=this,rs=this.rs,b=this.body,t=this.tool;
   b.className='wbody rad';
   if(this.M.trees.length>1){var bk=el('button','tb');bk.type='button';bk.dataset.t='back';bk.setAttribute('aria-label','모아 보기로 돌아가기');bk.appendChild(chev('l'));bk.appendChild(document.createTextNode('모아 보기'));t.appendChild(bk);}
-  var h=el('span','th');h.appendChild(el('span','thc',codeText(tr.root.code)));h.appendChild(el('span','tht',tr.root.title||tr.root.id));h.title=(tr.root.code?tr.root.code+' ':'')+(tr.root.title||'')+' · '+tr.root.id;t.appendChild(h);
+  var h=el('span','th');h.appendChild(el('span','thc',codeText(tr.root.code)));h.appendChild(el('span','tht',tr.root.title||tr.root.id));h.title=tipText(tr.root);t.appendChild(h);
   var vw=b.clientWidth,vh=b.clientHeight;
   /* 접기 정도는 한 번 고르면 그 나무·그 크기에서 지킨다 · 창 크기가 바뀌면 놓은 뒤 한 번 새로 고른다(levelPick · ⟦화면 판단⟧) */
   var rl=levelPick(rs.levelFor,tr.root.id,vw,vh,document.documentElement.classList.contains('sizing'));
@@ -698,7 +730,7 @@ Sticky.prototype.rTree=function(tr,anim,fx){
 Sticky.prototype.rNode=function(v){
   var n=v.n,g=sv('g',{'class':'nd d'+Math.min(v.depth,2),tabindex:0,role:'button'});
   if(v.kind==='sum'){g.classList.add('k-sum');g.dataset.act='exp';g.dataset.of=v.of;g.setAttribute('aria-expanded','false');g.setAttribute('aria-label','접힌 이슈 펼치기: '+countsText(v.counts));}
-  else{g.classList.add('s-'+(SCLS[n.state]||'run'));g.dataset.id=n.id;g.dataset.act='copy';g.setAttribute('aria-label',(n.code||'')+' '+(n.title||n.id)+', '+stateText(n)+'. 이슈 번호 '+n.id);}
+  else{g.classList.add('s-'+(SCLS[n.state]||'run'));g.dataset.id=n.id;g.dataset.act='copy';g.setAttribute('aria-label',(n.code||'')+' '+(n.title||n.id)+', '+stateText(n)+'. 이슈 번호 '+copyRef(n,n.id));}
   var lab=v.lab;
   if(lab){var r=lab.rect;g.appendChild(sv('rect',{'class':'lbg',x:f1(r.x0),y:f1(r.y0),width:f1(r.w),height:f1(r.h),rx:5}));}
   function C(cls,r){return sv('circle',{'class':cls,cx:f1(v.x),cy:f1(v.y),r:r});}
@@ -730,14 +762,17 @@ Sticky.prototype.rGrid=function(){
   this.tool.appendChild(el('span','tsum','메인 이슈 '+M.trees.length+'개'+(nf?' · 잊힌 이슈가 든 메인 '+nf+'개가 앞':'')));
   var grid=el('div','cgrid');
   M.trees.forEach(function(tr,i){
-    var c=el('button','cl');c.type='button';c.dataset.idx=i;
+    var c=el('button','cl');c.type='button';c.dataset.idx=i;c.title=tipText(tr.root);
     var nF=tr.F.length,gone=tr.F.some(function(n){return n.state==='잊혀진';});
     c.setAttribute('aria-label',(tr.root.code||'')+' '+(tr.root.title||'')+', 이슈 '+tr.nodes.length+'건'+(nF?', 잊힌 이슈 '+nF+'건':'')+'. 누르면 크게 봅니다');
     c.appendChild(self.mini(tr));
-    var l1=el('span','cl-l1');l1.appendChild(el('span','cl-c',codeText(tr.root.code)));
+    /* 이름이 긴 장부(longNameView)는 목록과 같게: 위 줄 = 상태 · 제목 · 아래 = 코드명(작은 회색). 칸 폭(96px~)에서 번호가 상태와
+       한 줄을 다투면 코드명이 몇 글자만 남는다. 번호가 짧은 장부는 지금처럼 위 줄에 번호 + 상태 */
+    var l1=el('span','cl-l1');if(!M.nm)l1.appendChild(el('span','cl-c',codeText(tr.root.code)));
     if(nF){var f=el('span','cl-f '+(gone?'s-gone':'s-fade'));f.appendChild(el('span','fdot'));f.appendChild(document.createTextNode('잊힘 '+nF));l1.appendChild(f);}
     else l1.appendChild(el('span','',countsText(counts(tr.nodes))));
-    c.appendChild(l1);c.appendChild(el('span','cl-t',shortTitle(tr.root.title||tr.root.id)));grid.appendChild(c);
+    c.appendChild(l1);c.appendChild(el('span','cl-t',shortTitle(tr.root.title||tr.root.id)));
+    if(M.nm)c.appendChild(el('span','cl-n',codeText(tr.root.code)));grid.appendChild(c);
   });
   b.appendChild(grid);if(this.rs.gridScroll)b.scrollTop=this.rs.gridScroll;
 };
