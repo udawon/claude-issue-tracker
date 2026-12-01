@@ -109,14 +109,16 @@ def save_connection(data_dir: str, folder: str, conn: dict) -> dict:
 
 def note_written(data_dir: str, *starts) -> bool:
     """이 추적기 기록에 이 폴더 이슈를 막 만들었다(도구 서버 · 터미널 명령). 그 폴더 카드가 답을 기다리는 중이면 표시(wrote)를 남겨
-    다음 세션이 다시 묻지 않게 한다. 폴더 이름만 보던 판단은 같은 이름의 다른 폴더 이슈에도 걸렸다(재검증 발견 6)."""
+    다음 세션이 다시 묻지 않게 한다. 폴더 이름만 보던 판단은 같은 이름의 다른 폴더 이슈에도 걸렸다(재검증 발견 6).
+    카드의 세션 번호가 비었으면(그 뒤 이 폴더에서 세션을 이어 엶) 표시를 남기지 않는다: 이어 연 세션은 카드를 못 본 세션이라 거기서
+    만든 이슈로 폴더를 굳히면 카드가 영영 안 뜬다(반증 2026-12-01 ②)."""
     for s in starts:
         if not s:
             continue
         root = project_root(str(s))
         conn = get_connection(data_dir, root)
         if isinstance(conn, dict) and conn.get("how") == "pending" and isinstance(conn.get("pending"), dict):
-            if not conn["pending"].get("wrote"):
+            if conn["pending"].get("session") and not conn["pending"].get("wrote"):
                 save_connection(data_dir, root, dict(conn, pending=dict(conn["pending"], wrote=True)))
             return True
     return False

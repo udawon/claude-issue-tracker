@@ -736,9 +736,12 @@ class CardWindow(unittest.TestCase):
         self.assertIsNone(self.say(self.md, "S3", "1")["context"])
 
     def test_not_shown_again_once_issues_are_written_here(self):
-        """카드를 지나친 사이 이 추적기로 이 폴더 이슈를 적기 시작했으면 다시 묻지 않는다(다른 곳을 고르면 그 이슈가 안 보임)."""
+        """카드를 지나친 사이 이 추적기로 이 폴더 이슈를 적기 시작했으면 다시 묻지 않는다(다른 곳을 고르면 그 이슈를 이 폴더에서 못 바꿈).
+        적었는지는 도구 서버·터미널 명령이 남기는 표시(registry.note_written)로 본다 — 폴더 이름만으로는 이어 연 세션에서 만든 이슈와
+        가를 수 없다(반증 2026-12-01 ②)."""
         self.start(self.md, "S1")
         self.say(self.md, "S1", "결제 화면 버그 이슈로 적어 줘")
+        self.assertTrue(registry.note_written(self.data, self.md))           # 도구 서버가 이슈를 만들며 남기는 표시
         s2 = self.start(self.md, "S2", tracked=True)
         self.assertIsNone(s2["system"])
         self.assertEqual((self.conn(self.md)["kind"], self.conn(self.md)["how"]), ("plugin_store", "tracked"))
@@ -1255,6 +1258,7 @@ class HookEdges(HookBase):
         self.say(md, "결제 화면 버그 이슈로 적어 줘")
         with ic.Store(self.data).tx() as db:                      # 그 세션에 이 추적기로 이 폴더 이슈를 하나 적음
             ic.new_issue(db, "결제 화면 버그", ic.parse_t(NOW), proj="md")
+        registry.note_written(self.data, md)                      # 도구 서버·터미널 명령은 만들며 표시를 남긴다(반증 ② 뒤로는 이것으로 본다)
         msg, _ = self.hook_start(md, "S2")
         self.assertNotIn("찾았습니다", msg)
         self.assertEqual(registry.get_connection(self.data, md)["how"], "tracked")
@@ -1345,7 +1349,8 @@ class FreshSessionsOnly(HookBase):
         for source in ("resume", "fork", "clear"):
             s = self.ob_start(r, "OLD", source=source)
             self.assertIsNone(s["system"], source)
-            self.assertIsNone(registry.get_connection(self.data, r), source)       # 아무것도 안 정했다(다음 새 세션에 찾는다)
+            conn = registry.get_connection(self.data, r)             # 아무것도 안 정했다(다음 새 세션에 찾는다)
+            self.assertEqual((conn["kind"], conn["how"], conn["tracked"]), ("plugin_store", "deferred", False), source)
             self.assertIsNone(self.ob_say(r, "OLD", "응 진행해줘")["context"], source)
         self.assertEqual(self.made, [])
         self.assertIn("만들까요", self.ob_start(r, "NEW")["system"])                # 새로 연 세션에서 처음 묻는다
@@ -1396,7 +1401,7 @@ class FreshSessionsOnly(HookBase):
                                        ISSUE_TRACKER_DATA=data), ensure_ascii=False)
             for word in ("만들었습니다", "연결했습니다", "나중에"):
                 self.assertNotIn(word, out, said)
-            self.assertIsNone(registry.get_connection(data, r), said)
+            self.assertEqual(registry.get_connection(data, r)["how"], "deferred", said)   # 처음 만난 것이 이어 연 세션이라는 것만
             issues = os.path.join(data, "issues.json")
             self.assertFalse(os.path.exists(issues) and json.loads(F.read(issues))["issues"], said)
         data = os.path.join(self.tmp, "dc")
@@ -1467,6 +1472,147 @@ class SameNameFolders(HookBase):
         return (o.get("hookSpecificOutput") or {}).get("additionalContext") or ""
 
 
+class ResumedIssues(HookBase):
+    """반증(2026-12-01 run-…101731) ②·F2: 이어 연 세션에서 그 폴더 이슈를 한 건 만들면, 할 일 파일·GitHub 가 있는 폴더라도 다음 새
+    세션에서 「이 추적기 기록에 이슈를 적어 온 폴더」로 보고 카드를 영영 띄우지 않았다. 이어 연 세션은 카드를 못 본 세션이므로 거기서
+    만든 이슈로 폴더를 굳히지 않는다. 처음 만났을 때 이미 이슈가 있던 폴더(앞 판부터 써 온 폴더)는 전처럼 묻지 않는다."""
+
+    def server(self, folder, *calls):
+        msgs = [{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}]
+        msgs += [{"jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": {"name": n, "arguments": a}}
+                 for i, (n, a) in enumerate(calls)]
+        p = subprocess.run([PY, SERVER], input="\n".join(json.dumps(m, ensure_ascii=False) for m in msgs) + "\n",
+                           capture_output=True, text=True, env=self.env(folder), cwd=folder, timeout=30)
+        out = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
+        return [(o["result"]["content"][0]["text"], o["result"]["isError"]) for o in out[1:]]
+
+    def tool_new(self, folder, title):
+        text, err = self.server(folder, ("issue_new", {"title": title}))[0]
+        self.assertIn("만들었습니다", text)
+        return text
+
+    def begin(self, folder, sid, source="startup", **kw):
+        return self.hook("SessionStart", folder, {"source": source, "session_id": sid}, **kw).get("systemMessage") or ""
+
+    def talk(self, folder, sid, prompt):
+        o = self.hook("UserPromptSubmit", folder, {"prompt": prompt, "session_id": sid})
+        return (o.get("hookSpecificOutput") or {}).get("additionalContext") or ""
+
+    def ask_repo(self, name="app"):
+        r = os.path.join(self.tmp, name)
+        F.git_project(r)
+        F.todo_file(r)
+        return r
+
+    def test_an_issue_made_only_in_resumed_sessions_does_not_stop_the_card(self):
+        """반증 F2 그대로: 할 일 파일이 있는 폴더를 늘 이어 열어 쓰다가 그 세션에서 이슈를 만들고, 그다음 새로 연 세션."""
+        r = self.ask_repo()
+        for _ in range(3):
+            self.assertNotIn("1)", self.begin(r, "old", "resume"))
+            self.talk(r, "old", "계속해줘")
+        self.tool_new(r, "이어 연 세션에서 만든 일")
+        msg = self.begin(r, "new")
+        self.assertIn("1)", msg)                                                    # 카드가 뜬다
+        self.assertIn("이미 적힌 이슈", msg)                                          # 이미 만든 이슈가 어떻게 되는지 알린다
+        self.assertEqual(registry.get_connection(self.data, r)["how"], "pending")
+
+    def test_an_issue_made_after_resuming_the_card_session_does_not_lock_the_folder(self):
+        r = self.ask_repo()
+        self.assertIn("1)", self.begin(r, "S1"))
+        self.talk(r, "S1", "로그인 버그 봐줘")                                          # 카드 접힘
+        self.begin(r, "S1", "resume")                                                # 그 세션을 이어 엶(--continue)
+        self.tool_new(r, "로그인 버그")
+        self.assertFalse(registry.get_connection(self.data, r)["pending"].get("wrote"))
+        msg = self.begin(r, "S2")
+        self.assertIn("한 번 더", msg)
+        self.assertIn("이미 적힌 이슈", msg)
+
+    def test_an_issue_made_in_another_resumed_session_does_not_lock_the_folder(self):
+        r = self.ask_repo()
+        self.begin(r, "S1")
+        self.talk(r, "S1", "로그인 버그 봐줘")
+        self.begin(r, "R0", "resume")                                                # 예전 다른 세션을 이어 엶(--resume)
+        self.tool_new(r, "옛 세션에서 이어 만든 일")
+        self.assertIn("한 번 더", self.begin(r, "S2"))
+
+    def test_an_issue_made_in_the_new_session_that_showed_the_card_still_counts(self):
+        """전과 같음: 카드를 본 그 새 세션에서 카드를 지나치고 이슈를 적었으면 다시 묻지 않는다(다른 곳을 고르면 그 이슈가 안 보임)."""
+        r = self.ask_repo()
+        self.begin(r, "S1")
+        self.talk(r, "S1", "로그인 버그 이슈로 적어 줘")
+        self.tool_new(r, "로그인 버그")
+        self.assertNotIn("1)", self.begin(r, "S2"))
+        self.assertEqual(registry.get_connection(self.data, r)["how"], "tracked")
+
+    def test_a_folder_that_had_issues_before_its_first_resumed_session_is_still_not_asked(self):
+        """앞 판부터 써 온 폴더: 처음 만난 세션이 이어 열기여도 그때 이미 이슈가 있었으면 묻지 않는다."""
+        r = self.ask_repo()
+        store = ic.Store(self.data)
+        with store.tx() as db:
+            ic.new_issue(db, "앞 판에서 적은 일", ic.parse_t(NOW), proj="app")
+        self.begin(r, "old", "resume")
+        self.assertNotIn("1)", self.begin(r, "new"))
+        self.assertEqual(registry.get_connection(self.data, r)["how"], "tracked")
+
+    def test_a_card_waiting_from_an_older_version_keeps_the_folder_name_rule(self):
+        """옛 판(이 수리 전)이 띄운 카드는 그 사이 적은 표시가 없을 수 있어 전처럼 폴더 이름으로 본다."""
+        r = self.ask_repo()
+        old = {"session": "s1", "mode": "ask", "at": 1.0, "shown": 1,
+               "options": [{"kind": "plugin_store", "cfg": {}, "label": "이 컴퓨터에만 따로 적기 (이슈 추적기 기록)"}]}
+        registry.save_connection(self.data, r, {"kind": "plugin_store", "cfg": {}, "how": "pending", "pending": old, "at": 1.0})
+        store = ic.Store(self.data)
+        with store.tx() as db:
+            ic.new_issue(db, "옛 판 카드 뒤에 적은 일", ic.parse_t(NOW), proj="app")
+        self.assertNotIn("한 번 더", self.begin(r, "s2"))
+        self.assertEqual(registry.get_connection(self.data, r)["how"], "tracked")
+
+    def test_slow_git_after_resumed_sessions_does_not_lock_the_folder_either(self):
+        r = os.path.join(self.tmp, "plain")
+        F.git_project(r)
+        self.begin(r, "old", "resume")
+        store = ic.Store(self.data)
+        with store.tx() as db:
+            ic.new_issue(db, "이어 연 세션에서 만든 일", ic.parse_t(NOW), proj="plain")
+        env = {"PATH": self.bin + ":/usr/bin:/bin", "HOME": self.tmp, "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cfg"),
+               "CLAUDE_CODE_ENTRYPOINT": "cli"}
+        old = onboard.GIT_TIMEOUT
+        onboard.GIT_TIMEOUT = 0.0005
+        self.addCleanup(setattr, onboard, "GIT_TIMEOUT", old)
+        onboard.session_start(self.data, r, env, "S1", now=1.0, tracked=True, source="startup")
+        self.assertEqual(registry.get_connection(self.data, r)["how"], "retry")
+        onboard.GIT_TIMEOUT = 2.0
+        s2 = onboard.session_start(self.data, r, env, "S2", now=2.0, tracked=True, source="startup")
+        self.assertIn("만들까요", s2["system"] or "")
+
+    def test_after_connecting_elsewhere_the_issues_made_before_stay_visible_but_read_only_there(self):
+        """카드에서 할 일 파일을 고르면, 그 전에 이 추적기로 만든 이슈는 이 추적기 기록에 남는다: 그 폴더 목록·잊힘 알림에 보이고,
+        그 폴더에서는 바꾸거나 끝낼 수 없고, 다른 폴더의 터미널 명령으로는 끝낼 수 있다(README·카드 글이 이대로 말한다)."""
+        r = self.ask_repo()
+        self.begin(r, "old", "resume")
+        made = self.tool_new(r, "이어 연 세션에서 만든 일")
+        code = made.split("]")[0].lstrip("[")
+        self.begin(r, "new")
+        self.assertIn("연결", self.talk(r, "new", "1"))
+        self.assertEqual(registry.get_connection(self.data, r)["kind"], "todo_file")
+        (lst, err1), (upd, err2) = self.server(r, ("issue_list", {}), ("issue_update", {"code": code, "status": "done"}))
+        self.assertIn("이어 연 세션에서 만든 일", lst)
+        self.assertFalse(err1)
+        self.assertTrue(err2)
+        self.assertIn("할 일 파일", upd)
+        later = self.hook("SessionStart", r, {"source": "startup", "session_id": "later"},
+                          ISSUE_TRACKER_NOW="2026-12-30T03:00:00+00:00").get("systemMessage") or ""
+        self.assertIn("잊혀진 4", later)                  # 잊힘 알림에 센다(할 일 파일의 열린 항목 3 + 이 추적기 이슈 1)
+        view = subprocess.run([PY, CLI, "view"], capture_output=True, text=True, env=self.env(r), cwd=r, timeout=30).stdout
+        self.assertIn("이어 연 세션에서 만든 일", view)                                  # 보기에도 남는다
+        home = os.path.join(self.tmp, "home")
+        os.makedirs(home, exist_ok=True)
+        env = self.env(home)
+        env.pop("CLAUDE_PROJECT_DIR")
+        p = subprocess.run([PY, CLI, "set", code, "--status", "done"], capture_output=True, text=True, env=env, cwd=home, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(ic.find(ic.Store(self.data).load(), code)["st"], ic.CLOSED)
+
+
 class MachineWords(HookBase):
     """이어 열기 수리 묶음(2026-12-01) 4. 다른 세션이 건 오래 가는 예약(.claude/scheduled_tasks.json · Claude Code 2.1.332 모양
     {"tasks": [{"prompt": …}]})이 깨운 글은 사람 말이 아니다 — 이 세션 기록에 CronCreate 가 없어 전에는 사람 말로 세어 카드를
@@ -1524,7 +1670,13 @@ SECRET_TAILS = [("password: p@ss,w0rd!x", "w0rd!x"), ("password=abc,DEF1;x)y", "
                 ('password="a\\"b c" 끝', 'b c'), ("secret=(abc)def", "def"), ("token: x9y;z8w", "z8w"),
                 ("DB_PASSWORD=ab,cd ef", "cd"), ("비밀번호 hunt,er2", "er2"), ("api_key: 'k1''k2'", "k2")]
 BASIC_WORDS = ["feat(auth): Basic Authentication 지원 추가", "docs: Basic Components 사용법 정리", "fix: Basic Information 폼 검증 오류",
-               "feat: Bearer Authorization 헤더 파싱", "BASIC Authentication 설명", "docs: Bearer TokenAuth 흐름"]
+               "feat: Bearer Authorization 헤더 파싱", "BASIC Authentication 설명", "docs: Bearer authentication 흐름",
+               "Basic Tutorial.md 고침", "Basic configuration/setup 가이드", "Basic Examples.", "Basic JavaScript 강의"]
+# 반증(2026-12-01 run-…101731) ①: 낱말 꼴이면 모두 살리던 판(b09dd1c)은 아래를 안 가렸다(5093e49 는 대문자 든 것을 가렸다).
+# 반증 대본 e.py 의 Bearer·Basic 비밀값 다섯과, 흔한 비밀번호 낱말 · 사전에 없는 낱말 꼴을 새로 만들었다.
+AUTH_WORD_SECRETS = ["Bearer SuperSecretPassword", "Basic HunterTwoPassword", "Bearer MySecretToken", "Bearer abcdefghijkl",
+                     "Bearer Correcthorsebattery.staple", "Bearer Football", "Bearer sunshine", "Basic Hunterpassword",
+                     "Bearer Abcdefgh", "Bearer LetMeInPlease", "Basic Pa-ss-word", "BEARER SUPERSECRET", "Bearer TokenAuth"]
 BASIC_SECRETS = [("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"), ("Basic d29uOmh1bnRlcjI=", "d29uOmh1bnRlcjI="),
                  ("Bearer abc.def.ghi-123", "abc.def.ghi-123"), ("Bearer AbCdEfGhIjKl", "AbCdEfGhIjKl"),
                  ("Bearer " + _A[:30], _A[:30])]
@@ -1545,6 +1697,12 @@ class SecretEdges(HookBase):
             self.assertEqual(onboard.hide_secrets(text), text)
         for text, frag in BASIC_SECRETS:
             self.assertNotIn(frag, onboard.hide_secrets(text), text)
+
+    def test_basic_or_bearer_before_a_word_outside_the_title_words_is_hidden(self):
+        """반증 ①: 「Bearer SuperSecretPassword」처럼 대문자로 시작하는 낱말 꼴 비밀값이 안 가려졌다. 사전에 든 제목 낱말만 살린다."""
+        for text in AUTH_WORD_SECRETS:
+            out = onboard.hide_secrets(text)
+            self.assertEqual(out, text.split(" ")[0] + " " + onboard.HIDDEN, (text, out))
 
     def test_a_card_saved_by_an_old_version_is_hidden_again_before_it_shows(self):
         """mig.py 꼴: 옛 판이 안 가린 후보를 연결 기억에 두고 답 없이 지나감 → 새 판 다음 세션에 다시 보일 때 가린다(카드 · 연결 기억 ·
