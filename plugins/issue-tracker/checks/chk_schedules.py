@@ -518,5 +518,47 @@ class BrokenPart(Base):
             self.assertEqual(h.returncode, 0, (ev, h.stderr))
 
 
+class Feed(Base):
+    def feed(self, *args):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
+        env.update({"ISSUE_TRACKER_NOW": T0.isoformat(), "ISSUE_TRACKER_DESKTOP_DIR": ""})
+        p = subprocess.run([PY, "-I", "-B", FEED, "--data", self.data, "--root", self.tmp, "--today", "2026-12-01"] + list(args),
+                           capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)
+
+    def test_schedules_ride_in_meta_and_change_the_sig(self):
+        first = self.feed()
+        self.assertEqual(first["meta"]["schedules"]["rows"], [])
+        S().note(self.data, {"title": "팀장에게 회의 자료 DM", "when": "2026-12-02 08:00", "via": "Slack 예약 발송(aside)"},
+                 env={}, proj="x", at=T0)
+        same = self.feed("--if-changed", first["meta"]["sig"])
+        self.assertNotIn("same", same)                       # 예약이 바뀌면 지문도 바뀐다
+        self.assertEqual(same["meta"]["schedules"]["rows"][0]["title"], "팀장에게 회의 자료 DM")
+        again = self.feed("--if-changed", same["meta"]["sig"])
+        self.assertEqual(again.get("same"), True)
+        text = json.dumps(same, ensure_ascii=False, sort_keys=True)
+        self.assertEqual(text.index('"sig": "'), text.index('"sig": "%s"' % same["meta"]["sig"]))   # 첫 "sig" 가 meta.sig
+
+    def test_view_of_a_hundred_rows_is_quick(self):
+        s = S()
+        for i in range(100):
+            create(self.data, "id%04d" % i, "[점검] 반복 예약 %d번 빌드 확인" % i, "*/30 * * * *", sid="sess-%d" % (i % 7), pid=0)
+        t = time.time()
+        v = s.view(self.data, at=T0, env={"ISSUE_TRACKER_DESKTOP_DIR": ""}, _start=DEAD)
+        self.assertEqual(len(v["rows"]), 100)
+        self.assertLess(time.time() - t, 1.0)
+
+
+class WindowPage(unittest.TestCase):
+    def test_page_has_a_separate_schedule_section_without_buttons(self):
+        src = read(os.path.join(PLUGIN, "window", "issue_window.html"))
+        self.assertIn("wsched", src)
+        self.assertIn("drawSched", src)
+        block = src[src.index("⟦예약 칸 시작⟧"):src.index("⟦예약 칸 끝⟧")]
+        self.assertNotIn("<button", block)              # 보기만: 끄기·지우기 단추 없음
+        self.assertNotIn("'button'", block)
+
+
 if __name__ == "__main__":
     unittest.main()

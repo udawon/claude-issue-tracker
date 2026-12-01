@@ -10,7 +10,10 @@
   ③ --root(신호가 아직 없을 때 · 지금 PMCC 창이 주는 값)
 폴더 → 연결 기억(connections.json) → 연결 대상 읽기 → 한 규칙 판정 → 나무 자료.
 연결 기억이 없는 폴더: 경로를 알면(③) 주인 표시(PM·Mindshare)만 찾아보고, 아니면 플러그인 기록(그 폴더 이름).
-meta 에 덧붙는 칸: source{kind,label,folder_name,key,pinned,following} · tabs[{key,name,current,pinned}]
+meta 에 덧붙는 칸: source{kind,label,folder_name,key,pinned,following} · tabs[{key,name,current,pinned}] ·
+  schedules{rows,alerts,counts} — 「예약」 칸(lib/schedules · 보이는 폴더와 상관없이 모든 예약 · 지금 폴더 것이 앞). 예약 칸 계산 결과
+  (살아 있나·다음 시각 글)가 바뀌면 지문도 바뀐다. 칸 안에 "sig" 열쇠를 두지 않는다 — 창이 JSON 의 첫 "sig" 를 지문으로 읽는다.
+  예약 칸이 깨지면 schedules 만 null(이슈 나무는 그대로).
 """
 from __future__ import annotations
 
@@ -139,8 +142,22 @@ def tabs(sel: dict) -> list:
     return out
 
 
-def full_sig(sel: dict, today: str) -> str:
+def schedules_view(data: str, name, env):
+    """→ 예약 칸(sig 를 뺀 것)과 그 지문. 깨지면 (None, "x")."""
+    try:
+        lib = os.path.dirname(_HERE)
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import schedules                  # 늦은 import — 예약 칸이 깨져도 이슈 나무는 그린다
+        v = schedules.view(data, env=env, proj=name)
+        return {"rows": v["rows"], "alerts": v["alerts"], "counts": v["counts"]}, v["sig"]
+    except Exception:  # noqa: BLE001
+        return None, "x"
+
+
+def full_sig(sel: dict, today: str, extra: str = "") -> str:
     h = hashlib.sha1()
+    h.update(extra.encode("utf-8"))
     h.update(json.dumps([sel["key"], sel["pinned"], [t.get("key") for t in sel["recent"] if isinstance(t, dict)]],
                         ensure_ascii=False).encode("utf-8"))
     h.update(source_sig(sel["src"], today).encode("utf-8"))
@@ -182,13 +199,15 @@ def main(argv=None, env=None) -> int:
     data = a.data or registry.resolve_data_dir(env)
     today = a.today or dt.date.today().isoformat()
     sel = resolve(data, a.state, a.root, env)
-    sig = full_sig(sel, today)
+    sched, sched_sig = schedules_view(data, sel["name"], env)
+    sig = full_sig(sel, today, sched_sig)
     if a.if_changed and a.if_changed == sig:
         _emit(json.dumps({"same": True, "sig": sig}), a.out)
         return 0
     extra = {"folder_name": sel["name"], "key": sel["key"], "pinned": sel["pinned"], "following": sel["following"]}
     p = payload_for(sel["src"], today, os.path.join(data, "codes"), sig=sig, extra_meta=extra)
     p["meta"]["tabs"] = tabs(sel)
+    p["meta"]["schedules"] = sched
     _emit(json.dumps(p, ensure_ascii=False, sort_keys=True), a.out)
     return 0
 
