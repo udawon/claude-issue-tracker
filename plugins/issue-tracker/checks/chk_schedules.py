@@ -560,5 +560,18 @@ class WindowPage(unittest.TestCase):
         self.assertNotIn("'button'", block)
 
 
+# ─── 원본에 합치며 더한 것(PM 판정 2026-12-01 ①②③) ──────────────────────────
+NUDGE_TOOL = "mcp__plugin_issue-tracker_tracker__schedule_note"
+
+
+class NudgeWording(Base):
+    def test_outside_nudge_asks_to_note_even_after_the_result_comes_later(self):
+        """③ aside 는 결과를 나중에 로그로 읽는다 — 일깨움 때 Claude 가 결과를 몰라도 확인한 뒤에라도 적게(2단계 발견 4)."""
+        n = S().post_tool(self.data, {"tool_name": "Bash", "tool_input": {"command": 'aside "팀장 DM 예약 걸어줘"'}},
+                          env={}, at=T0, pid=0)
+        self.assertIn("확인한 뒤에라도", n or "")
+        self.assertIn(NUDGE_TOOL, n)
+
+
 if __name__ == "__main__":
     unittest.main()

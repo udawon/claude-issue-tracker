@@ -475,8 +475,11 @@ OUTSIDE_TOOLS = re.compile(r"\b(aside|osascript|sendmail|mail|gmail|slack[\w-]*)
 MAC_REG = re.compile(r"(?:^|[\s;&|(])(?:sudo\s+)?launchctl\s+(load|bootstrap|submit|enable)\b|(?:^|[\s;&|(])crontab\s+(?!-l\b|-r\b)(-e\b|-\s|\S+)")
 MAC_LABEL = (re.compile(r"LaunchAgents/([A-Za-z0-9._@-]+)\.plist"), re.compile(r"gui/\S+?/([A-Za-z0-9._@-]+)"),
              re.compile(r"launchctl\s+submit\s+-l\s+([A-Za-z0-9._@-]+)"))
+# 「확인한 뒤에라도」: aside 처럼 결과를 나중에(로그 파일로) 읽는 도구는 이 말이 닿을 때 Claude 가 아직 결과를 모른다
+# (2026-12-01 격리 실측 5회차: 결과를 못 본 채 끝나 적지 않음) → 확인한 뒤에 적어도 되게 한다
 NUDGE = ("이슈 추적기: 방금 Claude Code 밖에서 나중에 실행되는 일(예약 발송·알림·정기 작업)을 건 것으로 보입니다. 그렇다면 "
          "%sschedule_note 로 무엇을(제목 한 줄)·언제(when)·어떤 길로(via)·어느 이슈 때문인지(issue) 한 번 적어 주세요. "
+         "예약이 걸렸는지 지금 모르면 결과를 확인한 뒤에라도 한 번 적어 주세요(이미 적었으면 다시 적지 않습니다). "
          "이슈 창 「예약」 칸에서 그 예약을 잊지 않게 보여 줍니다. 예약이 아니었으면 이 말은 무시하세요." % OWN_PREFIX)
 
 
