@@ -11,6 +11,7 @@ import json
 import os
 import re
 
+import bigtree
 import judge as J
 import registry
 
@@ -175,6 +176,7 @@ def build(records: list, today: str, source: dict, sig: str, warnings=None, code
         "meta": {
             "schema": 1, "as_of": today, "sig": sig, "generator": "issue-tracker/lib/connect/feed.py",
             "source": source,
+            "big_tree": bigtree.BIG_TREE,     # 큰 나무 기준(정본 bigtree.BIG_TREE 한 곳 · 창은 이 값만 읽는다)
             "thresholds": {J.ST_RUN: "0~%d일" % J.RUN_MAX_DAYS,
                            J.ST_FADING: "%d~%d일" % (J.RUN_MAX_DAYS + 1, J.FADING_MAX_DAYS),
                            J.ST_GONE: "%d일부터" % (J.FADING_MAX_DAYS + 1)},

@@ -21,6 +21,7 @@ import time
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
+import bigtree as BT  # noqa: E402
 import judge as J  # noqa: E402
 import payload as PL  # noqa: E402
 import registry  # noqa: E402
@@ -152,12 +153,39 @@ def groups(data_dir, today, only_key=None, skip_quiet=False):
         except Exception:  # noqa: BLE001 — 한 곳이 깨져도 나머지는 보인다
             out.append(g)
             continue
-        for t in p["trees"]:
-            for n in t["nodes"]:
-                if n["state"] != J.ST_DONE:
-                    g["items"].append(n)
+        fill_items(g, p)
         out.append(g)
     return out
+
+
+def fill_items(g, p):
+    """열린 이슈(g["items"] · 첫 줄 알림·머리 수가 읽음 · 그대로)와 큰 나무 보기 조각(g["big"] · 보기에서만 씀)을 채운다.
+    잊힌 이슈가 든 큰 나무(메인 포함 이슈가 bigtree.BIG_TREE 보다 많음 · bigtree.folds_list)는 이슈 창과 같은 규칙 함수(bigtree)로: 같은 상태 더미는 보기에서 한 줄 ·
+    잊힌 것이 있으면 「잊힌 N · X 밑 a · …」 한 줄(2026-12-02 원님 결정 「추천 조합」을 창이 못 뜨는 화면의 글 목록에도).
+    큰 나무 조각이 깨져도 목록은 지금처럼 다 나온다."""
+    g.setdefault("items", [])
+    g["big"] = {"strips": [], "piles": [], "hidden": set()}
+    for t in p["trees"]:
+        for n in t["nodes"]:
+            if n["state"] != J.ST_DONE:
+                g["items"].append(n)
+        if not BT.folds_list(len(t["nodes"]), sum(1 for n in t["nodes"] if n["state"] in BT.FORGOTTEN)):
+            continue
+        try:
+            P = BT.prep(t["nodes"])
+            sp = BT.strip(P, P["root"]["id"], BT.group_kids(P, P["root"]["id"], True), code_of=lambda c: c or "")
+            if sp["total"]:
+                g["big"]["strips"].append("%s 아래 %s" % (t["nodes"][0].get("code") or "", BT.strip_text(sp)))
+            piles, hidden = BT.hidden_by_piles(P)
+            g["big"]["hidden"] |= hidden
+            for parent, it in piles:
+                if it["state"] == J.ST_DONE:
+                    continue
+                days = it["dmax"] if it["dmax"] is not None else 0
+                g["big"]["piles"].append({"pile": True, "state": it["state"], "days": days, "depth": parent.get("depth", 0) + 1,
+                                          "_text": "%s 밑 %s · 한 줄로 묶음" % (parent.get("code") or parent["id"], BT.summary(it))})
+        except Exception:  # noqa: BLE001
+            continue
 
 
 def _stamp_text(at):
@@ -236,9 +264,17 @@ def _label(n):
 
 def block(g, show_all=False):
     lines = [_head(g)]
-    items = sorted(g["items"], key=_order)
+    big = g.get("big") or {}
+    lines.extend("  " + s for s in big.get("strips") or [])
+    items = g["items"]
+    if not show_all and big.get("piles"):          # 큰 나무 같은 상태 더미는 한 줄로(「모두」면 다 편다)
+        items = [n for n in items if n.get("id") not in big["hidden"]] + big["piles"]
+    items = sorted(items, key=_order)
     shown = items if show_all else items[:LIST_LIMIT]
     for n in shown:
+        if n.get("pile"):
+            lines.append("  %s%s" % ("  " * min(n.get("depth") or 0, 2), n["_text"]))
+            continue
         lines.append("  %s%s  %s" % ("  " * min(n.get("depth") or 0, 2), _label(n), _title(n) if n.get("code") else n["title"]))
     if len(items) > len(shown):
         lines.append("  외 %d개 (/issue-tracker:issues all 로 전부)" % (len(items) - len(shown)))

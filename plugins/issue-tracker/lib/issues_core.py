@@ -1766,6 +1766,37 @@ def _others_line(db, states, proj, hint):
     return "다른 폴더: 진행 중인 이슈 %d%s · 모두 보기: %s" % (len(rest), "".join(" · " + x for x in parts), hint)
 
 
+def _bigtree():
+    """큰 나무 규칙(lib/connect/bigtree · 이슈 창과 같은 규칙 함수). 이 파일은 connect 를 늘 올리지 않으므로 쓸 때만 올린다."""
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "connect")
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import bigtree
+    return bigtree
+
+
+def _big_lines(db, c, states, B):
+    """큰 나무 한 장 → 글 줄(이슈 창 목록의 처음 모습과 같은 규칙 · bigtree.list_lines):
+    메인 · 잊힘 한 줄 · 같은 상태 형제는 한 줄 · 잊힘이 든 가지는 열고 나머지 가지는 「아래 N」."""
+    by_id = {_iid(it): it for it, _ in c["sub"]}
+    P = B.prep([_node(db, it, d, states[it["n"]], c["idx"]) for it, d in c["sub"]])
+    out = []
+    for ln in B.list_lines(P):
+        d = ln["depth"]
+        pad = "  " * d + ("└ " if d else "")
+        if ln["kind"] in ("main", "node"):
+            it = by_id[ln["n"]["id"]]
+            text = _line(it, d, states[it["n"]])
+            if ln.get("more") and not ln.get("open"):
+                text += "  (아래 %d)" % ln["more"]
+            out.append(text)
+        elif ln["kind"] == "strip":
+            out.append(pad + B.strip_text(ln["strip"]))
+        else:
+            out.append(pad + B.summary(ln["it"]))
+    return out
+
+
 def text_view(db, at, show_all=False, budget=30, proj=None, others_hint="/issue-tracker:issues all"):
     states, cards, finished = _cards(db, at, proj)
     others = _others_line(db, states, proj, others_hint) if proj else None
@@ -1777,8 +1808,17 @@ def text_view(db, at, show_all=False, budget=30, proj=None, others_hint="/issue-
     out = ["이슈 추적기 · %s 기준 · 진행 중인 이슈 %d%s" % (local_date(at), n_open, "".join(" · " + x for x in parts))]
     if not cards:
         out.append("진행 중인 이슈가 없습니다.")
-    body = []
+    body, folded = [], False
+    B = None if show_all else _bigtree()
     for c in cards:
+        # 큰 나무(이슈가 bigtree.BIG_TREE 보다 많음)는 이슈 창과 같은 규칙으로 묶는다(2026-12-02 결정 「추천 조합」 · 「모두」면 다 편다)
+        if B is not None and B.folds_list(len(c["nums"]), len(c["forgotten"])):
+            try:
+                body.append(_big_lines(db, c, states, B))
+                folded = True
+                continue
+            except Exception:  # noqa: BLE001 — 묶다가 깨지면 지금처럼 다 보인다
+                pass
         body.append([_line(it, d, states[it["n"]]) for it, d in c["sub"]])
     total = sum(len(x) for x in body)
     if not show_all and total > budget:      # 넘치면 잊힘 없는 나무부터(아래·덜 최근부터) 한 줄로 접는다
@@ -1793,6 +1833,8 @@ def text_view(db, at, show_all=False, budget=30, proj=None, others_hint="/issue-
             body[i] = [body[i][0] + "  (" + " · ".join("%s %d" % kv for kv in cnt.items()) + " 접힘)"]
     for b in body:
         out.extend(b)
+    if folded:
+        out.append("이슈가 많은 메인 이슈는 같은 상태 이슈를 한 줄로 묶었습니다 · 전부 보기: " + others_hint)
     if finished:
         shown = finished if show_all else finished[:5]
         out.append("끝난 메인 이슈 %d개%s" % (len(finished), "" if show_all or len(finished) <= 5 else " · 최근 5개 (--all 로 전부)"))
