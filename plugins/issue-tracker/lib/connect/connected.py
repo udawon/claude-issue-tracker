@@ -161,7 +161,7 @@ def groups(data_dir, today, only_key=None, skip_quiet=False):
 def fill_items(g, p):
     """열린 이슈(g["items"] · 첫 줄 알림·머리 수가 읽음 · 그대로)와 큰 나무 보기 조각(g["big"] · 보기에서만 씀)을 채운다.
     잊힌 이슈가 든 큰 나무(메인 포함 이슈가 bigtree.BIG_TREE 보다 많음 · bigtree.folds_list)는 이슈 창과 같은 규칙 함수(bigtree)로: 같은 상태 더미는 보기에서 한 줄 ·
-    잊힌 것이 있으면 「잊힌 N · X 밑 a · …」 한 줄(2026-12-02 원님 결정 「추천 조합」을 창이 못 뜨는 화면의 글 목록에도).
+    잊힌 것이 있으면 「X 메인에 잊혀진 a · 잊혀져가는 b: X-3 포함 58 · …」 한 줄(2026-12-02 결정 「추천 조합」을 창이 못 뜨는 화면의 글 목록에도).
     큰 나무 조각이 깨져도 목록은 지금처럼 다 나온다."""
     g.setdefault("items", [])
     g["big"] = {"strips": [], "piles": [], "hidden": set()}
@@ -175,7 +175,7 @@ def fill_items(g, p):
             P = BT.prep(t["nodes"])
             sp = BT.strip(P, P["root"]["id"], BT.group_kids(P, P["root"]["id"], True), code_of=lambda c: c or "")
             if sp["total"]:
-                g["big"]["strips"].append("%s 아래 %s" % (t["nodes"][0].get("code") or "", BT.strip_text(sp)))
+                g["big"]["strips"].append("%s 메인에 %s" % (t["nodes"][0].get("code") or "", BT.strip_text(sp)))
             piles, hidden = BT.hidden_by_piles(P)
             g["big"]["hidden"] |= hidden
             for parent, it in piles:
@@ -183,7 +183,7 @@ def fill_items(g, p):
                     continue
                 days = it["dmax"] if it["dmax"] is not None else 0
                 g["big"]["piles"].append({"pile": True, "state": it["state"], "days": days, "depth": parent.get("depth", 0) + 1,
-                                          "_text": "%s 밑 %s · 한 줄로 묶음" % (parent.get("code") or parent["id"], BT.summary(it))})
+                                          "_text": "%s 아래 %s · 같은 상태라 한 줄로" % (parent.get("code") or parent["id"], BT.summary(it))})
         except Exception:  # noqa: BLE001
             continue
 

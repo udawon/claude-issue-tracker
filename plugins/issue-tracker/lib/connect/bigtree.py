@@ -5,7 +5,7 @@
        - 끝남·진행·보류·파일 없음은 그 아래까지 모두 같은 상태인 것끼리 상태별로 한 묶음(「끝남 24」)
        - 잊혀져가는·잊혀진은 아래가 없는 잎만 상태별로 한 묶음(「잊혀져가는 57」) — 잊힌 가지는 이름을 남긴다
        - 묶음 자리는 첫 형제 자리 · 한 건뿐이면 묶지 않는다
-  ② 잊힘 띠(strip): 「잊힌 86 · A-3 밑 57 · A-4 밑 22 · A-5 밑 4」 — 개수와 자리를 글자로(많은 순)
+  ② 잊힘 띠(strip): 「잊혀져가는 86: A-3 포함 58 · A-4 포함 23 · A-5 포함 5」 — 개수와 자리를 글자로(많은 순 · 조각 합 = 앞 수)
 작은 나무는 지금처럼 다 펼친다(잊힌 이슈는 접지 않는다 · 큰 나무에서만 잊힌 잎을 묶는다).
 목록은 큰 나무 가운데 잊힌 이슈가 든 것만 묶는다(folds_list) — 잊힘 없는 큰 나무는 지금처럼 한 줄로 접힌다.
 
@@ -127,13 +127,6 @@ def item_forg(P: dict, it: dict) -> int:
     return P["info"][it["n"]["id"]]["forg"]
 
 
-def _below(P, it):
-    if it["kind"] == "bundle":
-        return item_forg(P, it)
-    n = it["n"]
-    return P["info"][n["id"]]["forg"] - (1 if n.get("state") in FORGOTTEN else 0)
-
-
 def bundle_text(it: dict, long: bool = False) -> str:
     """「잊혀져가는 57」 · long 이면 잊힌 묶음에 날수(「 · 8일」 · 「 · 8~12일」)."""
     s = "%s %d" % (it["state"], len(it["members"]))
@@ -143,35 +136,47 @@ def bundle_text(it: dict, long: bool = False) -> str:
 
 
 def strip(P: dict, focus_id: str, items: list, code_of=code_text) -> dict:
-    """잊힘 띠 → {"total": 그 가지(자기 포함)의 잊힌 수, "gone": 잊혀진이 있나,
-    "parts": [{"kind":"node","id","text"} | {"kind":"bundle","key","text"}] (아래 잊힌 수가 많은 순 · 같으면 원래 차례)}.
-    마디 조각 = 「번호 밑 N」(그 이슈 밑의 잊힌 수 · 그 이슈 자신만 잊혔으면 번호만) · 묶음 조각 = 「잊혀져가는 57」."""
+    """잊힘 띠 → {"total": 그 이슈(자기 포함)와 그 아래의 잊혀진·잊혀져가는 수, "gone": 잊혀진이 있나, "gone_n", "fade_n",
+    "parts": [{"kind":"self"|"node"|"bundle", "id"|"key", "n", "text"}]}.
+    조각 수(n)를 다 더하면 total 이다(검증 2026-12-02: 「밑」만 세어 가지 자신만큼 합이 모자랐다 · 잊힌 메인이 띠에서 빠졌다).
+      self   지금 이슈 자신이 잊힘 → 「번호」(n 1 · 맨 앞 · 누를 곳 아님)
+      node   바로 아래 이슈 X: X 는 안 잊힘 → 「X 밑 N」 · X 도 잊힘 → 「X 포함 N」(X 와 그 밑 합) · X 혼자 잊힘 → 「X」
+      bundle 바로 아래 같은 상태 형제 → 「바로 밑 잊혀진 25」
+    self 다음은 n 이 큰 순(같으면 원래 차례). 낱말: 「밑 N」 = 잊혀진·잊혀져가는 수 · 「아래 N」 = 전체 이슈 수(이름표·목록)."""
     info = P["info"][focus_id]
     total = info["forg"]
     gone_n = info["all"].get(GONE, 0)
-    gone = gone_n > 0
-    rows = [(i, it) for i, it in enumerate(items) if item_forg(P, it) > 0]
-    rows.sort(key=lambda x: (-_below(P, x[1]), x[0]))
+    me = P["by_id"][focus_id]
     parts = []
-    for _, it in rows:
+    if me.get("state") in FORGOTTEN:
+        parts.append({"kind": "self", "id": focus_id, "n": 1, "text": code_of(me.get("code") or focus_id)})
+    rows = [(i, it, item_forg(P, it)) for i, it in enumerate(items)]
+    rows = sorted((r for r in rows if r[2] > 0), key=lambda r: (-r[2], r[0]))
+    for _, it, k in rows:
         if it["kind"] == "bundle":
-            parts.append({"kind": "bundle", "key": it["key"], "text": bundle_text(it)})
-        else:
-            k = _below(P, it)
-            code = code_of(it["n"].get("code") or it["n"]["id"])
-            parts.append({"kind": "node", "id": it["n"]["id"], "text": code + (" 밑 %d" % k if k else "")})
-    return {"total": total, "gone": gone, "gone_n": gone_n, "fade_n": total - gone_n, "parts": parts}
+            parts.append({"kind": "bundle", "key": it["key"], "n": k, "text": "바로 밑 %s %d" % (it["state"], k)})
+            continue
+        n = it["n"]
+        code = code_of(n.get("code") or n["id"])
+        own = n.get("state") in FORGOTTEN
+        text = code if own and k == 1 else "%s %s %d" % (code, "포함" if own else "밑", k)
+        parts.append({"kind": "node", "id": n["id"], "n": k, "text": text})
+    return {"total": total, "gone": gone_n > 0, "gone_n": gone_n, "fade_n": total - gone_n, "parts": parts}
+
+
+def count_text(sp: dict) -> str:
+    """잊힌 수 글: 「잊혀진 3 · 잊혀져가는 83」(0 인 쪽은 뺌 · 창 띠 머리 · 바닥줄 · 모아 보기와 같은 꼴)."""
+    return " · ".join(([GONE + " %d" % sp["gone_n"]] if sp["gone_n"] else []) +
+                      (["잊혀져가는 %d" % sp["fade_n"]] if sp["fade_n"] else []))
 
 
 def strip_text(sp: dict) -> str:
-    """띠 한 줄 글(글 목록용): 「잊혀진 3 · 잊혀져가는 83: A-3 밑 57 · A-4 밑 22」.
-    창 띠는 「잊힌 86」 한 덩이(시안 문구)지만, 글 목록은 팀원 화면 글 규칙(「잊힌」 대신 잊혀진·잊혀져가는)을 따라 둘로 나눠 센다."""
-    counts = ([GONE + " %d" % sp["gone_n"]] if sp["gone_n"] else []) + (["잊혀져가는 %d" % sp["fade_n"]] if sp["fade_n"] else [])
-    return " · ".join(counts) + ": " + " · ".join(p["text"] for p in sp["parts"])
+    """띠 한 줄 글(글 목록용): 「잊혀진 3 · 잊혀져가는 83: A-3 포함 58 · A-4 밑 22 · 바로 밑 잊혀진 3」(창 띠와 같은 글)."""
+    return count_text(sp) + ": " + " · ".join(p["text"] for p in sp["parts"])
 
 
 def summary(it: dict) -> str:
-    """묶음 한 줄 글(글 목록용): 「잊혀져가는 57건 · 8일(한 줄로 묶음)」 · 그 아래까지 더 있으면 「끝남 24건(그 아래까지 62)」."""
+    """묶음 한 줄 글(글 목록용): 「잊혀져가는 57건 · 8일」 · 그 아래까지 더 있으면 「끝남 24건(그 아래까지 62)」."""
     s = "%s %d건" % (it["state"], len(it["members"]))
     if it["state"] in FORGOTTEN and it.get("dmin") is not None:
         s += " · %s일" % (it["dmin"] if it["dmin"] == it["dmax"] else "%d~%d" % (it["dmin"], it["dmax"]))

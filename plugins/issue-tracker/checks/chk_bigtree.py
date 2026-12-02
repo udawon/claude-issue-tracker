@@ -19,7 +19,11 @@
                      잊힘 없는 큰 나무는 목록에서 지금처럼 한 줄로 접힌다(방사형은 큰 나무면 늘 한 단계씩)
   StripFit           띠가 폭에 안 들어가면 뒤 조각을 「외 k」로(앞 조각 = 잊힌 수가 많은 자리)
   TextList           글 목록(창이 못 뜨는 화면 · 앱 일반 대화): 같은 규칙 함수로 큰 나무만 — 같은 상태 더미는 한 줄 ·
-                     잊힘 한 줄 · 「모두」는 다 편다 · 작은 나무는 지금 그대로
+                     잊힘 한 줄 · 「모두」는 다 편다 · 작은 나무는 지금 그대로 · Claude 가 읽는 목록(model_list)은 빠짐없이
+  ForgottenMainCounted · StripPresses · OnlyToggle · NewDataKeepsPlace · Fits340 · WordsOneForm · DerivedMarkFromNewMain
+                     실제 창 화면(맥 웹 보기 · 창은 안 띄움)에 자료를 넣고 눌러 본다: 잊힌 메인이 띠·명단·바닥줄·목록에서 같은 수(검증 A) ·
+                     띠 조각 · 「외 N」 펼치기 · 목록 띠 · 잊힌 것만 · 새 자료 때 명단·목록 스크롤 · 340 폭 잘림 없음(검증 C·D) ·
+                     수는 「잊혀진 a · 잊혀져가는 b」 한 꼴 · 출처로 만든 메인의 「(X에서 파생)」
 """
 from __future__ import annotations
 
@@ -59,8 +63,8 @@ def canon_groups(groups):
 
 
 def canon_strip(sp):
-    return {"total": sp["total"], "gone": sp["gone"],
-            "parts": [[p["kind"], p.get("id") or p.get("key"), p["text"]] for p in sp["parts"]]}
+    return {"total": sp["total"], "gone": sp["gone"], "gone_n": sp["gone_n"], "fade_n": sp["fade_n"],
+            "parts": [[p["kind"], p.get("id") or p.get("key"), p["n"], p["text"]] for p in sp["parts"]]}
 
 
 def canon_lines(lines):
@@ -92,7 +96,8 @@ function mdl(nodes, lim) { return model({meta: (lim === null ? null : {big_tree:
 function cg(gs) { return gs.map(function (it) { if (it.kind === 'node') return 'n:' + it.n.id;
   return 'b:' + it.state + ':' + it.members.map(function (m) { return m.id; }).join(',') + ':' + it.size + ':' +
     (it.dmin === null ? '-' : it.dmin) + ':' + (it.dmax === null ? '-' : it.dmax); }); }
-function cs(sp) { return {total: sp.total, gone: sp.gone, parts: sp.parts.map(function (p) { return [p.kind, p.id || p.key, p.text]; })}; }
+function cs(sp) { return {total: sp.total, gone: sp.gone, gone_n: sp.gone_n, fade_n: sp.fade_n,
+  parts: sp.parts.map(function (p) { return [p.kind, p.id || p.key, p.n, p.text]; })}; }
 function cl(L) { return L.map(function (ln) { var k = ln.kind;
   if (k === 'main') return 'main:' + ln.n.id + '@0';
   if (k === 'strip') return 'strip@' + ln.depth;
@@ -200,7 +205,7 @@ class RuleTable(unittest.TestCase):
         B = bt()
         P = B.prep(F.BIG_CASES[0]["nodes"])
         top = B.group_kids(P, "R", True)
-        self.assertEqual(B.strip_text(B.strip(P, "R", top)), "잊혀진 2 · 잊혀져가는 7: R-4 밑 4 · 잊혀져가는 2 · R-8 밑 1 · R-7")
+        self.assertEqual(B.strip_text(B.strip(P, "R", top)), "잊혀진 2 · 잊혀져가는 7: R-4 포함 5 · 바로 밑 잊혀져가는 2 · R-7 · R-8 밑 1")
         pile = [it for it in B.group_kids(P, "R-4", True) if it["kind"] == "bundle"][0]
         self.assertEqual(B.summary(pile), "잊혀져가는 4건 · 8~12일")
         done = [it for it in top if it["kind"] == "bundle" and it["state"] == "끝남"][0]
@@ -290,8 +295,8 @@ class BigListLines(_JS):
 
     def test_moving_to_another_project_forgets_what_was_opened(self):
         src = F.read(HTML_FILE)
-        self.assertIn("bOpen:{},nOpen:{}", src.split("function freshFold")[1].split("\n")[0])
-        self.assertIn("focus:null,pile:null,only:false", src.split("function freshRadial")[1].split("\n")[0])
+        self.assertIn("bOpen:{},nOpen:{},sOpen:{}", src.split("function freshFold")[1].split("\n")[0])
+        self.assertIn("focus:null,pile:null,only:false,sOpen:false", src.split("function freshRadial")[1].split("\n")[0])
 
 
 class DrillLayout(_JS):
@@ -379,13 +384,13 @@ class Wiring(unittest.TestCase):
         self.assertIn("self.lGoto(spx.dataset.root", self.src)
 
     def test_opening_another_tree_starts_at_its_main(self):
-        self.assertIn("this.rs.focus=null;this.rs.pile=null;this.render(true,r?{from:r}:null);",
+        self.assertIn("this.rs.focus=null;this.rs.pile=null;this.rs.sOpen=false;this.render(true,r?{from:r}:null);",
                       self.part("Sticky.prototype.openTree", "\n"))
 
 
 class StripFit(_JS):
     def test_tail_pieces_turn_into_others_when_too_wide(self):
-        parts = [{"text": "GX-45 밑 57"}, {"text": "GX-46 밑 22"}, {"text": "GX-47 밑 4"}]
+        parts = [{"text": "GX-45 포함 58"}, {"text": "GX-46 포함 23"}, {"text": "GX-47 포함 5"}]
         got = self.js("stripfit", {"parts": parts, "widths": [400, 200, 120, 60, 10]})
         self.assertEqual(got[0], 3)
         self.assertTrue(got[0] >= got[1] >= got[2] >= got[3] >= got[4])
@@ -418,7 +423,7 @@ class TextList(unittest.TestCase):
         db = big_store()
         out = ic.text_view(db, T(20))
         lines = out.splitlines()
-        self.assertTrue(any("잊혀진 46: A-1 밑 45" in l for l in lines), out)
+        self.assertTrue(any("잊혀진 46: A-1 포함 46" in l for l in lines), out)
         self.assertTrue(any("잊혀진 45건 · 19일" in l for l in lines), out)
         self.assertFalse(any("지어낸 잎 1" in l for l in lines), "더미 잎은 한 줄로")
         self.assertTrue(any("A-2" in l and "아래 4" in l for l in lines), "잊힘 없는 가지는 「아래 N」 한 줄")
@@ -442,6 +447,18 @@ class TextList(unittest.TestCase):
             self.assertIn("작은 잎 %d" % (i + 1), out)
         self.assertNotIn("잊혀진 11:", out)
 
+    def test_claude_list_keeps_every_issue(self):
+        """Claude 가 읽는 목록(model_list)은 큰 메인도 묶지 않고 빠짐없이 한 줄씩(사람이 보는 글 목록만 묶는다 · 검증 2026-12-02)."""
+        import issues_core as ic
+        db = big_store()
+        want = sorted(it["code"] for it in db["issues"].values())
+        for show_all in (False, True):
+            out = ic.model_list(db, T(20), show_all=show_all)
+            lines = out.splitlines()
+            self.assertEqual(len(lines), len(want), show_all)
+            self.assertEqual(sorted(l.split()[0] for l in lines), want, show_all)
+            self.assertNotIn("한 줄로", out)
+
     def test_connected_list_folds_piles_of_a_big_tree_only(self):
         import connected as CN
         import payload as PL
@@ -461,8 +478,8 @@ class TextList(unittest.TestCase):
              "items": [], "stamp": None, "missing": False, "why": None}
         CN.fill_items(g, p)
         out = "\n".join(CN.block(g))
-        self.assertIn("잊혀져가는 54: GX-45 밑 40 · GX-46 밑 12", out)
-        self.assertIn("잊혀져가는 40건 · 12일", out)
+        self.assertIn("GX 메인에 잊혀져가는 54: GX-45 포함 41 · GX-46 포함 13", out)
+        self.assertIn("GX-45 아래 잊혀져가는 40건 · 12일 · 같은 상태라 한 줄로", out)   # 「아래」 = 전체 수 · 「밑」 = 잊힌 수(검증 5)
         self.assertIsNone(re.search(r"지어낸 잎 GX-4[56]-\d+(\n|$)", out), "더미 잎은 한 줄로")
         for i in range(3):
             self.assertIn("지어낸 작은 잎 %d" % (i + 1), out)       # 작은 나무는 그대로
@@ -473,3 +490,367 @@ class TextList(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ── 실제 창 화면으로 눌러 보기(맥 기본 웹 보기 WKWebView · 창은 띄우지 않음) ─────────────────────────────
+# 이슈 창과 같은 웹 엔진에 window/issue_window.html 을 불러, 자료를 넣고 실제로 누른 뒤 화면을 읽는다. 창(NSWindow)을 만들지 않아
+# 화면에 아무것도 안 뜬다. 검증 2026-12-02: 누르는 동작(띠 조각 · 목록 띠 · 잊힌 것만 · 새 자료 때 명단 스크롤)을 글자로만 지켜
+# 변이 4건이 살아남았다 → 이제 실제로 눌러 본다. 웹 보기를 못 여는 곳(화면 없는 세션 등)이면 건너뛴다(그 까닭을 적음).
+WK_RUNNER = r'''
+ObjC.import('Cocoa');
+ObjC.import('WebKit');
+function run(argv) {
+  var html = argv[0], jsf = argv[1], w = +argv[2], h = +argv[3];
+  var js = ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError($(jsf), $.NSUTF8StringEncoding, null));
+  var web = $.WKWebView.alloc.initWithFrameConfiguration($.NSMakeRect(0, 0, w, h), $.WKWebViewConfiguration.alloc.init);
+  var url = $.NSURL.fileURLWithPath($(html));
+  web.loadFileURLAllowingReadAccessToURL(url, url.URLByDeletingLastPathComponent);
+  function spin() { $.NSRunLoop.currentRunLoop.runModeBeforeDate($.NSDefaultRunLoopMode, $.NSDate.dateWithTimeIntervalSinceNow(0.02)); }
+  var t0 = Date.now();
+  while (web.loading && Date.now() - t0 < 15000) spin();
+  var out = null, done = false;
+  web.evaluateJavaScriptCompletionHandler($(js), function (r, e) {
+    out = (e && !e.isNil()) ? JSON.stringify({wkerror: ObjC.unwrap(e.localizedDescription)}) : ObjC.unwrap(r); done = true; });
+  t0 = Date.now();
+  while (!done && Date.now() - t0 < 30000) spin();
+  return done ? String(out) : JSON.stringify({wkerror: 'timeout'});
+}
+'''
+
+WK_PRELUDE = r'''
+(function () { try {
+var W = PMCC._t.W, R = {};
+function q(s) { return W.root.querySelector(s); }
+function qa(s) { return [].slice.call(W.root.querySelectorAll(s)); }
+function txt(e) { return (e && e.textContent || '').replace(/\s+/g, ' ').trim(); }
+function click(s) { var e = typeof s === 'string' ? q(s) : s; if (!e) throw new Error('없음 ' + s);
+  if (e.namespaceURI === 'http://www.w3.org/2000/svg') e.dispatchEvent(new MouseEvent('click', {bubbles: true})); else e.click(); }
+function inside(e, box) { var r = e.getBoundingClientRect(), b = box.getBoundingClientRect();
+  return r.width > 0 && r.left >= b.left - 0.5 && r.right <= b.right + 0.5 && r.top >= b.top - 0.5 && r.bottom <= b.bottom + 0.5; }
+function clipped(e) { return e.scrollWidth - e.clientWidth > 1; }
+function refresh() { var T = JSON.parse(JSON.stringify(W.T)); T.meta.sig = (T.meta.sig || '') + '+'; W.setData(T); }
+PMCC.setOptions({rm: true});
+W.setData(DATA);
+%s
+return JSON.stringify(R);
+} catch (x) { return JSON.stringify({jserror: String(x && x.stack || x)}); } })()
+'''
+
+
+def _wn(i, parent, depth, state, days=None, title=None, **kw):
+    d = {"id": i, "code": i, "title": title or ("지어낸 이슈 " + i + " 화면 문구 정리"), "state": state, "depth": depth,
+         "parent": parent, "days": days if days is not None else {"잊혀져가는": 8, "잊혀진": 20}.get(state, 1),
+         "status": "open", "since": "2026-11-20", "since_basis": "마지막 활동", "last_activity": "2026-11-20", "link_kind": None}
+    d.update(kw)
+    return d
+
+
+def wk_payload(*trees):
+    ns = [n for t in trees for n in t]
+    meta = {"schema": 1, "as_of": "2026-12-02", "sig": "s", "generator": "시험", "big_tree": bt().BIG_TREE,
+            "source": {"kind": "mindshare_ledger", "label": "시험 장부", "key": "k", "folder_name": "시험"},
+            "counts": {"open": sum(1 for n in ns if n["state"] != "끝남")}, "warnings": [], "warnings_short": [], "thresholds": {}}
+    return {"meta": meta, "trees": [{"nodes": t, "root": t[0]["id"], "code": t[0]["code"], "size": len(t)} for t in trees],
+            "finished_trees": []}
+
+
+def wk_big():
+    """지어낸 큰 메인 X(193건): 끝남 24(몇은 아래까지 끝남) · 진행 가지 X-41(아래 72) · 잊혀져가는 가지 X-45·46·47(잎 57·22·4) · 진행 X-49."""
+    t = [_wn("X", None, 0, "진행", 1, "지어낸 아주 긴 큰 메인 이슈 제목 화면별 개선과 문구 정리와 배포 확인 모음")]   # 긴 제목 = 실제 메인처럼(검증 D 는 긴 제목에서 남)
+    for i in range(1, 25):
+        t.append(_wn("X-%d" % i, "X", 1, "끝남"))
+        if i % 6 == 0:
+            t += [_wn("X-%d-%d" % (i, j), "X-%d" % i, 2, "끝남") for j in (1, 2)]
+    t.append(_wn("X-41", "X", 1, "진행", 1, "로그인 뒤 화면 정리"))
+    t += [_wn("X-41-%d" % i, "X-41", 2, "끝남" if i % 3 else "진행") for i in range(1, 73)]
+    for b, n in (("X-45", 57), ("X-46", 22), ("X-47", 4)):
+        t.append(_wn(b, "X", 1, "잊혀져가는", 8, "옛 확인거리 모음 " + b))
+        t += [_wn("%s-%d" % (b, i), b, 2, "잊혀져가는", 8) for i in range(1, n + 1)]
+    t.append(_wn("X-49", "X", 1, "진행", 0, "배포 반영 확인"))
+    return t
+
+
+def wk_many():
+    """지어낸 가지 많은 메인 R(61건): 진행 가지 12개 · 가지마다 잊혀져가는 잎 2 · 끝난 잎 2 → 띠 조각 12개(340 폭에 다 안 들어감)."""
+    t = [_wn("R", None, 0, "진행", 1, "지어낸 가지 많은 메인")]
+    for i in range(1, 13):
+        b = "BR-%02d" % i
+        t.append(_wn(b, "R", 1, "진행", 1, "지어낸 가지 " + b))
+        t += [_wn("%s-f%d" % (b, j), b, 2, "잊혀져가는", 9) for j in (1, 2)] + [_wn("%s-d%d" % (b, j), b, 2, "끝남") for j in (1, 2)]
+    return t
+
+
+def wk_pile():
+    """지어낸 큰 메인 P(59건): 바로 아래 잊혀진 잎 25(한 묶음) · 진행 가지 P-B(끝남 30 · 잊혀져가는 잎 2)."""
+    t = [_wn("P", None, 0, "진행", 1, "지어낸 묶음 있는 메인")] + [_wn("P-%d" % i, "P", 1, "잊혀진", 20) for i in range(1, 26)]
+    t.append(_wn("P-B", "P", 1, "진행", 1, "지어낸 진행 가지"))
+    t += [_wn("P-B-%d" % i, "P-B", 2, "끝남") for i in range(1, 31)] + [_wn("P-B-f%d" % i, "P-B", 2, "잊혀져가는", 9) for i in (1, 2)]
+    return t
+
+
+def wk_small():
+    return [_wn("S", None, 0, "진행", 1, "지어낸 작은 메인"), _wn("S-1", "S", 1, "진행"), _wn("S-2", "S", 1, "잊혀진", 16)]
+
+
+@unittest.skipUnless(os.path.exists(OSASCRIPT), "맥 기본 JavaScript(osascript)가 없는 기계")
+class _WK(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = F.tmpdir("it-bigtree-wk-")
+        cls.runner = os.path.join(cls.tmp, "wk.js")
+        with open(cls.runner, "w", encoding="utf-8") as fh:
+            fh.write(WK_RUNNER)
+        probe = cls.wk_raw(wk_payload(wk_small()), "R.ok = typeof W.setData === 'function';")
+        if probe.get("wkerror") or not probe.get("ok"):
+            raise unittest.SkipTest("웹 보기(WKWebView)를 열 수 없는 곳: %s" % probe)
+
+    @classmethod
+    def wk_raw(cls, data, body, view="list", size=(340, 472)):
+        js = os.path.join(cls.tmp, "case.js")
+        with open(js, "w", encoding="utf-8") as fh:
+            fh.write("var DATA = %s;\n" % json.dumps(data, ensure_ascii=False))
+            fh.write(WK_PRELUDE % ("W.setView(%s, false);\n" % json.dumps(view) + body))
+        r = subprocess.run([OSASCRIPT, "-l", "JavaScript", cls.runner, HTML_FILE, js, str(size[0]), str(size[1])],
+                           capture_output=True, text=True, timeout=120)
+        if r.returncode != 0:
+            return {"wkerror": r.stderr.strip()[:300]}
+        return json.loads(r.stdout.strip() or "{}")
+
+    def wk(self, data, body, view="list", size=(340, 472)):
+        o = self.wk_raw(data, body, view, size)
+        self.assertNotIn("jserror", o, o.get("jserror"))
+        self.assertNotIn("wkerror", o, o.get("wkerror"))
+        return o
+
+
+class ForgottenMainCounted(_WK):
+    """검증 A(크리티컬): 잊힌 메인의 아래가 모두 끝났으면 띠가 「잊힌 이슈가 없습니다」라 했고, 모두 잊혔으면 메인 1건이 띠에서 빠졌다.
+    띠 · 명단 · 바닥줄 · 목록이 같은 수를 말해야 한다."""
+    COUNT = r'''
+function look() {
+  var rows = qa('.pr'), forgRows = rows.filter(function (li) { return /s-(fade|gone)/.test(li.className); }).length;
+  return {strip: W.strip.hidden ? null : txt(W.strip), foot: txt(W.fl), pile: W.body.classList.contains('pile'),
+          self: (q('.pr.pself') || {dataset: {}}).dataset.id || null, selfGone: !!q('.pr.pself.s-gone'), forgRows: forgRows};
+}
+R.radial = look();
+W.setView('list', false);
+R.list = {strip: txt(q('li.k-strip')), main: txt(q('li.k-main'))};
+'''
+
+    def main_with(self, kid_state):
+        t = [_wn("M", None, 0, "잊혀진", 20, "지어낸 잊힌 메인")] + [_wn("M-%d" % i, "M", 1, kid_state) for i in range(1, 56)]
+        return wk_payload(t)
+
+    def test_forgotten_main_over_finished_kids_is_not_reported_as_none(self):
+        o = self.wk(self.main_with("끝남"), self.COUNT, view="radial")
+        r = o["radial"]
+        self.assertNotIn("없습니다", r["strip"])
+        self.assertIn("잊혀진 1", r["strip"])
+        self.assertTrue(r["strip"].endswith("M"), r["strip"])           # 자기 조각 = 메인 번호
+        self.assertEqual((r["self"], r["selfGone"], r["forgRows"]), ("M", True, 1))
+        self.assertIn("잊혀진 1", r["foot"])
+        self.assertIn("잊혀진 1", o["list"]["strip"])
+
+    def test_forgotten_main_over_forgotten_kids_counts_the_main_too(self):
+        o = self.wk(self.main_with("잊혀진"), self.COUNT, view="radial")
+        r = o["radial"]
+        self.assertIn("잊혀진 56", r["strip"])
+        self.assertEqual(r["forgRows"], 56)
+        self.assertIn("잊혀진 56", r["foot"])
+        self.assertIn("바로 밑 잊혀진 55", r["strip"])
+        self.assertIn("잊혀진 56", o["list"]["strip"])
+
+
+class StripPresses(_WK):
+    def test_radial_piece_goes_to_that_branch(self):
+        o = self.wk(wk_payload(wk_big()), r'''
+click(".wstrip .sp[data-id='X-46']");
+R.focus = W.rs.focus; R.pile = W.body.classList.contains('pile'); R.self = q('.pr.pself').dataset.id; R.rows = qa('.pr').length;
+R.strip = txt(W.strip);
+click(".wtool button[data-t='back']"); R.back = W.rs.focus;
+click(".wstrip .sp[data-act='goto']"); R.first = W.rs.focus;
+''', view="radial")
+        self.assertEqual((o["focus"], o["pile"], o["self"], o["rows"]), ("X-46", True, "X-46", 23))
+        self.assertIn("잊혀져가는 23", o["strip"])
+        self.assertIn("바로 밑 잊혀져가는 22", o["strip"])
+        self.assertEqual(o["back"], "X")
+        self.assertEqual(o["first"], "X-45")                             # 가장 많은 자리가 맨 앞
+
+    def test_others_open_the_rest_and_close_again(self):
+        o = self.wk(wk_payload(wk_many()), r'''
+var mo = q('.wstrip .smore'); R.more = txt(mo); R.moreIn = inside(mo, W.strip); R.shown0 = qa('.wstrip .sp[data-act]').length;
+click(mo); R.open = W.strip.classList.contains('open'); R.shown1 = qa('.wstrip .sp[data-act]').length; R.fold = txt(q('.wstrip .smore'));
+R.allIn = qa('.wstrip .sp, .wstrip .stk, .wstrip .smore').every(function (e) { return inside(e, W.strip); });
+click('.wstrip .smore'); R.closed = !W.strip.classList.contains('open'); R.shown2 = qa('.wstrip .sp[data-act]').length;
+click('.wstrip .smore'); click(qa('.wstrip .sp[data-act]').pop()); R.afterGo = W.strip.classList.contains('open'); R.goFocus = W.rs.focus;
+click(".wtool button[data-t='back']"); click('.wstrip .smore'); R.reopened = W.strip.classList.contains('open');
+W.openTree(0, null); R.afterTree = W.strip.classList.contains('open');
+''', view="radial")
+        self.assertRegex(o["more"], r"^외 \d+$")
+        self.assertTrue(o["moreIn"])
+        self.assertEqual(o["shown1"], 12)
+        self.assertLess(o["shown0"], 12)
+        self.assertEqual(int(o["more"].split()[1]), 12 - o["shown0"])
+        self.assertTrue(o["open"] and o["allIn"] and o["closed"])
+        self.assertEqual(o["fold"], "접기")
+        self.assertEqual(o["shown2"], o["shown0"])
+        self.assertEqual((o["goFocus"], o["afterGo"], o["reopened"], o["afterTree"]), ("BR-12", False, True, False))   # 다른 자리·다른 메인으로 가면 띠는 다시 접힘
+
+    def test_list_piece_opens_the_way_and_lights_the_row(self):
+        o = self.wk(wk_payload(wk_big()), r'''
+click(".tgn[data-id='X-46']");                                      // 사용자가 가지를 닫아 둠
+R.closed = !q("li[data-id='X-46-1']") && !q("li.k-bundle[data-key='b:X-46:잊혀져가는']");
+W.body.scrollTop = 0;
+click("li.k-strip .sp[data-id='X-46']");
+var row = q("li.hl"); R.hl = row ? row.dataset.id : null; R.inView = row ? inside(row, W.body) : false;
+R.reopened = q(".tgn[data-id='X-46']").getAttribute('aria-expanded');
+''')
+        self.assertTrue(o["closed"])
+        self.assertEqual((o["hl"], o["inView"], o["reopened"]), ("X-46", True, "true"))
+
+    def test_bundle_piece_opens_that_list(self):
+        o = self.wk(wk_payload(wk_pile()), r'''
+R.strip0 = txt(W.strip);
+click(".wstrip .sp[data-act='gopile']");
+R.pile = W.rs.pile; R.focus = W.rs.focus; R.isPile = W.body.classList.contains('pile'); R.rows = qa('.pr').length;
+R.head = txt(q('.ph')); R.strip1 = txt(W.strip);
+''', view="radial")
+        self.assertEqual(o["strip0"], "잊혀진 25잊혀져가는 2바로 밑 잊혀진 25·P-B 밑 2")
+        self.assertEqual((o["pile"], o["focus"], o["isPile"], o["rows"]), ("b:P:잊혀진", "P", True, 25))
+        self.assertEqual(o["strip1"], o["strip0"])                     # 명단을 열어도 띠는 지금 이슈(P)와 그 아래 전체
+        self.assertIn("P 바로 아래 같은 상태 묶음", o["head"])
+
+    def test_goto_rule_opens_every_ancestor(self):
+        """목록 띠 조각은 지금 메인 바로 아래만 가리키지만, 여는 규칙(gotoOpen)은 더 깊은 이슈도 윗가지를 다 연다(규칙을 바로 부름)."""
+        o = self.wk(wk_payload(wk_big()), r'''
+var G = PMCC._t, tr = W.M.trees[0], st = G.freshFold(); st.nOpen['X-41'] = false;
+G.gotoOpen(st, tr, 'X-41-3', null); R.deep = [st.nOpen['X-41'], !!st.nOpen['X-41-3'], st.userFold.X, st.unfolded.X];
+var st2 = G.freshFold(); G.gotoOpen(st2, tr, null, 'b:X-46:잊혀져가는'); R.key = !!st2.bOpen['b:X-46:잊혀져가는'];
+''')
+        self.assertEqual(o["deep"], [True, False, 0, 1])
+        self.assertTrue(o["key"])
+
+    def test_list_others_open_the_rest(self):
+        o = self.wk(wk_payload(wk_many()), r'''
+var mo = q('li.k-strip .smore'); R.more = txt(mo); R.moreIn = inside(mo, q('li.k-strip'));
+W.body.scrollTop = 0; click(mo); R.shown = qa('li.k-strip .sp[data-act]').length; R.open = q('li.k-strip').classList.contains('open');
+''')
+        self.assertRegex(o["more"], r"^외 \d+$")
+        self.assertTrue(o["moreIn"])
+        self.assertEqual((o["shown"], o["open"]), (12, True))
+
+
+class OnlyToggle(_WK):
+    def test_only_hides_the_rest_and_all_brings_it_back(self):
+        o = self.wk(wk_payload(wk_big()), r'''
+R.before = qa('.nd[data-id]').map(function (g) { return g.dataset.id; }).sort();
+click(".seg2 button[data-t='only']");
+R.only = qa('.nd[data-id]').map(function (g) { return g.dataset.id; }).sort(); R.hid = txt(q('.wstrip .sth'));
+R.pressed = q(".seg2 button[data-t='only']").getAttribute('aria-pressed');
+click(".seg2 button[data-t='all']");
+R.after = qa('.nd[data-id]').map(function (g) { return g.dataset.id; }).sort();
+''', view="radial")
+        self.assertIn("X-49", o["before"])
+        self.assertEqual(o["only"], ["X", "X-45", "X-46", "X-47"])
+        self.assertEqual((o["hid"], o["pressed"]), ("나머지 3 숨김", "true"))
+        self.assertEqual(o["after"], o["before"])
+
+
+class NewDataKeepsPlace(_WK):
+    def test_pile_scroll_survives_new_data(self):
+        o = self.wk(wk_payload(wk_big()), r'''
+click(".wstrip .sp[data-id='X-45']"); W.body.scrollTop = 300; R.before = W.body.scrollTop;
+refresh(); R.after = W.body.scrollTop; R.pile = W.body.classList.contains('pile'); R.focus = W.rs.focus;
+''', view="radial")
+        self.assertGreater(o["before"], 250)
+        self.assertEqual((o["after"], o["pile"], o["focus"]), (o["before"], True, "X-45"))
+
+    def test_list_presses_keep_the_scroll(self):
+        o = self.wk(wk_payload(wk_big()), r'''
+W.body.scrollTop = 120; var top = W.body.scrollTop;
+click("li.k-bundle[data-key='b:X-46:잊혀져가는'] .rb"); R.afterOpen = W.body.scrollTop - top;
+R.opened = !!q("li[data-id='X-46-1']");
+refresh(); R.afterData = W.body.scrollTop - top; R.still = !!q("li[data-id='X-46-1']");
+''')
+        self.assertEqual((o["afterOpen"], o["opened"], o["afterData"], o["still"]), (0, True, 0, True))
+
+
+class Fits340(_WK):
+    """검증 D: 340 폭 큰 메인 맨 위에서 「모아 보기」 단추 글자가 잘렸다 · 검증 C: 좁으면 「외 N」 숫자가 「외 …」로 잘렸다."""
+    def test_back_button_and_strip_are_not_clipped(self):
+        t2 = wk_many()
+        body = r'''
+function look(name) { var bk = q('.wtool .tbk');
+  R[name] = {back: bk ? txt(bk) : null, backClipped: bk ? clipped(bk) : null, backIn: bk ? inside(bk, W.tool) : null,
+    parts: qa('.wstrip .stk, .wstrip .smore, .wstrip .sth').map(function (e) { return [txt(e), inside(e, W.strip), clipped(e)]; }),
+    stpClipped: q('.wstrip .stp') ? clipped(q('.wstrip .stp')) : false, more: txt(q('.wstrip .smore'))}; }
+click(qa('.cl').filter(function (c) { return /X/.test(c.textContent); })[0]); look('x');
+click(".wtool button[data-t='back']");
+click(qa('.cl').filter(function (c) { return /BR|가지 많은/.test(c.textContent); })[0]); look('many');
+'''
+        o = self.wk(wk_payload(wk_big(), t2, wk_small()), body, view="radial")
+        for k in ("x", "many"):
+            r = o[k]
+            self.assertEqual(r["back"], "모아 보기", k)
+            self.assertFalse(r["backClipped"], k)
+            self.assertTrue(r["backIn"], k)
+            self.assertFalse(r["stpClipped"], k)
+            for text, inn, clip in r["parts"]:
+                self.assertTrue(inn and not clip, (k, text))
+        self.assertRegex(o["many"]["more"], r"^외 \d+$")
+
+    def test_footer_counts_are_not_clipped(self):
+        """바닥줄이 「잊혀진 a · 잊혀져가는 b」 두 수를 적어 길어졌다 — 수가 커지거나 알림이 붙어도 잘리지 않고 줄을 바꾼다."""
+        o = self.wk(wk_payload(wk_big(), wk_many(), wk_small()), r'''
+var T = JSON.parse(JSON.stringify(W.T)); T.meta.counts.open = 14730; T.meta.sig += 'x';
+T.meta.warnings = ['지어낸 알림 하나'];T.meta.warnings_short = ['지어낸 알림'];
+for (var i = 0; i < 1200; i++) T.trees[2].nodes.push({id: 'S-x' + i, code: 'S-x' + i, title: 't', state: i % 2 ? '잊혀진' : '잊혀져가는',
+  depth: 1, parent: 'S', days: 20, status: 'open'});
+W.setData(T); R.fl = [txt(W.fl), W.fl.scrollWidth - W.fl.clientWidth, W.fl.scrollHeight - W.fl.clientHeight, inside(W.fl, W.foot)];
+''', view="radial")
+        text, wover, hover, inn = o["fl"]
+        self.assertIn("잊혀진 601 · 잊혀져가는 710", text)
+        self.assertEqual((wover <= 1, hover <= 1, inn), (True, True, True), o["fl"])
+
+
+class WordsOneForm(_WK):
+    """낱말 한 꼴(검증 6): 띠 · 바닥줄 · 모아 보기 칸 · 위 줄이 「잊혀진 a · 잊혀져가는 b」로 같다 · 「잊힌 N」 「잊힘 N」이 화면에 없다."""
+    def test_counts_use_state_words(self):
+        o = self.wk(wk_payload(wk_big(), wk_small()), r'''
+R.grid = txt(W.body); R.tool = txt(W.tool); R.foot = txt(W.fl);
+click(qa('.cl').filter(function (c) { return /X/.test(c.textContent); })[0]); R.strip = txt(W.strip);
+W.setView('list', false); R.list = txt(q('li.k-strip'));
+''', view="radial")
+        import re as _re
+        for k in ("grid", "tool", "foot", "strip", "list"):
+            self.assertIsNone(_re.search(r"잊힌 \d|잊힘 \d|잊힌 이슈", o[k]), (k, o[k]))
+        self.assertIn("잊혀진 1 · 잊혀져가는 86", o["foot"])
+        self.assertIn("잊혀진 1", o["grid"])
+        self.assertIn("잊혀져가는 86", o["grid"])
+        self.assertIn("잊혀진·잊혀져가는 이슈가 든 메인 2개가 앞", o["tool"])
+        self.assertTrue(o["strip"].startswith("잊혀져가는 86"), o["strip"])
+        self.assertIn("X-45 포함 58", o["strip"])
+        self.assertTrue(o["list"].startswith("잊혀져가는 86"), o["list"])
+
+
+class DerivedMarkFromNewMain(_WK):
+    """출처(from)로 만든 새 메인의 「(X에서 파생)」이 창에 보인다 — 큰 메인 목록 · 작은 메인 목록 둘 다."""
+    def test_mark_shows_in_window(self):
+        import feed
+        import issues_core as ic
+        d = F.tmpdir("it-bigtree-from-", self)
+        db = ic.empty_db()
+        old, _ = ic.new_issue(db, "지어낸 끝난 일", T(1))
+        ic.update_issue(db, old["code"], T(1), status=ic.ST_DONE)
+        big, _ = ic.new_issue(db, "지어낸 후속 큰 일", T(20), src=old["code"])
+        for i in range(52):
+            ic.new_issue(db, "지어낸 잎 %d" % (i + 1), T(1 if i < 30 else 20), parent=big["code"])
+        small, _ = ic.new_issue(db, "지어낸 후속 작은 일", T(20), src=old["code"])
+        with open(os.path.join(d, "issues.json"), "w", encoding="utf-8") as fh:
+            json.dump(db, fh, ensure_ascii=False)
+        p = feed.payload_for({"kind": "plugin_store", "cfg": {"data_dir": d}}, "2026-11-20", d)
+        mark = "(%s에서 파생)" % old["code"]
+        o = self.wk(p, r'''
+R.rows = qa('li.k-main').map(function (li) { return txt(li); });
+''')
+        self.assertEqual(sum(1 for r in o["rows"] if mark in r), 2, o["rows"])

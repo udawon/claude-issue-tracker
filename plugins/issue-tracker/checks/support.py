@@ -250,6 +250,7 @@ DERIVED_CASES = [
 # 규칙 정본 lib/connect/bigtree.py(group_kids · strip)와 이슈 창(window/issue_window.html ⟦배치 판단⟧ groupKids · stripOf)이
 # 같은 답을 내야 한다. 두 쪽 시험(chk_bigtree)이 이 표 하나를 함께 읽는다. 지어낸 번호·제목만.
 # 묶음 칸 = "b:<상태>:<형제 id 쉼표>:<그 아래까지 수>:<가장 짧은 날>:<가장 긴 날>"(날 모름 = -) · 마디 칸 = "n:<id>"
+# 띠 조각 = [종류(self·node·bundle), id 또는 묶음 열쇠, 수, 글] · 조각 수의 합 = total(지금 이슈 자신이 잊혔으면 self 1 포함)
 def _bn(i, parent, state, days=None, code=None):
     return {"id": i, "code": code or i, "title": "지어낸 " + i, "parent": parent, "state": state, "days": days}
 
@@ -266,11 +267,12 @@ BIG_CASES = [
                 "R-4": ["b:잊혀져가는:R-4-1,R-4-2,R-4-3,R-4-4:4:8:12", "n:R-4-5"],
                 "R-8": ["n:R-8-1"], "R-2": ["b:끝남:R-2-1,R-2-2:2:-:-"]},
      "groups_no_leaf": {"R": ["b:진행:R-1,R-9:2:1:2", "b:끝남:R-2,R-3:4:-:-", "n:R-4", "n:R-5", "n:R-6", "n:R-7", "n:R-8"]},
-     "strip": {"R": {"total": 9, "gone": True,
-                     "parts": [["node", "R-4", "R-4 밑 4"], ["bundle", "b:R:잊혀져가는", "잊혀져가는 2"], ["node", "R-8", "R-8 밑 1"],
-                               ["node", "R-7", "R-7"]]},
-               "R-4": {"total": 5, "gone": False, "parts": [["bundle", "b:R-4:잊혀져가는", "잊혀져가는 4"]]},
-               "R-2": {"total": 0, "gone": False, "parts": []}}},
+     "strip": {"R": {"total": 9, "gone": True, "gone_n": 2, "fade_n": 7,
+                     "parts": [["node", "R-4", 5, "R-4 포함 5"], ["bundle", "b:R:잊혀져가는", 2, "바로 밑 잊혀져가는 2"],
+                               ["node", "R-7", 1, "R-7"], ["node", "R-8", 1, "R-8 밑 1"]]},
+               "R-4": {"total": 5, "gone": False, "gone_n": 0, "fade_n": 5,
+                       "parts": [["self", "R-4", 1, "R-4"], ["bundle", "b:R-4:잊혀져가는", 4, "바로 밑 잊혀져가는 4"]]},
+               "R-2": {"total": 0, "gone": False, "gone_n": 0, "fade_n": 0, "parts": []}}},
     {"name": "보류·파일 없음·섞인 가지 · 날 모르는 잊힌 잎 · 새 이름은 짧게",
      "nodes": [_bn("IT-1", None, "진행", 0, "ISS-261201-main-work"), _bn("IT-2", "IT-1", "보류", 2),
                _bn("IT-3", "IT-1", "보류", 3), _bn("IT-4", "IT-1", "보류", 1), _bn("IT-5", "IT-4", "진행", 1),
@@ -279,7 +281,16 @@ BIG_CASES = [
                _bn("IT-10", "IT-9", "잊혀진", 16)],
      "groups": {"IT-1": ["b:보류:IT-2,IT-3:2:2:3", "n:IT-4", "n:IT-6", "b:잊혀진:IT-7,IT-8:2:-:-", "n:IT-9"]},
      "groups_no_leaf": {"IT-1": ["b:보류:IT-2,IT-3:2:2:3", "n:IT-4", "n:IT-6", "n:IT-7", "n:IT-8", "n:IT-9"]},
-     "strip": {"IT-1": {"total": 3, "gone": True,
-                        "parts": [["bundle", "b:IT-1:잊혀진", "잊혀진 2"], ["node", "IT-9", "pay-fix 밑 1"]]},
-               "IT-9": {"total": 1, "gone": True, "parts": [["node", "IT-10", "IT-10"]]}}},
+     "strip": {"IT-1": {"total": 3, "gone": True, "gone_n": 3, "fade_n": 0,
+                        "parts": [["bundle", "b:IT-1:잊혀진", 2, "바로 밑 잊혀진 2"], ["node", "IT-9", 1, "pay-fix 밑 1"]]},
+               "IT-9": {"total": 1, "gone": True, "gone_n": 1, "fade_n": 0, "parts": [["node", "IT-10", 1, "IT-10"]]}}},
+    {"name": "잊힌 메인 · 아래는 모두 끝남(검증 A) · 메인과 아래가 모두 잊힘",
+     "nodes": [_bn("M", None, "잊혀진", 20)] + [_bn("M-%d" % i, "M", "끝남") for i in range(1, 6)] +
+              [_bn("Q", "M", "잊혀진", 20), _bn("Q-1", "Q", "잊혀진", 20), _bn("Q-2", "Q", "잊혀진", 21)],
+     "groups": {"M": ["b:끝남:M-1,M-2,M-3,M-4,M-5:5:-:-", "n:Q"], "Q": ["b:잊혀진:Q-1,Q-2:2:20:21"]},
+     "groups_no_leaf": {"Q": ["n:Q-1", "n:Q-2"]},
+     "strip": {"M": {"total": 4, "gone": True, "gone_n": 4, "fade_n": 0,
+                     "parts": [["self", "M", 1, "M"], ["node", "Q", 3, "Q 포함 3"]]},
+               "Q": {"total": 3, "gone": True, "gone_n": 3, "fade_n": 0,
+                     "parts": [["self", "Q", 1, "Q"], ["bundle", "b:Q:잊혀진", 2, "바로 밑 잊혀진 2"]]}}},
 ]
