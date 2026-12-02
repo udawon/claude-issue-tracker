@@ -411,12 +411,11 @@ class WindowData(unittest.TestCase):
         self.assertEqual([(n["code"], n["depth"]) for n in nodes], [("A", 0), ("A-1", 1), ("A-1-1", 2), ("A-2", 1)])
 
     def test_very_deep_chain_does_not_crash(self):
-        db = fresh()
-        ic.new_issue(db, "뿌리", T(1))
-        code = "A"
+        db = fresh()                                                         # 이 판 전에 만든 아주 깊은 나무(새로는 3단까지만 만든다)
+        up, _ = ic.new_issue(db, "뿌리", T(1))
         for i in range(1500):
-            it, _ = ic.new_issue(db, "깊이 %d" % i, T(1), parent=code)
-            code = it["code"]
+            it, _ = ic.new_issue(db, "깊이 %d" % i, T(1))
+            up = support.legacy_attach(db, it, up)
         tj = ic.tree_json(db, T(2))
         self.assertEqual(len(tj["trees"][0]["nodes"]), 1501)
         self.assertEqual(tj["trees"][0]["nodes"][-1]["depth"], 1500)
@@ -454,7 +453,7 @@ class WindowData(unittest.TestCase):
 class TerminalView(unittest.TestCase):
     def test_empty_store_explains_how_to_start(self):
         out = ic.text_view(fresh(), T(1))
-        self.assertIn("이슈로 만들어", out)
+        self.assertIn("일을 맡기면 알아서 이슈로 만듭니다", out)
         self.assertIn("/issue-tracker:new", out)
 
     def test_only_finished_trees_are_still_visible(self):
@@ -512,24 +511,27 @@ class Notices(unittest.TestCase):
         self.assertNotIn("비밀", ctx)
 
     def test_guide_mentions_rules(self):
+        """이슈 자동 정리 규칙(2026-12-02 결정 「만들고 나서 한 줄로 알리는걸로」 · 실험 1안 문구). 앞 판(묻고 만들기)에서 실측으로
+        얻은 교훈은 새 규칙에서도 지킨다: Claude 가 스스로 찾은 일은 만들지 않음(헛제안 v4 → 4단계 A5P 0/4) · 다른 대상은 새 메인(v9) ·
+        첫 턴 Skill 호출(5/20). 「범위가 더 넓어도 서브」(v1)는 골드 흐름 판정에 따라 「무엇에 관한 일인가」로 바뀌었다."""
         g = ic.guide_text("tell", tools="mcp")
-        for w in ("이슈로 만들어", "서브 이슈로 남길까요", "나중에", "사용자에게 바로 묻지", "issue_new"):
+        for w in ("issue_new", "나중에", "later=true", "사용자에게 바로 묻지", "만들기 전에 묻지 않는다", "알림 한 줄을 답 맨 끝에"):
             self.assertIn(w, g)
-        # 5단계: 헛제안(검증 v4) — 사용자가 꺼낸 일만 묻는다 · Claude 가 답에서 꺼낸 일은 묻지 않는다
-        self.assertIn("사용자가 꺼낸 일만", g)
-        self.assertIn("네가 답에서 꺼낸", g)
-        # 5단계: 지금 이슈와 상관없는 일은 서브가 아니라 별도 이슈(검증 v9)
-        self.assertIn("별도 이슈로 만들까요", g)
-        # 5단계 재실측 v1: 지금 이슈를 하다 생긴 일은 범위가 더 넓어도 서브(서명 템플릿이 별도로 갔다)
-        self.assertIn("지금 이슈를 하다가 생긴 일", g)
-        self.assertIn("범위가 더 넓어도", g)
-        # 5단계: 첫 턴 Skill 호출(검증 5/20) — 명령은 사용자용이라 부르지 않는다
+        self.assertNotIn("서브 이슈로 남길까요", g)                                  # 묻고 만들던 앞 판 문구는 없다
+        self.assertIn("네가 일하다 스스로 찾은 결함·검토거리·다음 단계. 이슈로 만들지 않고", g)
+        self.assertIn("지금 이슈와 대상·결과물이 다른 일 → 새 메인", g)
+        self.assertIn("「무엇에 관한 일인가」로 고른다", g)
+        self.assertIn("엑스트라 밑으로는 만들지 않는다", g)
+        self.assertIn("from=<끝난 이슈 번호>", g)
+        self.assertIn("「○○ 밑으로」 → issue_update(parent=○○)", g)
         self.assertIn("Skill", g)
         short = ic.reminder_text(fresh(), T(1), "p")
-        for w in ("사용자가 꺼낸 일만", "별도 이슈로 만들까요", "지금 이슈를 하다가 생긴 일"):
+        self.assertTrue(short.startswith(ic.short_text()), short[:60])
+        for w in ("묻지 않고 이슈로 만들고", "네가 찾은 것", "이 폴더(p)의 열린 이슈"):
             self.assertIn(w, short)
         self.assertIn("issue-tracker new", ic.guide_text("tell", tools="cli"))
         self.assertIn("바꿀까요", ic.guide_text("ask", tools="mcp"))
+        self.assertTrue(ic.reminder_text(fresh(), T(1), "p", full=True).startswith(g))
 
 
 class SameNameServers(unittest.TestCase):

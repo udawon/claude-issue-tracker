@@ -439,8 +439,10 @@ def discover(folder, env, owned_only=False, today=None):
 
 
 # ─── 글 ────────────────────────────────────────────────────────
-WAY = ("· 이슈 하나 = 한 가지 일입니다. 큰 일(메인 이슈) 아래에 그 일을 하다 생긴 일(서브 이슈)을, 서브에서 또 생긴 일을 "
-       "그 아래에 둡니다(몇 단이든 둘 수 있습니다).\n"
+WAY = ("· 이슈 하나 = 한 가지 일입니다. 큰 일(메인 이슈) 아래에 그 일의 부분(서브 이슈)을, 서브를 하다 생긴 일을 "
+       "그 아래에 한 단 더 둡니다. 이 추적기 기록은 이 3단까지 적고, 연결한 곳의 이슈는 그곳 단 수 그대로 보입니다.\n"
+       "· 이 추적기 기록에 적는 폴더에서는 맡기신 일을 Claude 가 알아서 이슈로 만들고 답 끝에 한 줄로 알립니다. "
+       "「이슈로 만들어」라고 하지 않아도 됩니다. 아니면 「지워」·「메인으로」·「○○ 밑으로」라고 하시면 됩니다.\n"
        "· 상태는 진행 · 보류 · 끝남 셋입니다. 보류에는 무엇을 기다리는지(날짜나 다른 이슈)를 함께 적습니다. "
        "그날이 오거나 그 일이 끝나면 다시 날을 셉니다.\n"
        "· 손대지 않은 지 8~14일이면 「잊혀져가는」, 15일부터 「잊혀진」으로 저절로 표시합니다. 이슈를 만들거나, 상태를 "
@@ -1030,8 +1032,8 @@ def connect(data_dir, folder, env, choice=None, now=None, make=None):
                       "(나중에 바꾸려면 /issue-tracker:connect)." % name)
     if pick.get("kind") == "plugin_store":
         registry.save_connection(data_dir, root, dict(base, kind="plugin_store", how="asked"))
-        return True, ("이슈 추적기: 이 폴더(%s)의 이슈는 이 컴퓨터의 이슈 추적기 기록에 적습니다. 「이슈로 만들어」라고 하면 만듭니다."
-                      % name)
+        return True, ("이슈 추적기: 이 폴더(%s)의 이슈는 이 컴퓨터의 이슈 추적기 기록에 적습니다. 맡기신 일은 Claude 가 알아서 "
+                      "이슈로 만들고 답 끝에 한 줄로 알립니다." % name)
     saved = registry.save_connection(data_dir, root, dict(base, kind=pick["kind"], cfg=pick.get("cfg") or {}, how="asked"))
     label = LABELS.get(pick["kind"], pick["kind"])
     text = ("이슈 추적기: 이 폴더(%s)를 「%s」(%s)와 이었습니다. 이제 이 폴더의 이슈는 그곳에서 읽습니다(읽기만). "

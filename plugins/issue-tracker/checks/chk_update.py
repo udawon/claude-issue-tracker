@@ -368,8 +368,9 @@ class HookBase(Layout):
         return o.get("systemMessage") or "", ((o.get("hookSpecificOutput") or {}).get("additionalContext") or "")
 
     def say(self, prompt, sid="s1", cwd=None, **kw):
+        """매 말 넣는 이 추적기 규칙 글(기본 자리 turn)은 빼고 돌려준다 — 이 파일은 새 판 카드·알림만 본다."""
         o = self.hook("UserPromptSubmit", {"session_id": sid, "prompt": prompt}, cwd=cwd, **kw)
-        return (o.get("hookSpecificOutput") or {}).get("additionalContext") or ""
+        return F.drop_turn_rule((o.get("hookSpecificOutput") or {}).get("additionalContext") or "")
 
     def fresh_seed(self):
         self.seed(bump(self.own))
@@ -550,7 +551,9 @@ class CardFlow(HookBase):
         self.assertNotIn("그 밖의 일은 하지 마세요", ctx)
         self.assertNotIn("로그인 화면도 봐줘", F.read(os.path.join(self.data(), "update.json")))   # 프롬프트는 안 남김
         self.assertIsNone(self.state().get("pending"))                                     # 답 자리를 안 연다
-        self.assertEqual(self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": "안녕"}), {})   # 한 번만
+        o3 = self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": "안녕"})            # 한 번만(이 추적기 매 말 규칙 글뿐)
+        self.assertNotIn("systemMessage", o3)
+        self.assertEqual(F.drop_turn_rule((o3.get("hookSpecificOutput") or {}).get("additionalContext")), "")
         self.assertNotIn(CARD, self.start(sid="s2")[0])                                    # 같은 날 다른 대화: 하루 한 번
         self.assertIn(ASK, self.start(sid="s3", ISSUE_TRACKER_NOW=NEXT)[0])                 # 다음 날 첫 새 대화: 카드로 묻는다
 
@@ -562,7 +565,9 @@ class CardFlow(HookBase):
             self.late_setup()
             o = self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": "src 폴더 정리 계획 세워줘"})
             self.assertIn(CARD, o.get("systemMessage") or "", said)
-            self.assertEqual(self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": said}), {}, said)
+            o2 = self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": said})        # 이 추적기 매 말 규칙 글만(기본 자리 turn)
+            self.assertNotIn("systemMessage", o2, said)
+            self.assertEqual(F.drop_turn_rule((o2.get("hookSpecificOutput") or {}).get("additionalContext")), "", said)
             st = self.state()
             self.assertEqual((st.get("consent"), st.get("declined"), st.get("pending")), (None, None, None), said)
             self.assertIsNone(self.pre("yes"), said)                                        # 받으려면 평소 승인 창

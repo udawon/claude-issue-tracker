@@ -197,6 +197,21 @@ def git_project(root, remote=None, issue_refs=False):
     return root
 
 
+def drop_turn_rule(ctx):
+    """훅이 매 말 넣는 이 추적기의 규칙 글(짧은 규칙 또는 전문 + 열린 나무 · 기본 자리 turn)을 뺀 나머지.
+    카드 · 새 판 알림처럼 다른 것을 보는 시험이 「그 밖에 아무것도 안 넣었다」를 따질 때 쓴다(규칙 글은 2026-12-02 부터 기본으로 매 말 들어간다)."""
+    import issues_core as ic
+    heads = (ic.short_text("mcp"), ic.short_text("cli"), ic.guide_text("tell", "mcp").splitlines()[0])
+    return "\n\n".join(p for p in (ctx or "").split("\n\n") if not p.startswith(heads))
+
+
+def legacy_attach(db, child, parent):
+    """이 판 전에 만든 깊은 나무 흉내: 지금 도구는 엑스트라(3단) 밑을 만들지 않으므로, 메인으로 만든 이슈의 부모 칸(pa)을 직접 잇는다.
+    저장 파일의 옛 깊은 나무가 바로 이 모양(부모 칸만 있음)이다. 4단 이상을 다루는 시험(읽기·닫기·옮기기·아주 깊은 사슬)이 쓴다."""
+    db["issues"][str(child["n"])]["pa"] = parent["n"]
+    return db["issues"][str(child["n"])]
+
+
 def pmcc_folder(root, team=True):
     if team:
         write(os.path.join(root, ".pmcc", "config.json"), "{}")

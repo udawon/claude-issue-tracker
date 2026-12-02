@@ -21,6 +21,7 @@ SERVER = os.path.join(PLUGIN, "mcp", "server.py")
 CLI = os.path.join(PLUGIN, "bin", "issue-tracker")
 PY = sys.executable
 NOW = "2026-11-20T03:00:00+00:00"
+RULE_HEAD = "[이슈 추적기 · 이슈 자동 정리]"     # 이슈 자동 정리 규칙 전문의 머리(lib/issues_core.guide_text)
 
 
 def base_env(data, **kw):
@@ -117,7 +118,8 @@ class HooksNeverBlock(unittest.TestCase):
         p = hook("SessionStart", {"session_id": "s1", "cwd": "/w/app", "source": "startup"}, self.data)
         self.assertEqual(p.returncode, 0)
         out = json.loads(p.stdout)
-        self.assertIn("이슈로 만들어", out.get("systemMessage", ""))
+        self.assertIn("알아서 이슈로 만들어", out.get("systemMessage", ""))                # 처음 안내(2026-12-02 자동 정리)
+        self.assertIn("「○○ 밑으로」", out.get("systemMessage", ""))
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.data, "issues.json")).st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(os.stat(self.data).st_mode), 0o700)
         p2 = hook("SessionStart", {"session_id": "s2", "cwd": "/w/app", "source": "startup"}, self.data)
@@ -131,7 +133,8 @@ class HooksNeverBlock(unittest.TestCase):
         self.assertIn("잊혀진", out["systemMessage"])
         ctx = out["hookSpecificOutput"]["additionalContext"]
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
-        self.assertIn("서브 이슈로 남길까요", ctx)
+        self.assertIn(RULE_HEAD, ctx)                                          # 자동 정리 규칙 전문(2026-12-02)
+        self.assertIn("[메인] ISS-", ctx)                                      # 열린 나무(단 이름 · 부모)
         self.assertIn("오래된 일", ctx)
 
     def test_guide_placement_switch(self):
@@ -139,11 +142,17 @@ class HooksNeverBlock(unittest.TestCase):
         p = hook("SessionStart", {"session_id": "s1", "cwd": self.tmp, "source": "startup"}, self.data,
                  ISSUE_TRACKER_GUIDE="turn")
         ctx = json.loads(p.stdout or "{}").get("hookSpecificOutput", {}).get("additionalContext", "")
-        self.assertNotIn("서브 이슈로 남길까요", ctx)
+        self.assertNotIn(RULE_HEAD, ctx)
+        self.assertIn("some-work", ctx)                                        # 규칙은 없어도 열린 나무는 준다
         p = hook("UserPromptSubmit", {"session_id": "s1", "prompt": "계속", "cwd": self.tmp}, self.data,
                  ISSUE_TRACKER_GUIDE="turn")
         ctx = json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("서브 이슈로 남길까요", ctx)
+        self.assertIn(RULE_HEAD, ctx)                                          # 세션 시작에 안 실으면 매 말에 전문
+        p = hook("UserPromptSubmit", {"session_id": "s1", "prompt": "계속", "cwd": self.tmp}, self.data,
+                 ISSUE_TRACKER_GUIDE="start,turn")
+        ctx = json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertNotIn(RULE_HEAD, ctx)                                       # 세션 시작에 실으면 매 말은 짧은 규칙
+        self.assertIn("묻지 않고 이슈로 만들고", ctx)
         p = hook("UserPromptSubmit", {"session_id": "s1", "prompt": "계속", "cwd": self.tmp}, self.data,
                  ISSUE_TRACKER_GUIDE="start")
         self.assertEqual(p.stdout.strip(), "")
@@ -185,7 +194,7 @@ class HooksNeverBlock(unittest.TestCase):
             self.assertEqual(p.stdout.strip(), "", prompt)
         p = hook("UserPromptSubmit", {"session_id": "s1", "prompt": "이어서 하자", "cwd": self.tmp}, self.data,
                  ISSUE_TRACKER_GUIDE="turn")
-        self.assertIn("사용자가 꺼낸 일만", p.stdout)
+        self.assertIn(RULE_HEAD, p.stdout)
 
     def test_compact_does_not_repeat_notice(self):
         cli(["new", "오래된 일", "--name", "old-work"], self.data, cwd=self.tmp, ISSUE_TRACKER_NOW="2026-11-01T03:00:00+00:00")
@@ -574,8 +583,10 @@ class ToolServer(unittest.TestCase):
     def test_instructions_switch(self):
         on = self.talk([self.init()], ISSUE_TRACKER_GUIDE="mcp")[0]["result"]
         off = self.talk([self.init()], ISSUE_TRACKER_GUIDE="turn")[0]["result"]
-        self.assertIn("서브 이슈로 남길까요", on.get("instructions", ""))
+        dflt = self.talk([self.init()])[0]["result"]
+        self.assertIn(RULE_HEAD, on.get("instructions", ""))
         self.assertNotIn("instructions", off)
+        self.assertNotIn("instructions", dflt)                                 # 기본(desc,start,turn)은 도구 설명 · 훅 자리
 
     def test_create_sub_close_flow(self):
         out = self.talk([self.init(),
@@ -585,8 +596,8 @@ class ToolServer(unittest.TestCase):
                          self.call(4, "issue_update", {"code": "aa-cs-reply", "status": "끝남", "subs": "detach"}),
                          self.call(5, "issue_list", {})])
         texts = {o["id"]: o["result"]["content"][0]["text"] for o in out if o["id"]}
-        self.assertRegex(texts[1], r"^\[ISS-\d{6}-aa-cs-reply\] ")
-        self.assertRegex(texts[2], r"^\[ISS-\d{6}-tone-fix\] ")         # 서브도 같은 꼴(계층은 부모 칸)
+        self.assertRegex(texts[1], r"^\[이슈\] 새 메인 ISS-\d{6}-aa-cs-reply 「AA 회사 CS 응대」")   # 만든 뒤 알림 한 줄
+        self.assertRegex(texts[2], r"^\[이슈\] 새 서브 ISS-\d{6}-tone-fix 「말투 보정」 ← 「AA 회사 CS 응대」 밑 · 보류")
         self.assertTrue(out[3]["result"]["isError"])
         self.assertIn("사용자에게 바로 묻지", texts[3])                   # 가를 표(2026-12-02 · 예전엔 ①②③ 고르기)
         self.assertIn("-tone-fix", texts[3])
@@ -623,7 +634,7 @@ class ToolServer(unittest.TestCase):
         text = out[0]["result"]["content"][0]["text"]
         kept = [f for f in os.listdir(self.data) if f.startswith("issues.json.broken")]
         self.assertEqual(len(kept), 1)
-        self.assertTrue(text.startswith("[ISS-"), text)
+        self.assertTrue(text.startswith("[이슈] 새 메인 ISS-"), text)
         self.assertIn(kept[0], text)
 
     def test_list_view_is_the_terminal_tree_for_this_folder(self):
@@ -643,7 +654,7 @@ class ToolServer(unittest.TestCase):
         self.assertTrue(by[8]["result"]["isError"] or "error" in by[8])
         self.assertTrue(by[9]["result"]["isError"])
         self.assertTrue(by[10]["result"]["isError"])
-        self.assertTrue(by[11]["result"]["content"][0]["text"].startswith("[ISS-"))
+        self.assertTrue(by[11]["result"]["content"][0]["text"].startswith("[이슈] 새 메인 ISS-"))
 
 
 class TerminalCommand(unittest.TestCase):
@@ -654,8 +665,8 @@ class TerminalCommand(unittest.TestCase):
         os.makedirs(self.cwd)
 
     def test_new_set_view_export(self):
-        self.assertRegex(cli(["new", "메인 일", "--name", "main-work"], self.data, cwd=self.cwd).stdout.split()[0],
-                         r"^\[ISS-\d{6}-main-work\]$")
+        self.assertRegex(cli(["new", "메인 일", "--name", "main-work"], self.data, cwd=self.cwd).stdout,
+                         r"^\[이슈\] 새 메인 ISS-\d{6}-main-work 「메인 일」")
         self.assertEqual(cli(["new", "서브 일", "--name", "sub-work", "--parent", "main-work", "--later"], self.data,
                              cwd=self.cwd).returncode, 0)
         p = cli(["set", "main-work", "--status", "끝남"], self.data, cwd=self.cwd)
@@ -672,7 +683,7 @@ class TerminalCommand(unittest.TestCase):
 
     def test_view_on_fresh_install_is_not_empty(self):
         out = cli(["view"], os.path.join(self.tmp, "never-made"), cwd=self.cwd).stdout
-        self.assertIn("이슈로 만들어", out)
+        self.assertIn("일을 맡기면 알아서 이슈로 만듭니다", out)
 
     def test_terminal_does_not_write_in_a_pm_folder(self):
         """Claude 가 Bash 로 이 명령을 부르면 도구를 막아도 같은 우회로가 된다 — PM 폴더에서는 new·set 을 거절한다(종료 2).

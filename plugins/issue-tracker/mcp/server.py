@@ -12,7 +12,9 @@ issue_window 는 맥 이슈 창을 띄운다(lib/window_launch · 이미 떠 있
 pmcc-core 의 PM 폴더와 다른 곳(PM 이슈 파일·Mindshare·md 폴더·할 일 파일·GitHub)에 연결된 폴더에서는 issue_new·issue_update 를
 거절한다(isError · 까닭 글 · lib/connect/registry.write_refusal). 사람이 /issue-tracker:new 로 불러도 같은 도구라 서버는 모델 호출과
 가를 수 없으므로 똑같이 거절한다. issue_list(보기)는 된다.
-ISSUE_TRACKER_GUIDE 에 mcp 가 있으면 initialize 답의 instructions 에 「파생 제안」 지시문을 싣는다(거절하는 폴더에서는 싣지 않는다).
+이슈 자동 정리 규칙(issues_core.guide_text): ISSUE_TRACKER_GUIDE 에 desc 가 있으면(기본) issue_new 도구 설명 끝에, mcp 가 있으면
+initialize 답의 instructions 에 싣는다. 거절하는 폴더(PM 폴더 · 다른 곳에 연결된 폴더)에서는 어디에도 싣지 않는다(만들 수 없는 곳에서
+「알아서 만들라」고 하지 않게). issue_new 는 만든 뒤 사용자에게 알릴 한 줄(issues_core.new_notice · 120자 안)을 돌려준다.
 ISSUE_TRACKER_DEBUG_DIR 가 있으면(시험 때만) 그 폴더에 쓰는 자리·플러그인 자리·폴더 이름·CLAUDE_PLUGIN_DATA 를 받았는지·환경 변수 이름(값 아님)을 한 줄 적는다.
 """
 import json
@@ -40,7 +42,9 @@ TOOLS = [
     {"name": "issue_new",
      "description": "이슈 하나를 만든다. 번호는 ISS-YYMMDD-<name> 으로 붙는다(이 컴퓨터 날짜 · 같은 날 같은 name 이면 끝에 -2). "
                     "parent 를 주면 그 이슈의 서브가 된다(서브의 서브 = 엑스트라 · 계층은 번호가 아니라 부모로 이어진다). "
-                    "later=true 면 보류(나중에)로 만든다. until=YYYY-MM-DD 면 그날까지 보류.",
+                    "메인·서브·엑스트라 3단까지만 만든다(엑스트라 밑은 거절 · 같은 서브 밑 형제 엑스트라로). "
+                    "later=true 면 보류(나중에)로 만든다. until=YYYY-MM-DD 면 그날까지 보류. "
+                    "만들면 사용자에게 알릴 한 줄을 돌려준다.",
      "inputSchema": {"type": "object", "properties": {
          "title": {"type": "string", "description": "짧은 제목(20자 안팎)"},
          "name": {"type": "string", "description": "코드명: 제목을 보고 지은 영어 소문자 낱말 2~4개를 붙임표로(예: login-error-fix · "
@@ -48,6 +52,8 @@ TOOLS = [
          "parent": {"type": "string", "description": "부모 이슈 번호(예: ISS-261201-login-error-fix · 코드명만 써도 같은 이름이 하나면 됨)"},
          "later": {"type": "boolean", "description": "나중에 할 일이면 true(보류)"},
          "until": {"type": "string", "description": "보류를 풀 날짜 YYYY-MM-DD(선택)"},
+         "from": {"type": "string", "description": "새 메인이 어느 이슈에서 이어졌나(끝난 이슈의 후속 등 · parent 없이 만들 때만 · "
+                                                   "목록과 창에 「(X에서 파생)」으로 보인다)"},
          "by": {"type": "string", "enum": ["user", "claude"],
                 "description": "만든 까닭: user = 사용자가 시키거나 「예」라고 한 일 · claude = 사용자가 말하지 않았는데 Claude 가 일하다 찾아 "
                                "만든 일. 부모를 닫을 때 하위를 가르는 데 쓴다(모르면 비움 = 사용자 일처럼 다룸)"}},
@@ -63,7 +69,8 @@ TOOLS = [
                     "애매한 것이 남으면 아무것도 안 바꾸고 사용자에게 할 물음 한 줄을 돌려준다. 닫기 한 번에 한 번만 묻고, 답을 받은 뒤 다시 부른다. "
                     "subs 없이 끝내려 하면 아래 일 목록과 기본값을 돌려준다(아무것도 안 바꿈). 처리하면 사용자에게 알릴 한 줄을 돌려준다. "
                     "끝낸 부모를 진행으로 다시 열면 그 닫기에서 같이 끝낸 일도 닫기 전 상태로 되살아난다. "
-                    "detach=true 면 이 이슈만 부모에서 떼어 맨 위로 올린다. 번호(이름)는 바뀌지 않는다.",
+                    "detach=true 면 이 이슈만 부모에서 떼어 맨 위로 올린다. parent=<번호> 면 이 이슈를 아래 일째 그 이슈 밑으로 옮긴다"
+                    "(끝난 이슈 밑 · 자기 아래 · 3단을 넘기는 옮김은 거절). 번호(이름)는 바뀌지 않는다.",
      "inputSchema": {"type": "object", "properties": {
          "code": {"type": "string", "description": "이슈 번호(예: ISS-261201-login-error-fix · 코드명만 써도 같은 이름이 하나면 됨)"},
          "status": {"type": "string", "enum": ["진행", "보류", "끝남", "취소"]},
@@ -74,6 +81,8 @@ TOOLS = [
                   "anyOf": [{"type": "object", "additionalProperties": {"type": "string", "enum": ["close", "detach", "keep", "ask"]}},
                             {"type": "string", "enum": ["auto", "close", "detach"]}]},
          "detach": {"type": "boolean"},
+         "parent": {"type": "string", "description": "이 이슈를 그 이슈 밑으로 옮긴다(아래 일째 · 3단까지 · 사용자가 「○○ 밑으로」라고 할 때 · "
+                                                     "detach 와 같이 주지 않는다)"},
          "until": {"type": "string", "description": "보류를 풀 날짜 YYYY-MM-DD(선택)"}},
          "required": ["code"]}},
     {"name": "issue_list",
@@ -93,6 +102,17 @@ TOOLS = [
          "choice": {"type": "string", "description": "사용자가 고른 것: 번호(\"1\") · \"yes\"(예) · \"later\"(나중에) · "
                                                      "\"here\"(이 컴퓨터에만) · \"edit\"(제안을 고쳐서 적음). 비우면 목록"}}}},
 ] + ([SC.TOOL] if SC else []) + ([UC.TOOL] if UC else [])
+
+
+def tool_list(store):
+    """도구 목록. ISSUE_TRACKER_GUIDE 에 desc 가 있으면(기본) issue_new 설명 끝에 자동 정리 규칙 전문을 싣는다
+    (앱 일반 대화처럼 훅이 없는 화면에서도 규칙이 닿는 자리 · 4단계 실험). 거절하는 폴더에서는 싣지 않는다."""
+    out = [dict(t) for t in TOOLS]
+    if "desc" in ic.guide_places() and not refusal_here(store):
+        for t in out:
+            if t["name"] == "issue_new":
+                t["description"] = t["description"] + "\n\n" + ic.guide_text(os.environ.get("ISSUE_TRACKER_STATUS", "tell"), "mcp")
+    return out
 
 
 def proj():
@@ -168,28 +188,31 @@ def run_tool_inner(store, name, args, at, pj):
         with store.tx() as db:             # 이름: name(틀리면 거절 · 없으면 제목의 영어 낱말 2개 이상으로, 그것도 없으면 거절) → ISS-YYMMDD-코드명
             it, created = ic.new_issue(db, args.get("title"), at, parent=args.get("parent") or None, proj=pj,
                                        later=bool(args.get("later")), until=args.get("until") or None,
-                                       name=args.get("name") or None, by=args.get("by"))
+                                       name=args.get("name") or None, by=args.get("by"), src=args.get("from") or None)
             snap = dict(it)
+            line = ic.new_notice(db, it)
         if created:
             try:                          # 이 폴더 카드가 답을 기다리는 중이면 「여기서 적었다」 표시(같은 이름 다른 폴더와 가름)
                 registry.note_written(store.dir, os.environ.get("CLAUDE_PROJECT_DIR"), here())
             except Exception:  # noqa: BLE001 — 표시를 못 남겨도 이슈는 만들어졌다
                 pass
-        kind = "서브" if snap["pa"] else "메인"
         if not created:
             return "[%s] 이미 있는 이슈입니다: %s 「%s」(%s). 새로 만들지 않았습니다." % (snap["code"], snap["code"], snap["title"], snap["st"])
-        return "[%s] %s 이슈를 만들었습니다: %s 「%s」(%s)" % (snap["code"], kind, snap["code"], snap["title"], snap["st"])
+        return (line + "\n[이슈 추적기] 만들었습니다. 위 한 줄을 이번 답 맨 끝에 그대로 붙이세요(이번 답에서 여럿을 만들었으면 "
+                "「 · 」로 이어 한 줄로). 사용자가 「지워」·「메인으로」·「○○ 밑으로」라고 하면 issue_update 의 status=취소 · "
+                "detach=true · parent=○○ 로 되돌립니다.")
     if name == "issue_update":
         rep = {}
         with store.tx() as db:             # subs: 하위마다 가름 표(빈 표 포함) · "auto" · 옛 "close"/"detach" · JSON 글(ic.parse_subs)
             it, changes = ic.update_issue(db, args.get("code"), at, status=args.get("status") or None,
                                           title=args.get("title") or None, subs=args.get("subs"),
-                                          detach=bool(args.get("detach")), until=args.get("until") or None, report=rep)
+                                          detach=bool(args.get("detach")), until=args.get("until") or None, report=rep,
+                                          move_to=args.get("parent") or None)
             snap = dict(it)
         if rep.get("line"):               # 하위를 가르고 닫았다 — 사용자에게 알릴 한 줄(원님 결정 「만들고 나서 한 줄로 알리는걸로」)
             return rep["line"] + ("\n[이슈 추적기] 위 한 줄을 사용자에게 그대로 알리세요. 사용자가 되돌리라고 하면 부모를 issue_update 로 "
-                                  "진행으로 다시 여세요. 같이 끝낸 일이 닫기 전 상태로 함께 되살아납니다(떼어 낸 일은 맨 위에 그대로 남고, "
-                                  "다시 붙이는 도구는 없습니다).")
+                                  "진행으로 다시 여세요. 같이 끝낸 일이 닫기 전 상태로 함께 되살아납니다(떼어 낸 일은 맨 위에 그대로 남습니다. "
+                                  "다시 붙이려면 그 일을 issue_update(parent=부모) 로 옮기세요).")
         same = "바뀐 것 없음" + ("(손댄 날만 오늘로)" if snap["st"] not in ic.CLOSED else "")
         return "[%s] %s 「%s」: %s (지금 %s)" % (snap["code"], snap["code"], snap["title"],
                                             ", ".join(changes) or same, snap["st"])
@@ -251,7 +274,7 @@ def handle(store, msg):
     if method == "ping":
         return ok({})
     if method == "tools/list":
-        return ok({"tools": TOOLS})
+        return ok({"tools": tool_list(store)})
     if method == "tools/call":
         name = params.get("name")
         args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}

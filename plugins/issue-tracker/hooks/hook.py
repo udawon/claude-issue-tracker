@@ -355,10 +355,10 @@ def main():
             mine = next((g for g in gs if g["key"] == hc[1]), None)
             res["hookSpecificOutput"] = {"hookEventName": "SessionStart",
                                          "additionalContext": cn.folder_context(hc[2], hc[0], mine)}
-        elif "start" in places:
+        elif "start" in places and not write_refusal():   # 자동 정리 규칙 전문 + 열린 나무(부모 포함) · 만들 수 없는 폴더에는 안 실음
             ctx = ic.guide_text(status_mode, tools) + "\n" + ic.open_list_text(snap, at, proj)
             res["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": ctx}
-        elif snap["issues"] and ("mcp" in places or "turn" in places):
+        elif snap["issues"] and ic.rule_on(places):   # 규칙을 다른 자리에 싣더라도 세션 시작에는 열린 나무(부모 포함)를 준다
             res["hookSpecificOutput"] = {"hookEventName": "SessionStart",
                                          "additionalContext": ic.open_list_text(snap, at, proj)}
         if card_context or (upd and upd.get("context")):
@@ -406,7 +406,8 @@ def main():
             except Exception:  # noqa: BLE001
                 late = None
         ctx = None
-        if not here_conn() and "turn" in places and not prompt.lstrip().startswith(ic.NOT_HUMAN_PREFIX):
+        if (not here_conn() and "turn" in places and not prompt.lstrip().startswith(ic.NOT_HUMAN_PREFIX)
+                and not write_refusal()):  # 매 말: 짧은 규칙 + 열린 나무(전문을 세션 시작·도구 서버 안내에 안 실으면 전문)
             ctx = ic.reminder_text(store.load(), at, proj, status_mode, tools,
                                    full="start" not in places and "mcp" not in places)
         ctx = "\n\n".join(x for x in (late and late.get("context"), note, ctx) if x)

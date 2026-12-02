@@ -91,8 +91,9 @@ class DeskBase(unittest.TestCase):
         return o.get("systemMessage") or "", ((o.get("hookSpecificOutput") or {}).get("additionalContext") or "")
 
     def say(self, folder, prompt, sid="S1", **kw):
+        """매 말 넣는 이 추적기 규칙 글(기본 자리 turn)은 빼고 돌려준다 — 이 파일은 카드 답을 받았나만 본다."""
         o = self.hook("UserPromptSubmit", folder, {"prompt": prompt}, sid=sid, **kw)
-        return (o.get("hookSpecificOutput") or {}).get("additionalContext") or ""
+        return F.drop_turn_rule((o.get("hookSpecificOutput") or {}).get("additionalContext") or "")
 
     def tools(self, folder, calls, **kw):
         """도구 서버에 (이름, 인자) 여럿 → [(글, 오류인가)]. 서버는 그 폴더에서 띄운다(Claude Code 와 같이)."""
@@ -132,6 +133,7 @@ class DesktopAsk(DeskBase):
             self.assertIn(need, ctx, need)
         self.assertNotIn("바로 다음 말", ctx)                            # 다음 말 하나 규칙은 앱에서 안 씀
         q = ctx[ctx.index(QMARK) + len(QMARK):]
+        q = q.split("\n\n" + ic.guide_text().splitlines()[0])[0]           # 질문 글만(뒤에 붙는 자동 정리 규칙은 Claude 에게 주는 글)
         for w in JARGON:
             self.assertNotIn(w, q, w)
         self.assertNotIn("질문:", ctx)                                     # 실제 claude 실측(2026-12-01): 「질문:」 머리표를 그대로

@@ -337,8 +337,8 @@ class Entries(unittest.TestCase):
         self.assertTrue(out[1]["result"]["isError"])
         self.assertIn("name", text(1))
         self.assertFalse(out[2]["result"]["isError"], text(2))
-        self.assertTrue(text(2).startswith("[ISS-%s-pay-screen-cleanup]" % day()), text(2))
-        self.assertTrue(text(3).startswith("[ISS-%s-button-copy] 서브" % day()), text(3))
+        self.assertTrue(text(2).startswith("[이슈] 새 메인 ISS-%s-pay-screen-cleanup 「" % day()), text(2))
+        self.assertTrue(text(3).startswith("[이슈] 새 서브 ISS-%s-button-copy 「" % day()), text(3))
         self.assertTrue(out[4]["result"]["isError"])
         self.assertIn("끝남", text(5))
 
@@ -353,9 +353,9 @@ class Entries(unittest.TestCase):
         self.assertIn("--name", p1.stderr)
         p2 = run("new", "결제 화면 정리", "--name", "pay-screen")
         self.assertEqual(p2.returncode, 0, p2.stderr)
-        self.assertTrue(p2.stdout.startswith("[ISS-%s-pay-screen]" % day()), p2.stdout)
+        self.assertTrue(p2.stdout.startswith("[이슈] 새 메인 ISS-%s-pay-screen 「" % day()), p2.stdout)
         p3 = run("new", "Fix login bug")
-        self.assertTrue(p3.stdout.startswith("[ISS-%s-fix-login-bug]" % day()), p3.stdout)
+        self.assertTrue(p3.stdout.startswith("[이슈] 새 메인 ISS-%s-fix-login-bug 「" % day()), p3.stdout)
         p4 = run("set", "pay-screen", "--status", "끝남")
         self.assertEqual(p4.returncode, 0, p4.stderr)
 

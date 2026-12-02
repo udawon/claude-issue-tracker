@@ -2,10 +2,13 @@
 """issue-tracker 터미널 명령 — 사람이 터미널에서 보거나, Claude 가 Bash 로 부르는 길(ⓑ). python3.9 호환.
 
   issue-tracker new "<제목>" [--name <코드명>] [--parent <번호>] [--later] [--until YYYY-MM-DD] [--by user|claude]
-                                                  # 번호 = ISS-YYMMDD-<코드명>(영어 소문자 낱말 2~4개 · 예 login-error-fix)
+                    [--from <번호>]                # 번호 = ISS-YYMMDD-<코드명>(영어 소문자 낱말 2~4개 · 예 login-error-fix)
                                                   # --name 이 없으면 제목의 영어 낱말로 짓고, 못 지으면 종료 2(만들지 않음)
+                                                  # 3단(메인·서브·엑스트라)까지: 엑스트라 밑 --parent 는 종료 2(만들지 않음)
+                                                  # --from = 새 메인이 어느 이슈에서 이어졌나(「(X에서 파생)」 · --parent 없을 때만)
   issue-tracker set <번호> [--status 진행|보류|끝남|취소] [--title ...] [--sub <하위 번호>=close|detach|keep|ask ...]
-                    [--subs auto|close|detach] [--detach] [--until ...]
+                    [--subs auto|close|detach] [--detach] [--parent <번호>] [--until ...]
+                                                  # --parent = 그 이슈 밑으로 옮김(아래 일째 · 끝난 이슈 밑 · 자기 아래 · 3단 넘김은 종료 2)
                                                   # 열린 하위가 있는 이슈를 끝낼 때: --sub 로 하위마다 가름(뺀 하위는 기본값) ·
                                                   # --subs auto = 모두 기본값 · close/detach = 사용자가 전부 그렇게 하라고 했을 때
   issue-tracker list [--all]                      # Claude 용 짧은 목록(이 폴더)
@@ -59,6 +62,7 @@ def main(argv=None):
     a.add_argument("--later", action="store_true")
     a.add_argument("--until")
     a.add_argument("--by", choices=("user", "claude"))
+    a.add_argument("--from", dest="src")
     s = sub.add_parser("set")
     s.add_argument("code")
     s.add_argument("--status")
@@ -66,6 +70,7 @@ def main(argv=None):
     s.add_argument("--subs", choices=("auto", "close", "detach"))
     s.add_argument("--sub", action="append", default=[], metavar="<하위 번호>=close|detach|keep|ask")
     s.add_argument("--detach", action="store_true")
+    s.add_argument("--parent")
     s.add_argument("--until")
     li = sub.add_parser("list")
     li.add_argument("--all", action="store_true")
@@ -114,15 +119,18 @@ def main(argv=None):
         if ns.cmd == "new":
             with store.tx() as db:
                 it, created = ic.new_issue(db, " ".join(ns.title), at, parent=ns.parent, proj=proj, later=ns.later,
-                                           until=ns.until, name=ns.name, by=ns.by)
+                                           until=ns.until, name=ns.name, by=ns.by, src=ns.src)
                 snap = dict(it)
+                line = ic.new_notice(db, it) if created else None
             if created:
                 try:                      # 이 폴더 카드가 답을 기다리는 중이면 「여기서 적었다」 표시(도구 서버와 같음)
                     registry.note_written(store.dir, os.environ.get("CLAUDE_PROJECT_DIR"), os.getcwd())
                 except Exception:  # noqa: BLE001
                     pass
-            print("[%s] %s: %s 「%s」(%s)" % (snap["code"], "만들었습니다" if created else "이미 있습니다",
-                                            snap["code"], snap["title"], snap["st"]))
+            if created:                   # 도구 서버와 같은 알림 한 줄(사용자에게 그대로 알릴 줄)
+                print(line)
+            else:
+                print("[%s] 이미 있습니다: %s 「%s」(%s)" % (snap["code"], snap["code"], snap["title"], snap["st"]))
             if store.moved_aside:
                 print(ic.broken_text(store.moved_aside, moved=True), file=sys.stderr)
         elif ns.cmd == "set":
@@ -139,7 +147,7 @@ def main(argv=None):
             rep = {"cli": True}
             with store.tx() as db:
                 it, ch = ic.update_issue(db, ns.code, at, status=ns.status, title=ns.title, subs=subs,
-                                         detach=ns.detach, until=ns.until, report=rep)
+                                         detach=ns.detach, until=ns.until, report=rep, move_to=ns.parent)
                 snap = dict(it)
             if rep.get("line"):
                 print(rep["line"])

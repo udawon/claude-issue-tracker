@@ -7,6 +7,7 @@
 다른 곳에 연결된 폴더에서는 이 추적기 기록에 만들거나 바꾸지 않는다(훅 · 도구 서버 · 터미널 명령 모두).
 """
 import json
+import re
 import os
 import subprocess
 import sys
@@ -1276,14 +1277,17 @@ class HookEdges(HookBase):
         self.assertEqual(registry.get_connection(self.data, md)["how"], "tracked")
 
     def test_fold_note_keeps_the_every_turn_reminder(self):
-        """매 턴 알림을 켠 설정(ISSUE_TRACKER_GUIDE=turn)에서 카드를 접어도 그 턴의 알림은 그대로 함께 간다."""
+        """매 턴 알림을 켠 설정(ISSUE_TRACKER_GUIDE=turn)에서 카드를 접어도 그 턴의 알림은 그대로 함께 간다.
+        카드를 접은 폴더는 아직 이 추적기 기록에 적는 폴더(연결 안 함)라 자동 정리 규칙이 그대로 간다(기본 자리 start,turn 도)."""
         md = os.path.join(self.tmp, "md")
         F.md_folder(md)
+        head = ic.guide_text().splitlines()[0]
         self.start(md, ISSUE_TRACKER_GUIDE="turn")
         out = self.say(md, "결제 화면부터 보자", ISSUE_TRACKER_GUIDE="turn")
         self.assertIn("답으로 받지 않았습니다", out)
-        self.assertIn("사용자가 꺼낸 일만 묻는다", out)
-        self.assertIn("사용자가 꺼낸 일만 묻는다", self.say(md, "그다음은 로그인", ISSUE_TRACKER_GUIDE="turn"))
+        self.assertIn(head, out)                                     # 세션 시작에 안 실으면 매 말에 전문
+        self.assertIn(head, self.say(md, "그다음은 로그인", ISSUE_TRACKER_GUIDE="turn"))
+        self.assertIn(ic.short_text(), self.say(md, "그다음은 결제", ISSUE_TRACKER_GUIDE="start,turn"))
 
     def test_machine_message_through_the_hook_does_not_use_up_the_answer(self):
         md = os.path.join(self.tmp, "md")
@@ -1606,7 +1610,7 @@ class ResumedIssues(HookBase):
         r = self.ask_repo()
         self.begin(r, "old", "resume")
         made = self.tool_new(r, "이어 연 세션에서 만든 일")
-        code = made.split("]")[0].lstrip("[")
+        code = re.search(r"ISS-\d{6}-[a-z0-9-]+", made.splitlines()[0]).group(0)     # 알림 한 줄의 번호
         self.begin(r, "new")
         self.assertIn("연결", self.talk(r, "new", "1"))
         self.assertEqual(registry.get_connection(self.data, r)["kind"], "todo_file")
@@ -1758,20 +1762,32 @@ class SecretEdges(HookBase):
 
 
 class DepthWords(unittest.TestCase):
-    """이어 열기 수리 묶음(2026-12-01) 6. 카드가 「3단까지」라고 적었지만 이 추적기 기록은 단 수 제한이 없고, 연결한 곳(Mindshare)의
-    4단·5단 이슈도 그대로 실린다(Mindshare 맞대기 실측 4단 116 · 5단 1). 글을 실제 동작대로 둔다."""
+    """글을 실제 동작대로 둔다. 이어 열기 수리 묶음(2026-12-01) 6 에서는 이 추적기 기록에 단 수 제한이 없었다. 2026-12-02 결정
+    「3단(메인·서브·엑스트라)」 뒤로 이 추적기 기록은 엑스트라 밑을 새로 만들지 않는다. 연결한 곳(Mindshare)의 4단·5단 이슈는
+    그대로 실리고(Mindshare 맞대기 실측 4단 116 · 5단 1), 이 판 전에 만든 깊은 나무도 그대로 읽힌다."""
 
-    def test_the_card_does_not_promise_a_three_level_limit(self):
-        self.assertNotIn("3단까지", onboard.WAY)
-        self.assertNotIn("3단까지", F.read(os.path.join(PLUGIN, "README.md")))
+    def test_the_card_says_three_levels_for_this_record_and_any_depth_for_connected_places(self):
+        self.assertIn("이 추적기 기록은 이 3단까지", onboard.WAY)
+        self.assertIn("연결한 곳의 이슈는 그곳 단 수 그대로", onboard.WAY)
+        self.assertNotIn("몇 단이든 둘 수 있습니다", onboard.WAY)
+        readme = F.read(os.path.join(PLUGIN, "README.md"))
+        self.assertNotIn("단 수 제한 없음", readme)
+        self.assertIn("3단까지", readme)
 
-    def test_five_levels_can_be_made_in_this_record(self):
+    def test_this_record_stops_at_three_levels_but_old_deep_chains_stay(self):
         db = {"v": 1, "seq": 0, "roots": 0, "issues": {}}
         at = ic.parse_t(NOW)
         it, _ = ic.new_issue(db, "메인", at, proj="app")
-        for i in range(4):
+        for i in range(2):
             it, _ = ic.new_issue(db, "아래 %d" % i, at, parent=it["code"], proj="app")
-        self.assertEqual(it["code"], "A-1-1-1-1")
+        self.assertEqual(it["code"], "A-1-1")
+        with self.assertRaises(ic.TrackerError):
+            ic.new_issue(db, "더 아래", at, parent=it["code"], proj="app")
+        for i in range(2):                                                    # 이 판 전에 만든 5단 사슬(부모 칸만 있음)
+            low, _ = ic.new_issue(db, "옛 아래 %d" % i, at, proj="app")
+            it = F.legacy_attach(db, low, it)
+        self.assertEqual(ic.level_of(db, it), 5)
+        self.assertIn("옛 아래 1", ic.text_view(db, at))
 
 
 if __name__ == "__main__":

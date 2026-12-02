@@ -1,7 +1,8 @@
 """issues_core — 이슈 추적기(명시형 ㉯)의 저장·규칙·보기. 표준 라이브러리만 · 네트워크 0 · python3.9 호환.
 
 범용 이슈 추적기 4단계 시제품(운영 코드 아님).
-이슈는 사용자가 「이슈로 만들어」라고 하거나 Claude 의 「서브 이슈로 남길까요」에 답할 때만 생긴다.
+이슈는 사용자가 맡긴 일을 Claude 가 알아서 만들고 메인 → 서브 → 엑스트라(3단)로 묶는다(guide_text · 만든 뒤 한 줄로 알림).
+사용자가 「이슈로 만들어」라고 해도 되고, 「지워」·「메인으로」·「○○ 밑으로」로 되돌린다(취소 · 떼어 내기 · 옮기기).
 
 저장(이 컴퓨터 안 한 파일 · ${CLAUDE_PLUGIN_DATA}/issues.json · 600):
   이슈마다 = 번호(n · 자리 번호 code) · 시각(t0 만든 · t1 마지막 손댐 · end 끝낸 · det 떼어 낸) · 제목(200자) ·
@@ -1049,8 +1050,10 @@ def _touch_above(ups, stamp):
         p["t1"] = stamp
 
 
-def new_issue(db, title, at, parent=None, proj=None, later=False, until=None, name=LEGACY, by=None):
+def new_issue(db, title, at, parent=None, proj=None, later=False, until=None, name=LEGACY, by=None, src=None):
     """→ (이슈, 새로 만들었나). 같은 부모 밑에 같은 제목의 열린 이슈가 있으면 그것을 돌려준다(중복 방지 · 코드명은 안 봄).
+    parent 가 엑스트라(3단)이거나 그보다 깊으면 거절한다(아무것도 안 바뀜 · 같은 서브 밑 형제 엑스트라로 안내).
+    src: 새 메인이 어느 이슈에서 이어졌나(끝난 이슈의 후속 등) → 떼어 낸 이슈와 같은 「(X에서 파생)」 표시. parent 가 있으면 안 쓴다.
     by: 만든 까닭 — user(사용자가 시키거나 「예」라고 한 일) · claude(사용자가 말하지 않았는데 Claude 가 찾아 만든 일) · 그 밖 = 모름(안 적음).
     부모를 닫을 때 하위를 가르는 데 쓴다(sort_one) — 모름은 사용자 하위처럼 나이로 가르지 않는다.
     name: 새 이름의 코드명(→ ISS-YYMMDD-코드명). None 이면 제목의 영어 낱말로 짓고, 못 지으면 거절(아무것도 안 바뀜).
@@ -1065,7 +1068,10 @@ def new_issue(db, title, at, parent=None, proj=None, later=False, until=None, na
         if p["st"] in CLOSED:
             raise TrackerError("%s 「%s」는 이미 %s 상태입니다. 홑 이슈로 만들거나 그 이슈를 다시 여세요."
                                % (p["code"], p["title"], p["st"]))
+        if level_of(db, p) >= MAX_LEVEL:            # 엑스트라 밑(4단)은 새로 만들지 않는다 · 옛 깊은 나무도 같다(그 밑에 더 만들지 않음)
+            raise _depth_error(db, p)
         pa = p["n"]
+    origin = _need(db, src) if src not in (None, "") and pa is None else None   # 출처(from)는 새 메인에만 · 서브면 부모가 곧 출처
     key = _norm_key(t)
     pj = proj_name(proj) if proj else None
     for it in db["issues"].values():
@@ -1097,9 +1103,176 @@ def new_issue(db, title, at, parent=None, proj=None, later=False, until=None, na
         it["hold"] = {"until": until or ("parent" if pa else None), "t": stamp}
     if norm_by(by):
         it["by"] = norm_by(by)
+    if origin is not None:                          # 끝난 이슈의 후속 등 = 새 메인 + 「(X에서 파생)」(떼어 낸 이슈와 같은 표시 · 같은 칸)
+        it["dfrom"] = origin["code"]
+        it["det"] = stamp
     db["issues"][str(n)] = it
     _touch_above(_open_ancestors(db, it), stamp)
     return it, True
+
+
+MAX_LEVEL = 3                                   # 메인(1) · 서브(2) · 엑스트라(3). 그 아래로는 새로 만들지 않는다(옛 나무는 그대로 읽고 다룬다)
+LEVEL_NAMES = {1: "메인", 2: "서브", 3: "엑스트라"}
+NOTICE_MAX = 120                                # 만든 뒤 알림 한 줄의 글자 수 상한(넘으면 제목부터 줄인다)
+UNDO_WORDS = ("「지워」", "「메인으로」", "「○○ 밑으로」")
+
+
+def level_name(k):
+    return LEVEL_NAMES.get(k, "%d단" % k)
+
+
+def _chain_up(db, it):
+    """it 에서 맨 위까지(it 가 첫째). 고리는 끊는다."""
+    out, seen, pa = [it], {it["n"]}, it.get("pa")
+    while pa is not None:
+        p = db["issues"].get(str(pa))
+        if p is None or p["n"] in seen:
+            break
+        seen.add(p["n"])
+        out.append(p)
+        pa = p.get("pa")
+    return out
+
+
+def level_of(db, it):
+    """1 = 메인 · 2 = 서브 · 3 = 엑스트라 · 4 부터는 옛 나무(이 판 전에 만든 깊은 나무)."""
+    return len(_chain_up(db, it))
+
+
+def _height(db, it):
+    """it 를 1로 셀 때 그 아래 가장 깊은 단(자기만 있으면 1). 되부르기 없이(아주 깊은 옛 나무에서도 안 깨지게)."""
+    idx, best, stack, seen = kid_index(db), 1, [(it, 1)], {it["n"]}
+    while stack:
+        x, h = stack.pop()
+        best = max(best, h)
+        for c in children(db, x["n"], idx):
+            if c["n"] not in seen:
+                seen.add(c["n"])
+                stack.append((c, h + 1))
+    return best
+
+
+def _depth_error(db, p):
+    """p 밑으로는 만들지 않는다(p 가 엑스트라이거나 그보다 깊은 옛 나무) — 같은 서브 밑 형제 엑스트라로 안내한다."""
+    up = _chain_up(db, p)
+    sub = up[-2] if len(up) >= 2 else None
+    lv = len(up)
+    where = ("%s(%d단)" % (LEVEL_NAMES[lv], lv)) if lv in LEVEL_NAMES else "%d단" % lv
+    return TrackerError(
+        "%s 「%s」는 %s이라 그 밑으로는 이슈를 만들지 않습니다(메인·서브·엑스트라 3단까지). 아무것도 만들지 않았습니다. "
+        "그 일의 세부면 이슈를 만들지 말고 그 이슈 이야기로 이어 가세요. 따로 남는 결과물이면 같은 서브 %s 「%s」 밑에 "
+        "엑스트라로 만드세요(부모 = %s)."
+        % (p["code"], p["title"], where, sub["code"] if sub else "?", sub["title"] if sub else "?", sub["code"] if sub else "?"))
+
+
+def _move_target(db, it, ref):
+    """옮길 자리를 본다(아무것도 안 바꿈) → 옮길 부모 · 이미 그 밑이면 None. 끝난 이슈 밑 · 자기 자신이나 자기 아래(고리) ·
+    3단을 넘겨 더 깊어지는 옮김은 거절한다. 옛 깊은 나무(4단 이상)는 지금보다 더 깊어지지만 않으면 옮긴다(얕게 옮기기 · 제자리 높이)."""
+    to = _need(db, ref)
+    if to["n"] == it["n"] or any(x["n"] == to["n"] for x in _subtree(db, it["n"])):
+        raise TrackerError("%s 「%s」: 자기 자신이나 자기 아래(%s) 밑으로는 옮길 수 없습니다. 아무것도 바꾸지 않았습니다."
+                           % (it["code"], it["title"], to["code"]))
+    if to["n"] == it.get("pa"):
+        return None
+    if to["st"] in CLOSED:
+        raise TrackerError("%s 「%s」는 %s 상태라 그 밑으로 옮기지 않습니다. 아무것도 바꾸지 않았습니다. "
+                           "그 이슈를 다시 열거나 다른 이슈를 고르세요." % (to["code"], to["title"], to["st"]))
+    h = _height(db, it)
+    now_deep, then_deep = level_of(db, it) + h - 1, level_of(db, to) + h
+    if then_deep > MAX_LEVEL and then_deep > now_deep:
+        raise TrackerError("%s 밑으로 옮기면 가장 깊은 일이 %d단이 되어 3단(메인·서브·엑스트라)을 넘습니다(옮기려던 일: %s 「%s」%s). "
+                           "아무것도 바꾸지 않았습니다. 더 위 이슈 밑으로 옮기세요."
+                           % (to["code"], then_deep, it["code"], it["title"], " · 아래 일 포함" if h > 1 else ""))
+    return to
+
+
+def _forget_closed_with(db, moved):
+    """옮기는 이슈들(it 와 그 아래)을 바깥 윗일의 닫기 기록(cw)에서 뺀다. 옮긴 뒤 옛 부모를 다시 열어도 옮긴 일은 되살리지 않는다
+    (옛 부모 일이 아니게 됐다). 옮기는 이슈 안의 닫기 기록은 그대로 함께 간다."""
+    ns = {x["n"] for x in moved}
+    for h in db["issues"].values():
+        cw = h.get("cw")
+        if h["n"] in ns or not isinstance(cw, dict) or not isinstance(cw.get("items"), list):
+            continue
+        keep = [r for r in cw["items"] if not (isinstance(r, dict) and r.get("n") in ns)]
+        if len(keep) == len(cw["items"]):
+            continue
+        if keep:
+            cw["items"] = keep
+        else:
+            h.pop("cw", None)
+
+
+def _move(db, it, to, at):
+    """it 를 to 밑으로 옮긴다(아래 일째). to 는 _move_target 이 본 자리. → 바뀐 것 한 마디."""
+    old = db["issues"].get(str(it.get("pa"))) if it.get("pa") is not None else None
+    _forget_closed_with(db, [it] + _subtree(db, it["n"]))
+    it["pa"] = to["n"]
+    it.pop("det", None)            # 맨 위에서 떼어 낸 표시(「(X에서 파생)」)는 다른 이슈 밑에 들어가면 뜻이 없다
+    it.pop("dfrom", None)
+    h = it.get("hold")
+    if it["st"] == ST_HOLD and isinstance(h, dict) and h.get("until") == "parent":
+        h.pop("sat", None)         # 「부모가 끝날 때까지」는 이제 새 부모를 기다린다(옛 부모 때 채워진 날은 버린다)
+    if it["st"] not in CLOSED:
+        _touch_above(_open_ancestors(db, it), iso(at))
+    return "옮김: %s → %s 밑(%s)" % (old["code"] if old else "맨 위", to["code"], level_name(level_of(db, it)))
+
+
+def _short_code(code):
+    """ISS-YYMMDD-코드명 → 코드명(알림 줄이 넘칠 때만)."""
+    m = re.match(r"^ISS-\d{6}-(.+)$", code or "")
+    return m.group(1) if m else code
+
+
+def _cut(s, n):
+    if len(s) <= n:
+        return s
+    return s[:max(1, n - 1)] + "…"
+
+
+def new_notice(db, it, limit=NOTICE_MAX):
+    """만든 뒤 사용자에게 알릴 한 줄(limit 글자 안). 번호는 새 이슈 것 하나만 쓰고, 부모는 제목으로 적는다
+    (서브 알림에 번호가 둘이면 줄이 길고 읽기 어렵다). 넘치면 제목 → 부모 제목 → 파생 이름 순으로 줄인다."""
+    lv = level_of(db, it)
+    p = db["issues"].get(str(it.get("pa"))) if it.get("pa") is not None else None
+    f = detached_from(it)
+    head = "[이슈] 새 %s %s" % (level_name(lv), it["code"])
+    hold = " · 보류" if it["st"] == ST_HOLD else ""
+    back = " · 아니면 " + "·".join(w for w in UNDO_WORDS if p is not None or w != "「메인으로」")
+    title, ptitle, fname = it["title"], (p["title"] if p is not None else None), f
+
+    def build():
+        s = head + " 「%s」" % title
+        if ptitle is not None:
+            s += " ← 「%s」 밑" % ptitle
+        if fname:
+            s += " (%s)" % derived_text(fname)
+        return s + hold + back
+
+    line = build()
+    over = len(line) - limit
+    if over > 0:
+        title = _cut(title, max(8, len(title) - over))
+        line = build()
+        over = len(line) - limit
+    if over > 0 and ptitle is not None:
+        ptitle = _cut(ptitle, max(4, len(ptitle) - over))
+        line = build()
+        over = len(line) - limit
+    if over > 0 and fname:
+        fname = _short_code(fname)
+        line = build()
+        over = len(line) - limit
+        if over > 0:
+            fname = _cut(fname, max(4, len(fname) - over))
+            line = build()
+            over = len(line) - limit
+    if over > 0:
+        title = _cut(title, max(2, len(title) - over))
+        line = build()
+    return line
+
+
 
 
 def _live_tops(db, n):
@@ -1407,7 +1580,7 @@ def _left_closed_below(db, it):
     return below, holder
 
 
-def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, until=None, report=None):
+def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, until=None, report=None, move_to=None):
     """→ (이슈, 바뀐 것 목록). 열린 일이 아래에 있는 이슈를 끝내면 일마다 가른다(_close_plan · 2026-12-02 결정):
     subs 없음 = 가르기 표(NeedsDecision sort) · 하나라도 keep = 부모 안 닫음(NeedsDecision keep) · 하나라도 ask = 물음 한 줄
     (NeedsDecision ask) — 셋 다 아무것도 안 바꾼다. 다 갈리면 한꺼번에 처리하고, 같이 끝낸 일과 그 전 상태를 부모에 적어 둔다(cw ·
@@ -1418,6 +1591,12 @@ def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, 
     was_open, ups = it["st"] not in CLOSED, _open_ancestors(db, it)      # 떼어 내기 전의 위 이슈들
     subs = parse_subs(subs)                                              # 틀린 꼴은 여기서 거절(아직 아무것도 안 바꿈)
     until = _check_until(until)
+    dest = None                                                          # 옮길 자리: None 안 옮김 · False 이미 그 밑 · 이슈
+    if move_to not in (None, ""):                                        # 옮기기도 여기서 먼저 본다(거절이면 아무것도 안 바꿈)
+        if detach:
+            raise TrackerError("떼어 내기(detach)와 옮기기(parent)는 같이 주지 않습니다. 맨 위로 올리려면 detach 만, "
+                               "다른 이슈 밑으로 옮기려면 parent 만 주세요. 아무것도 바꾸지 않았습니다.")
+        dest = _move_target(db, it, move_to) or False
     new_st = norm_status(status) if status not in (None, "") else None
     if new_st in CLOSED and it["st"] not in CLOSED:
         live = _live_tops(db, it["n"])
@@ -1489,6 +1668,10 @@ def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, 
     if detach and it.get("pa") is not None:
         _detach(db, it, at)
         changes.append("떼어 냄")
+    if dest:
+        changes.append(_move(db, it, dest, at))
+    elif dest is False:
+        changes.append("이미 %s 밑" % db["issues"][str(it["pa"])]["code"])
     if it["st"] not in CLOSED:          # 열린 이슈만 — 끝난 이슈의 손댄 날은 어떤 길로도 옮기지 않는다(5단계)
         it["t1"] = stamp
     if was_open or it["st"] not in CLOSED:   # 열려 있던(또는 다시 연) 서브를 다룸 = 위 메인도 다룸. 끝난 서브 제목만 고친 것은 아님
@@ -1754,7 +1937,7 @@ def _line(it, depth, st, width=44, title_min=24, title_min_marked=12):
     return "%s%s%s  [%s]" % (lead, title, mark, _label(st))
 
 
-START_HINT = ("아직 이슈가 없습니다. Claude 에게 「이슈로 만들어」라고 하거나 /issue-tracker:new <제목> 으로 만드세요.")
+START_HINT = ("아직 이슈가 없습니다. Claude 에게 일을 맡기면 알아서 이슈로 만듭니다(직접 만들기: /issue-tracker:new <제목>).")
 
 
 def _others_line(db, states, proj, hint):
@@ -1859,15 +2042,32 @@ def model_list(db, at, proj=None, show_all=False):
 
 
 def open_list_text(db, at, proj, limit=15):
-    """모델에게 넣는 「이 폴더의 열린 이슈」 — 다른 폴더 제목은 넣지 않는다(대화로 새지 않게)."""
+    """모델에게 넣는 「이 폴더의 열린 이슈」 나무(세션 시작 · 매 말). 줄마다 단 이름([메인]·[서브]·[엑스트라] · 옛 깊은 나무는 [4단]…)과
+    들여쓰기로 부모를 보인다 — 부모를 모르면 Claude 가 서브를 메인으로 만든다(4단계 실험). 부모가 끝나 열린 줄의 맨 위가 된 일은
+    「← 부모 밑(그 이슈는 끝남)」을 붙인다. 다른 폴더 제목은 넣지 않는다(대화로 새지 않게). limit 줄이 넘으면 「외 N개」."""
     states = classify(db, at)
     rows = [it for it in db["issues"].values() if it.get("proj") == proj and it["st"] not in CLOSED]
-    rows.sort(key=lambda i: i["n"])
     if not rows:
         return "이 폴더(%s)의 열린 이슈: 없음" % (proj or "?")
-    more = len(rows) - limit
-    body = "; ".join("%s 「%s」(%s)%s" % (i["code"], i["title"], _label(states[i["n"]]), _from(i)) for i in rows[:limit])
-    return "이 폴더(%s)의 열린 이슈: %s%s" % (proj, body, " 외 %d개" % more if more > 0 else "")
+    ids = {it["n"] for it in rows}
+    idx = {}
+    for it in sorted(rows, key=lambda i: i["n"]):
+        idx.setdefault(it.get("pa") if it.get("pa") in ids else None, []).append(it)
+    out, seen, stack = [], set(), [(it, 0) for it in reversed(idx.get(None, []))]
+    while stack:
+        it, d = stack.pop()
+        if it["n"] in seen:
+            continue
+        seen.add(it["n"])
+        up = ""
+        if d == 0 and it.get("pa") is not None:
+            p = db["issues"].get(str(it.get("pa"))) or {}
+            up = " ← %s 밑(그 이슈는 %s)" % (p.get("code", "?"), p.get("st", "?"))
+        out.append("%s%s[%s] %s 「%s」(%s)%s%s" % ("  " * d, "└ " if d else "", level_name(level_of(db, it)), it["code"],
+                                                it["title"], _label(states[it["n"]]), _from(it), up))
+        stack.extend((c, d + 1) for c in reversed(idx.get(it["n"], [])))
+    more = len(rows) - min(len(out), limit)
+    return "이 폴더(%s)의 열린 이슈(들여쓰기 = 아래 일):\n%s%s" % (proj, "\n".join(out[:limit]), "\n외 %d개" % more if more > 0 else "")
 
 
 def notice(db, at, limit=2, extra=None, tail=None, tail_alone=False):
@@ -1961,74 +2161,81 @@ def skipped_text(count, path):
             % (count, path))
 
 
-WELCOME = ("이슈 추적기가 켜졌습니다. 「이슈로 만들어」라고 하면 이슈를 만들고, 다른 일이 생기면 Claude 가 "
-           "「서브 이슈로 남길까요?」를 묻습니다. 보기: /issue-tracker:issues")
+WELCOME = ("이슈 추적기가 켜졌습니다. 맡기신 일은 Claude 가 알아서 이슈로 만들어(큰 일 밑에 작은 일 · 3단까지) 답 끝에 한 줄로 "
+           "알립니다. 아니면 「지워」·「메인으로」·「○○ 밑으로」라고 하시면 됩니다. 보기: /issue-tracker:issues")
+
+
+def _tool_words(tools):
+    """규칙 글 속 도구 부르는 꼴: mcp = 도구 서버 · cli = 터미널 명령(Bash)."""
+    if tools == "cli":
+        return {"new": '`issue-tracker new "<제목>" --name <코드명>`', "parent": "`--parent <번호>`", "no_parent": "--parent 없이",
+                "later": "`--later`", "from": "`--from <끝난 이슈 번호>`", "list": "`issue-tracker list`", "by": "`--by user`",
+                "cancel": "`issue-tracker set <번호> --status 취소`", "detach": "`issue-tracker set <번호> --detach`",
+                "move": "`issue-tracker set <번호> --parent ○○`", "set": "`issue-tracker set`",
+                "sort": "`--sub <하위 번호>=close|detach|keep`(뺀 하위는 기본값 · `--subs auto` = 모두 기본값)",
+                "direct": "이슈 명령은 Bash 로 직접 부른다"}
+    return {"new": "issue_new", "parent": "parent", "no_parent": "parent 없이", "later": "later=true",
+            "from": "from=<끝난 이슈 번호>", "list": "issue_list", "by": "by=user", "cancel": "status=취소",
+            "detach": "detach=true", "move": "issue_update(parent=○○)", "set": "issue_update",
+            "sort": 'subs={"<하위 번호>": "close|detach|keep"}(뺀 하위는 기본값 · subs="auto" = 모두 기본값)',
+            "direct": "이슈 도구는 직접 부른다"}
 
 
 def guide_text(status_mode="tell", tools="mcp"):
-    """「파생 제안」 지시문 — 어느 자리(도구 서버 안내·세션 시작·매 턴)에 넣을지는 ISSUE_TRACKER_GUIDE 로 고른다."""
-    if tools == "cli":
-        new, upd, lst = ('Bash 로 `issue-tracker new "<제목>" --name <코드명>`', 'Bash 로 `issue-tracker set <번호> ...`',
-                         "`issue-tracker list`")
-        sub, later = '`issue-tracker new "<제목>" --name <코드명> --parent <번호>`', "`--later` 를 붙여"
-        root = '`issue-tracker new "<제목>" --name <코드명>`'
-        close = "`--sub <하위 번호>=close|detach|keep`(뺀 하위는 기본값 · `--subs auto` = 모두 기본값)"
-        name_arg, by_arg = "--name", "`--by user|claude`"
-    else:
-        new, upd, lst = "issue_new", "issue_update", "issue_list"
-        sub, later = "issue_new(parent=<번호>, name=<코드명>)", "later=true 로"
-        root = "issue_new(parent 없이, name=<코드명>)"
-        close = 'subs={"<하위 번호>": "close|detach|keep"}(뺀 하위는 기본값 · subs="auto" = 모두 기본값)'
-        name_arg, by_arg = "name", "by=user|claude"
-    status_rule = (
-        "사용자가 어떤 이슈가 끝났다(또는 그만둔다)고 분명히 말하면 바로 %s 로 끝남(또는 취소)으로 바꾸고 "
-        "「<번호> 끝남으로 바꿨습니다」 한 줄로 알린다. 애매하면 바꾸지 않는다." % upd
-        if status_mode != "ask" else
-        "사용자가 어떤 이슈가 끝난 것 같으면 「<번호>를 끝남으로 바꿀까요?」라고 묻고, 예라고 하면 %s 로 바꾼다." % upd)
+    """이슈 자동 정리 규칙 전문(사용자가 「이슈로 만들어」라고 하지 않아도 Claude 가 만들고 3단으로 묶는다 · 만든 뒤 한 줄로 알린다).
+    싣는 자리는 ISSUE_TRACKER_GUIDE 로 고른다: desc(issue_new 도구 설명) · start(세션 시작) · turn(매 말) · mcp(도구 서버 안내).
+    문구의 바탕은 4단계 실험 시제품 v2(골드 44개 흐름 실측)다. 3·6·7번은 그 전 규칙에서 이어 온 것(상태 · 닫을 때 가르기 · 명령)."""
+    w = _tool_words(tools)
+    status_rule = ("3. 상태는 사용자가 끝났다·그만둔다·보류라고 분명히 말한 이슈만 바꾼다(일부만 말하면 그 일만)."
+                   if status_mode != "ask" else
+                   "3. 사용자가 어떤 이슈가 끝난 것 같으면 「<번호>를 끝남으로 바꿀까요?」라고 묻고, 예라고 하면 %s 로 바꾼다. "
+                   "그만둠·보류도 사용자가 분명히 말한 이슈만 바꾼다." % w["set"])
     return "\n".join([
-        "[이슈 추적기] 이 사용자는 이슈 추적기 플러그인을 씁니다. 이슈는 사용자가 원할 때만 만듭니다.",
-        "1. 만들기: 사용자가 「이슈로 만들어」(비슷한 말 포함)라고 하면 %s 로 메인 이슈를 만든다. 제목은 20자 안팎으로 네가 "
-        "짧게 지어 바로 만들고, 번호와 제목을 한 줄로 알린다. 사용자가 제목을 고치면 %s 로 고친다. "
-        "이슈 도구는 직접 부른다. /issue-tracker:… 명령은 사용자가 치는 것이라 Skill 로 부르지 않는다." % (new, upd),
-        "   · 이름: 이슈마다(서브도) %s 에 코드명을 준다. 제목을 보고 영어 소문자 낱말 2~4개를 붙임표로 이어 짓는다"
-        "(예: %s). 사용자가 이름을 말하면 그것을 그 꼴로 쓴다. 번호는 ISS-YYMMDD-코드명으로 붙는다(같은 날 같은 이름이면 끝에 -2). "
-        "이슈를 가리킬 때는 그 번호를 쓰고, 코드명만 써도 같은 이름이 하나면 된다." % (name_arg, NAME_EXAMPLE),
-        "   · 만든 까닭: %s 를 준다. 사용자가 시키거나 「예」라고 한 일이면 user, 사용자가 말하지 않았는데 네가 일하다 찾아 만든 일이면 claude "
-        "(부모를 닫을 때 하위를 가르는 데 쓴다 · 모르면 비운다)." % by_arg,
-        "2. 파생 제안(사용자가 꺼낸 일만 묻는다): 지금 다루는 이슈가 있을 때, 사용자가 하겠다·해야 한다·챙겨야 한다고 말한 "
-        "별개의 일(다른 대상·다른 결과물·마감이 있는 일·나중에 하겠다는 일)이 나오면 답 끝에 한 번만 묻는다.",
-        "   · 지금 이슈를 하다가 생긴 일(지금 이슈 때문에 알게 된 일 · 범위가 더 넓어도 여기) → "
-        "「\"<짧은 제목>\"을 서브 이슈로 남길까요? (예 / 나중에 / 아니)」 "
-        "예 → %s(지금 다루는 이슈가 서브면 그 밑 = 엑스트라) · 나중에 → 같은 방법에 %s 만든다(보류) · 아니 → 만들지 않는다."
-        % (sub, later),
-        "   · 지금 이슈와 연결이 없는 일(사용자가 「그거랑 상관없는데」「다른 얘긴데」처럼 다른 업무를 꺼냄) → 서브로 묻지 않고 "
-        "「\"<짧은 제목>\"을 별도 이슈로 만들까요? (예 / 아니)」 "
-        "예 → %s 메인으로 만든다." % root,
-        "   · 묻지 않는 경우: 네가 답에서 꺼낸 제안·아이디어·다음 단계(사용자가 그 일을 하겠다고 말하기 전까지) / "
-        "사용자가 지금 이슈의 배경으로 알려 준 사실·수치 / 지금 이슈 안의 단계·세부 작업 / 이미 이슈로 있는 일(%s) / "
-        "이미 한 번 물어본 일(아니라고 한 일은 다시 묻지 않는다) / 다루는 이슈가 없는 대화." % lst,
-        "3. 상태: " + status_rule,
-        "4. 부모 이슈를 끝낼 때 열린 하위가 있으면(도구가 알려 준다) 사용자에게 바로 묻지 않는다. 하위마다 먼저 가른다: "
-        "같이 끝냄(close: 닫는 말이 그 하위까지 덮음 · 부모를 위한 일이라 부모 결과로 끝남 · 이미 해결) / 떼어 냄(detach: 사용자가 계속 "
-        "원하는 별개 결과물이 남음 · 맨 위 이슈로 남고 「(부모에서 파생)」이 붙음) / 부모 안 닫음(keep: 지금 하는 부모 일의 남은 부분). "
-        "%s. 서브 아래 일(엑스트라)도 번호로 가를 수 있고, 사용자가 만든 일은 그 번호에 close 가 있어야 닫힌다. "
-        "판단이 안 서는 하위는 빼면 도구가 기본값을 쓴다(Claude 가 만든 하위이면서 보류였거나 하루 넘음 = 같이 끝냄 · 사용자가 「나중에」로 남긴 "
-        "서브 = 떼어 냄 · 그 밖 = 사용자에게 물음). %s 로 준다. 애매한 것이 남으면 도구가 주는 물음 한 줄을 사용자에게 닫기 한 번에 한 번만 "
-        "묻고, 답을 받은 뒤 닫는다. 처리하면 도구가 주는 한 줄을 그대로 알린다. 되돌리라고 하면 부모를 다시 연다(같이 끝낸 일도 되살아난다)."
-        % (NO_BASELESS_CLOSE, close),
-        "5. 끝난 이슈를 다시 하게 되면 진행으로 되돌린다. 이슈 일과 상관없는 질문에는 이 규칙을 말하지 않는다.",
+        "[이슈 추적기 · 이슈 자동 정리] 사용자가 「이슈 만들어」라고 하지 않아도, 사용자가 맡긴 일은 네가 이슈로 만들고 "
+        "메인 → 서브 → 엑스트라(3단)로 묶는다. 만들기 전에 묻지 않는다. 만들면 도구가 돌려준 알림 한 줄을 답 맨 끝에 그대로 붙인다"
+        "(여럿이면 「 · 」로 이어 한 줄).",
+        "1. 만들지 않을 때를 먼저 본다(하나라도 맞으면 만들지 않는다):",
+        " · 인사·현황·목록 묻기 / 질문·설명 요청(「별개인데」가 붙어도 질문이면) / 짧은 답·승인·고르기(「응」「진행해」「1번」「추천대로」). "
+        "다만 네가 앞 답에서 제안한, 따로 결과물이 남는 새 일을 사용자가 하자고 하면(「추천대로 진행해」「그걸로 해」) 그 일은 이슈로 만든다",
+        " · 지금 이슈 결과물에 대한 지적·고침·다시 하기 / 이미 있는 이슈와 같은 일(그 이슈 이야기로 이어 간다)",
+        " · 네가 일하다 스스로 찾은 결함·검토거리·다음 단계. 이슈로 만들지 않고 답에 한 줄로만 적는다(사용자가 고치라고 하면 그때 만든다)",
+        " · 일하는 방식·규칙 지시(「앞으로 늘 ~해」). 다만 그 규칙을 파일·설정·시스템에 넣어 달라는 일은 이슈로 만든다 / "
+        "사용자가 이슈로 만들지 말라고 함 / 문제를 말했을 뿐 맡기지 않음",
+        " · 한 번에 끝나는 작은 일(서버 꺼 줘·파일 지워). 크기는 네가 본다: 결과물이 따로 남나 · 여러 번 오갈 일인가 · 남의 답을 기다리며 "
+        "멈추나 · 나중에 다시 찾아볼 일인가 · 사용자가 「일」「작업」「이슈」라 부르나. 둘 이상이면 이슈로 만든다",
+        "2. 새 일이면 자리를 정한다(지금 다루는 이슈 = 사용자가 마지막으로 이야기한 이슈):",
+        " · 다루는 이슈가 없거나, 지금 이슈와 대상·결과물이 다른 일 → 새 메인(%s)" % w["no_parent"],
+        " · 지금 메인 안에서 한 부분을 먼저 · 목록에 더함 · 앞 단계 · 사용자가 「~밑에」로 지정 → 그 메인의 서브(%s). "
+        "「나중에」면 %s" % (w["parent"], w["later"]),
+        " · 지금 서브를 하다 생긴 일 → 그 서브 밑 엑스트라. 지금 이슈가 엑스트라면 같은 서브 밑 형제 엑스트라. 엑스트라 밑으로는 만들지 않는다",
+        " · 부모는 「어디서 봤나」가 아니라 「무엇에 관한 일인가」로 고른다. 끝난 이슈의 후속은 다시 열지 않고 새 메인 + %s" % w["from"],
+        " · 한 말에 일이 둘이면 따로 본다. 다른 주제를 이야기하다 돌아와도 새로 만들지 않는다",
+        status_rule,
+        "4. 되돌리기: 「지워」 → %s · 「메인으로」 → %s · 「○○ 밑으로」 → %s." % (w["cancel"], w["detach"], w["move"]),
+        "5. 지금 이슈 목록을 모르면 만들기 전에 %s 로 본다. 사용자가 맡긴 일은 %s 에 %s 를 주어 만든다." % (w["list"], w["new"], w["by"]),
+        "6. 열린 하위가 있는 이슈를 끝낼 때는 사용자에게 바로 묻지 않고 하위마다 먼저 가른다: 같이 끝냄 close · 떼어 냄 detach"
+        "(맨 위 이슈로 남고 「(부모에서 파생)」이 붙음) · 부모 안 닫음 keep. %s. %s 로 준다. 애매한 것만 닫기 한 번에 한 번 묻는다."
+        % (NO_BASELESS_CLOSE, w["sort"]),
+        "7. %s. /issue-tracker:… 명령은 사용자가 치는 것이라 Skill 로 부르지 않는다. " % w["direct"] +
+        "이슈 일과 상관없는 질문에는 이 규칙을 말하지 않는다.",
     ])
 
 
+def short_text(tools="mcp"):
+    """매 말 넣는 짧은 규칙(UserPromptSubmit) — 전문은 세션 시작·도구 설명에 있다."""
+    w = _tool_words(tools)
+    return ("[이슈 추적기] 사용자가 맡긴 새 일이면 묻지 않고 이슈로 만들고(메인·서브·엑스트라 3단 · 지금 이슈 밑이면 %s) "
+            "알림 한 줄을 답 끝에. 질문·짧은 승인·결과물 고침·네가 찾은 것·규칙 지시·작은 일·이미 있는 일은 만들지 않는다"
+            "(네가 제안한 따로 남는 일을 하자는 승인, 규칙을 시스템에 넣어 달라는 일은 이슈)." % w["parent"])
+
+
+AUTO_RULE = guide_text()
+AUTO_SHORT = short_text()
+
+
 def reminder_text(db, at, proj, status_mode="tell", tools="mcp", full=False):
-    """매 턴 넣는 짧은 알림(UserPromptSubmit). full 이면 지시문 전체를 넣는다."""
-    head = guide_text(status_mode, tools) if full else (
-        "[이슈 추적기] 사용자가 꺼낸 일만 묻는다. 지금 다루는 이슈와 별개로 사용자가 하겠다·챙겨야 한다고 말한 일이 나오면 "
-        "답 끝에 한 번만: 지금 이슈를 하다가 생긴 일이면(범위가 더 넓어도) 「\"<짧은 제목>\"을 서브 이슈로 남길까요? "
-        "(예 / 나중에 / 아니)」, 지금 이슈와 연결이 없는 다른 업무면 "
-        "「\"<짧은 제목>\"을 별도 이슈로 만들까요? (예 / 아니)」. 네가 답에서 꺼낸 제안·배경으로 들은 사실·이미 이슈로 있거나 "
-        "이미 물어본 일·같은 일의 세부 단계는 묻지 않는다.")
-    return head + "\n" + open_list_text(db, at, proj)
+    """매 말 넣는 글(UserPromptSubmit) = 짧은 규칙 + 이 폴더의 열린 나무. full 이면 규칙 전문(세션 시작·도구 서버 안내에 안 실을 때)."""
+    return (guide_text(status_mode, tools) if full else short_text(tools)) + "\n" + open_list_text(db, at, proj)
 
 
 def pm_folder(start):
@@ -2094,5 +2301,12 @@ def guide_places(env=None):
     env = os.environ if env is None else env
     v = env.get("ISSUE_TRACKER_GUIDE")
     if v is None:
-        v = "mcp"                 # 4단계 ㉡ 실험 뒤 기본값 — 도구 서버 안내(시스템 자리 · 매 턴 비용 없음). README 「실험」 절
+        v = "desc,start,turn"     # 자동 정리 규칙 실험 1안(DH): issue_new 도구 설명 + 세션 시작 전문 + 매 말 짧은 규칙. README 「설정」 절
     return {p.strip() for p in v.split(",") if p.strip()}
+
+
+RULE_PLACES = ("mcp", "desc", "start", "turn")   # 규칙 글을 싣는 자리(off · 모르는 값은 어디에도 안 실음)
+
+
+def rule_on(places):
+    return any(x in places for x in RULE_PLACES)

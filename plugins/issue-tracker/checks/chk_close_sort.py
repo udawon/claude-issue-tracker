@@ -134,10 +134,20 @@ class GoldCases(unittest.TestCase):
 
 
 def tree(spec):
-    """spec = [(이름, 부모 이름|None, by, 보류?, 며칠 전)] → db. 맨 앞이 닫을 부모."""
+    """spec = [(이름, 부모 이름|None, by, 보류?, 며칠 전)] → db. 맨 앞이 닫을 부모.
+    부모가 엑스트라(3단)이거나 더 깊으면 이 판 전에 만든 깊은 나무로 만든다(지금 도구는 4단을 만들지 않는다 · 옛 기록 모양 그대로:
+    부모 칸 · 「부모가 끝날 때까지」 보류 · 위 열린 이슈의 손댄 날). 닫기 규칙은 옛 깊은 나무에도 그대로 써야 한다."""
     db = ic.empty_db()
     for name, parent, by, held, ago in spec:
-        ic.new_issue(db, name.replace("-", " "), days_ago(ago), parent=parent, proj="p", later=held, name=name, by=by)
+        p = ic.find(db, code(db, parent)) if parent else None
+        if p is not None and ic.level_of(db, p) >= ic.MAX_LEVEL:
+            it, _ = ic.new_issue(db, name.replace("-", " "), days_ago(ago), proj="p", later=held, name=name, by=by)
+            support.legacy_attach(db, it, p)
+            if held:
+                it["hold"]["until"] = "parent"
+            ic._touch_above(ic._open_ancestors(db, it), it["t0"])
+        else:
+            ic.new_issue(db, name.replace("-", " "), days_ago(ago), parent=parent, proj="p", later=held, name=name, by=by)
     return db
 
 
