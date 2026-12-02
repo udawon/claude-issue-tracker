@@ -103,7 +103,7 @@ class Mindshare(unittest.TestCase):
 
 class MindshareDetached(unittest.TestCase):
     """Mindshare 장부는 부모가 닫히면 아직 열린 파생 하위를 맨 위 메인으로 떼어 내고 새 번호를 붙인다(Mindshare storage.py _promote ·
-    split_at · origin_parent_id). 창은 그 일을 진짜 메인과 갈라 「(옛 부모로부터 파생)」으로 보인다 · 장부는 읽기만 · 다시 잇지 않는다."""
+    split_at · origin_parent_id). 창은 그 일을 진짜 메인과 갈라 「(옛 부모에서 파생)」으로 보인다 · 장부는 읽기만 · 다시 잇지 않는다."""
 
     def ledger(self, d, extra):
         db = F.mindshare_db(os.path.join(d, "book.sqlite"))

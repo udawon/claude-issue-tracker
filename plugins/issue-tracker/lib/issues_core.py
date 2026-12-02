@@ -1322,110 +1322,15 @@ def detached_from(it):
     return None
 
 
-# 파생 표시(2026-12-02 원님: 「떼어 낸 이슈의 경우 "파생"단어를 사용해줘. "메인 이슈" 로부터 파생 < 이런식으로」).
-# 「로부터/으로부터」는 앞말을 읽는 소리의 끝 받침으로 고른다(받침 없음·ㄹ → 로 · 그 밖 받침 → 으로).
-# 읽는 소리를 하나로 정할 수 없으면 받침과 상관없는 「에서 파생」으로 쓴다 — 틀린 조사를 붙이지 않는다.
-# 이슈 창(window/issue_window.html 의 roJosa · derivedText)이 같은 규칙을 한 벌 더 갖는다. 두 쪽은 시험
+# 파생 표시(2026-12-02 원님: 「떼어 낸 이슈의 경우 "파생"단어를 사용해줘」 → 같은 날 「생각해보니 '~~에서 파생' 이거면 충분할거 같아!」).
+# 옛 부모 이름 뒤에 늘 「에서 파생」을 붙인다 — 받침과 상관없는 조사라 이름을 읽는 소리를 짐작하지 않는다.
+# 이슈 창(window/issue_window.html 의 derivedText)이 같은 문구를 한 벌 더 갖는다. 두 쪽은 시험
 # (checks/support.DERIVED_CASES · chk_name_rows DerivedWording)이 같은 답인지 맞대 본다 — 한쪽만 고치면 빨개진다.
-_RO = "로"
-_EURO = "으로"
-_VOWELS = "aeiouy"
-_DIGIT = {"0": _EURO, "1": _RO, "2": _RO, "3": _EURO, "4": _RO, "5": _RO, "6": _EURO, "7": _RO, "8": _RO, "9": _RO}
-# 영, 일(ㄹ), 이, 삼, 사, 오, 육, 칠(ㄹ), 팔(ㄹ), 구
-_LETTER_EURO = "MN"          # 알파벳 이름: 엠 · 엔 만 받침(ㄹ 제외) · 엘 · 알은 ㄹ 이라 로
-
-
-def _syllables(w):
-    """영어 낱말의 모음 덩어리 수(대강의 음절 수). y 는 맨 앞이거나 뒤에 모음이 오면 자음으로 센다."""
-    n, prev = 0, False
-    for i, c in enumerate(w):
-        v = c in "aeiou" or (c == "y" and i > 0 and not (i + 1 < len(w) and w[i + 1] in "aeiou"))
-        if v and not prev:
-            n += 1
-        prev = v
-    return n
-
-
-def _word_ro(w):
-    """영어 낱말(소문자 · 두 글자 이상)을 한국어로 읽은 소리의 끝 받침 → 로/으로 · 정할 수 없으면 None."""
-    last, before = w[-1], w[-2]
-    if last in "aiouyw":
-        return _RO                                    # data 데이터 · flow 플로우 · review 리뷰
-    if last == "e":
-        stem = w[:-1]
-        if not any(c in _VOWELS for c in stem) or before in _VOWELS:
-            return _RO                                # me 미 · free 프리 · value 밸류(e 를 읽거나 앞이 모음)
-        if before in "mn" or w.endswith("ype"):
-            return _EURO                              # home 홈 · engine 엔진 · type 타입
-        return _RO                                    # page 페이지 · shape 셰이프 · update 업데이트
-    if last in "mn":
-        return _EURO                                  # team 팀 · plan 플랜 · design 디자인
-    if last == "g":
-        if w.endswith("ng") or w.endswith(("big", "bag", "jpeg", "mpeg")):
-            return _EURO                              # tracking 트래킹 · big 빅 · jpeg 제이펙
-        return _RO                                    # bug 버그 · log 로그 · config 컨피그
-    if last in "lrsxzfvdhjq":
-        return _RO                                    # tool 툴 · user 유저 · fix 픽스 · auth 오스
-    if last not in "ptkbc":
-        return None
-    if w.endswith("ck"):
-        return _RO if w.endswith("check") else _EURO  # check 체크 · deck 덱 · rollback 롤백
-    if w.endswith("out"):
-        return _EURO if _syllables(w) >= 2 else None  # layout 레이아웃 · scout 스카우트/숫 갈림
-    if w.endswith("ook"):
-        return _EURO                                  # book 북 · webhook 웹훅
-    if last in "pb" and before == last:
-        return _EURO                                  # app 앱
-    if last == "b" and before == "m":
-        return _EURO                                  # bomb 밤
-    if before not in _VOWELS:
-        return _RO                                    # test 테스트 · help 헬프 · work 워크 · sync 싱크
-    if len(w) >= 3 and w[-3] in _VOWELS:
-        return None                                   # 모음 둘 뒤(reboot 리부트 · keep 킵 · diet 다이어트)는 갈림
-    if last in "pc":
-        return _EURO                                  # map 맵 · setup 셋업 · doc 독 · logic 로직
-    if last == "b":
-        return _RO if w.endswith(("hub", "sub")) else _EURO   # github 깃허브 · web 웹
-    if last == "t":
-        return _EURO if _syllables(w) >= 2 else None  # commit 커밋 · toolkit 툴킷 · kit 키트/킷 갈림
-    return None                                       # trek 트렉 등
-
-
-def ro_josa(name):
-    """name 뒤에 붙일 「로」·「으로」 — 읽는 소리의 끝 받침으로 고른다. 정할 수 없으면 None(부르는 쪽이 「에서」로).
-    한글 = 끝 글자 받침 · 숫자 = 끝 숫자를 읽는 소리(0 으로 끝나면 십·백·천·만·억 · 하나씩 읽어도 공·영) ·
-    알파벳 = 한 글자이거나 대문자 세 자까지는 알파벳 이름 · 대문자 네 자부터는 알파벳 이름과 낱말 소리가 같을 때만 · 그 밖은 낱말 소리."""
-    s = (name or "").rstrip()
-    if not s:
-        return None
-    c = s[-1]
-    if "가" <= c <= "힣":
-        return _RO if (ord(c) - 0xAC00) % 28 in (0, 8) else _EURO
-    if "0" <= c <= "9":
-        run = re.search(r"[0-9]+$", s).group()
-        if c != "0":
-            return _DIGIT[c]
-        zeros = len(run) - len(run.rstrip("0"))
-        return _EURO if zeros == len(run) or zeros < 12 else None   # 0 뒤 열두 개(일조 → 로)부터는 갈림
-    if not ("a" <= c.lower() <= "z"):
-        return None
-    run = re.search(r"[A-Za-z]+$", s).group()
-    if len(run) == 1:
-        return _EURO if run.upper() in _LETTER_EURO else _RO
-    if run.isupper():
-        by_letter = _EURO if run[-1] in _LETTER_EURO else _RO
-        if len(run) <= 3:
-            return by_letter
-        return by_letter if _word_ro(run.lower()) == by_letter else None
-    return _word_ro(run.lower())
-
-
 def derived_text(name):
-    """떼어 낸 이슈의 출처 글 — 「X로부터 파생」 · 「X으로부터 파생」 · 정할 수 없으면 「X에서 파생」 · 이름이 없으면 「파생」."""
+    """떼어 낸 이슈의 출처 글 — 「X에서 파생」 · 이름이 없으면 「파생」."""
     if not name:
         return "파생"
-    j = ro_josa(name)
-    return "%s%s 파생" % (name, j + "부터" if j else "에서")
+    return "%s에서 파생" % name
 
 
 def _from(it):

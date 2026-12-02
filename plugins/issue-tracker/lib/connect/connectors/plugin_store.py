@@ -76,6 +76,6 @@ def read(cfg, today):
             else:
                 r["stalled"] = "나중에(조건 없음)"
         if it.get("det"):
-            r["detached_from"] = _detached_from(it)      # 목록 글 「(…로부터 파생)」과 같은 옛 부모
+            r["detached_from"] = _detached_from(it)      # 목록 글 「(…에서 파생)」과 같은 옛 부모
         out.append(r)
     return {"records": out, "warnings": [], "native_codes": True}

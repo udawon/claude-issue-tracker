@@ -179,7 +179,7 @@ class DetachedMarker(unittest.TestCase):
     def test_marker_everywhere_people_or_claude_read(self):
         for text in (ic.model_list(self.db, T(3), proj="p"), ic.open_list_text(self.db, T(3), proj="p"),
                      ic.text_view(self.db, T(3))):
-            self.assertIn("(A로부터 파생)", text)                               # 에이(받침 없음) · 2026-12-02 원님 「파생」
+            self.assertIn("(A에서 파생)", text)                                 # 2026-12-02 원님 「'~~에서 파생' 이거면 충분」
 
     def test_window_node_carries_origin(self):
         node = ic.tree_json(self.db, T(3))["trees"][0]["nodes"][0]

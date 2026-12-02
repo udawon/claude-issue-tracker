@@ -18,8 +18,8 @@
   OneLineRows   번호가 짧은 장부는 지금 그대로(번호 + 제목 + 상태 한 줄 · 잊힌 줄은 지금의 두 줄)
   FullNameTips  반증 V5: 방사형 마디의 읽어 주기 글과 나무 머리 풍선에 안쪽 번호(IT-n)가 남아 있었다 → 전체 이름으로
                 모아 보기 칸에도 마우스를 올리면 전체 이름
-  DetachedMark  떼어 낸 메인(Mindshare 장부 · 플러그인 자체)은 제목 바로 아래 줄에 「(<옛 부모>로부터 파생)」 · 모르면 「(파생)」 ·
-                로/으로는 목록 글과 같은 규칙(support.DERIVED_CASES 한 표 · 정할 수 없으면 「에서 파생」) ·
+  DetachedMark  떼어 낸 메인(Mindshare 장부 · 플러그인 자체)은 제목 바로 아래 줄에 「(<옛 부모>에서 파생)」 · 모르면 「(파생)」 ·
+                목록 글과 같은 문구(support.DERIVED_CASES 한 표) ·
                 진짜 메인·서브 줄은 표시 없음 · 풍선·읽어 주기 글에도 · 3층보다 깊은 줄도 그린다
   StateLegend   바닥줄 아래 한 줄: 「진행 = 7일 안에 손댐 · 보류는 기다릴 날짜·조건이 적힌 것만」 · 마우스를 올리면 잊힘 날수까지
 """
@@ -245,17 +245,17 @@ def det(n, frm):
 class DetachedMark(_Rows):
     """2026-12-02 Mindshare 점검 글(판 89283f908a0f): 부모가 닫혀 맨 위로 떼어 낸 일 134건(열린 메인 63건 중 45건)이 진짜 메인과 똑같이
     보였다. 플러그인 자체 이슈의 목록 글과 같은 문구 · 옛 부모를 모르면 짧게.
-    문구: 2026-12-02 원님 「떼어 낸 이슈의 경우 "파생"단어를 사용해줘. "메인 이슈" 로부터 파생 < 이런식으로」 →
-    「(EN-1-10으로부터 파생)」(십 · ㅂ 받침) · 모르면 「(파생)」.
+    문구: 2026-12-02 원님 「떼어 낸 이슈의 경우 "파생"단어를 사용해줘」 → 같은 날 「생각해보니 '~~에서 파생' 이거면 충분할거 같아!」 →
+    「(EN-1-10에서 파생)」 · 모르면 「(파생)」.
     자리: 목록 글은 제목 바로 뒤 같은 줄이지만, 340 폭 창에서 같은 줄에 두면 제목과 표시가 둘 다 잘렸다(2026-12-02 캡처
     「표 양식 ...  (ISS-261202-quarter-report 에서 떼어 …」 · 「(EN-1-12 에서 떼...」). 그래서 제목 바로 아래 줄에 둔다.
     이름은 창이 줄에 쓰는 꼴(ISS-YYMMDD- 를 뗀 코드명)로 · 풍선·읽어 주기 글은 전체 이름."""
 
     def test_a_detached_main_shows_its_old_parent_right_under_the_title(self):
         row = self.js("rowsOf(T([%s]))[0]" % det("N('EQ','EQ','결제 화면 정리','진행',0)", "EN-1-10"))
-        self.assertEqual(row["lines"], [["l1", ["cd=EQ", "tt=결제 화면 정리", "st=진행"]], ["l2d", ["df=(EN-1-10으로부터 파생)"]]])
+        self.assertEqual(row["lines"], [["l1", ["cd=EQ", "tt=결제 화면 정리", "st=진행"]], ["l2d", ["df=(EN-1-10에서 파생)"]]])
         self.assertIn("dml", row["li"].split())                             # 두 줄 높이는 줄(li) 단위로 맞춘다
-        self.assertIn("결제 화면 정리 (EN-1-10으로부터 파생)", row["aria"])           # 읽어 주기 글에도
+        self.assertIn("결제 화면 정리 (EN-1-10에서 파생)", row["aria"])           # 읽어 주기 글에도
 
     def test_an_unknown_old_parent_says_detached_only(self):
         row = self.js("rowsOf(T([%s]))[0]" % det("N('ER','ER','옛 부모 모름','진행',0)", ""))
@@ -271,13 +271,13 @@ class DetachedMark(_Rows):
         self.assertEqual([[c.split("=")[0] for c in ln[1]] for ln in gone["lines"]], [["cd", "tt"], ["st", "df"]])   # 잊힌 줄: 아래 줄 = 상태 · 표시
         longn = self.js("rowsOf(T([%s]))[0]" % det("N('IT-4','ISS-261201-pay-screen','결제 화면','진행',0)", "ISS-261130-main-work"))
         self.assertEqual([[c.split("=")[0] for c in ln[1]] for ln in longn["lines"]], [["tt", "st"], ["cd", "df"]])   # 이름이 긴 장부: 아래 줄 = 코드명 · 표시
-        self.assertEqual(longn["lines"][1][1][1], "df=(main-work로부터 파생)")      # 줄에는 창이 쓰는 짧은 이름
-        self.assertIn("(ISS-261130-main-work로부터 파생)", longn["aria"])           # 읽어 주기 글은 전체 이름
+        self.assertEqual(longn["lines"][1][1][1], "df=(main-work에서 파생)")      # 줄에는 창이 쓰는 짧은 이름
+        self.assertIn("(ISS-261130-main-work에서 파생)", longn["aria"])           # 읽어 주기 글은 전체 이름
 
     def test_hover_text_carries_the_mark_too(self):
         got = self.js("[tipText(%s),tipText(%s),tipText(N('ES','ES','그냥 메인','진행',0))]" % (
             det("N('EQ','EQ','결제 화면 정리','진행',0)", "EN-1-10"), det("N('ER','ER','모름','진행',0)", "")))
-        self.assertEqual(got, ["EQ 결제 화면 정리 (EN-1-10으로부터 파생)", "ER 모름 (파생)", "ES 그냥 메인"])
+        self.assertEqual(got, ["EQ 결제 화면 정리 (EN-1-10에서 파생)", "ER 모름 (파생)", "ES 그냥 메인"])
 
     def test_rows_deeper_than_three_levels_still_draw(self):
         """4층 깊이 쪽지는 Mindshare 가 고친다(PM 판단). 추적기는 3층보다 깊은 것이 와도 깨지지 않는다."""
@@ -288,7 +288,7 @@ class DetachedMark(_Rows):
 
 
 class DerivedWording(_Rows):
-    """창의 로/으로 고르기(derivedText)가 목록 글(lib/issues_core.derived_text)과 같은 답을 낸다 — 같은 표 support.DERIVED_CASES.
+    """창의 파생 문구(derivedText)가 목록 글(lib/issues_core.derived_text)과 같은 답을 낸다 — 같은 표 support.DERIVED_CASES.
     두 벌(파이썬 · 창 JavaScript)이라 갈라지면 같은 이슈가 창과 목록에서 다르게 보인다. 표 밖 이름 수백 개도 두 쪽을 맞대 본다."""
 
     def test_every_case_in_the_shared_table(self):
