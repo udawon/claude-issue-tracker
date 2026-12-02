@@ -106,7 +106,7 @@ class TrackerError(Exception):
 class NeedsDecision(TrackerError):
     """살아 있는 하위가 있어 부모를 아직 닫지 않았다(아무것도 안 바꿈). kind:
     sort = 가르기 표(하위마다 Claude 가 먼저 가르라고 돌려줌) · ask = 사용자에게 할 물음 한 줄(닫기 한 번에 한 번) ·
-    keep = 부모 안 닫음(지금 하는 남은 부분이 있음 · 사용자에게 알릴 한 줄). plan = [(일, 할 일, 까닭, 호스트 번호)] — 아래 일까지 전부."""
+    keep = 부모 안 닫음(지금 하는 남은 부분이 있음 · 사용자에게 알릴 한 줄). plan = [(일, 할 일, 까닭, 호스트 번호, 받은 가름)] — 아래 일까지 전부."""
 
     def __init__(self, issue, live, text, kind=None, plan=None):
         self.issue, self.live, self.kind, self.plan = issue, live, kind or "sort", plan or []
@@ -1164,7 +1164,7 @@ def _open_nodes(db, it):
 
 
 def _close_plan(db, it, subs, at):
-    """닫을 부모 it 아래 열린 일마다 가름 → [(일, 할 일, 까닭, 호스트 번호)] (위가 먼저).
+    """닫을 부모 it 아래 열린 일마다 가름 → [(일, 할 일, 까닭, 호스트 번호, 받은 가름)] (위가 먼저).
     subs: "close"/"detach" = 사용자가 「전부」라고 함(바로 밑 열린 일에만 · 그 아래 일은 따로) · 표 {번호: 가름} = Claude 판단 ·
     None = 표 없음(전부 기본값). 표에는 바로 밑 일도 그 아래 일(엑스트라)도 넣을 수 있다.
     할 일: close · detach · keep · ask · travel(살아 남는 윗일과 함께 그대로) · follow(물을 윗일의 답을 따름).
@@ -1201,7 +1201,7 @@ def _close_plan(db, it, subs, at):
         else:                                                # 윗일을 묻는다 → 사용자 일은 같이 묻고, 나머지는 윗일의 답을 따른다
             e = v if (v == SUB_ASK or (why == "given" and v == SUB_KEEP)) else EFF_FOLLOW
         eff[d["n"]] = e
-        plan.append((d, e, why, host))
+        plan.append((d, e, why, host, v))
     return plan
 
 
@@ -1221,7 +1221,7 @@ def _capped(items, fmt):
 def _kids_of(plan):
     """호스트 번호 → 그 바로 밑 열린 일들(plan 순서)."""
     kids = {}
-    for d, e, why, host in plan:
+    for d, e, why, host, _v in plan:
         kids.setdefault(host, []).append(d)
     return kids
 
@@ -1262,7 +1262,7 @@ _RULE_LINES = (
 def sort_sheet_text(db, it, plan, at, cli=False):
     """subs 없이 닫으려 할 때 — 열린 일마다 Claude 가 먼저 가르라는 표(도구 결과 글 · 모든 화면에서 Claude 가 읽는다)."""
     depth, rows = {it["n"]: -1}, []
-    for d, e, why, host in plan:
+    for d, e, why, host, _v in plan:
         depth[d["n"]] = depth.get(host, -1) + 1
         if len(rows) < NAME_CAP * 3:
             rows.append("%s- %s 「%s」: %s · %s · %d일째 → 판단을 안 주면 %s"
@@ -1283,9 +1283,9 @@ def sort_sheet_text(db, it, plan, at, cli=False):
 
 def _bundles(plan, kids, want):
     """할 일이 want 인 일 가운데 맨 위의 것들 → [(일, 그 아래 일들)]. 아래 일은 이름을 말할 것(물을 묶음 · 같이 끝낼 묶음)."""
-    effs = {d["n"]: e for d, e, why, host in plan}
+    effs = {d["n"]: e for d, e, why, host, _v in plan}
     out = []
-    for d, e, why, host in plan:
+    for d, e, why, host, _v in plan:
         if e in want and effs.get(host) not in want:
             out.append((d, _below(kids, d, effs, want)))
     return out
@@ -1307,7 +1307,7 @@ def ask_text(db, it, plan, cli=False):
     for d, below in asks:
         named_ask.update(x["n"] for x in [d] + below[:NAME_CAP])
     closes = _bundles(plan, kids, (SUB_CLOSE,))
-    dets = [d for d, e, why, host in plan if e == SUB_DETACH]
+    dets = [d for d, e, why, host, _v in plan if e == SUB_DETACH]
     rest = []
     if closes:
         rest.append("같이 끝냄 %d: %s" % (sum(1 + len(b) for _, b in closes),
@@ -1319,8 +1319,9 @@ def ask_text(db, it, plan, cli=False):
     line = ("[이슈] %s 「%s」 닫기 전에 하나만 묻습니다. %s: 같이 끝낼까요, 따로 둘까요? (따로 두면 맨 위 이슈로 남고 %s)%s"
             % (it["code"], it["title"], " · ".join(_bundle_text(d, b) for d, b in asks), mark,
                " (그 밖에 %s)" % " · ".join(rest) if rest else ""))
-    again = {d["code"]: e for d, e, why, host in plan if why in ("given", "all")}
-    for d, e, why, host in plan:
+    again = {d["code"]: _v for d, e, why, host, _v in plan if why in ("given", "all")}   # 받은 가름 그대로(할 일 follow·travel 은
+    #                                                       도구가 받지 않는 값이라 싣지 않는다 · 반증 v8r ①)
+    for d, e, why, host, _v in plan:
         if e == SUB_ASK and d["n"] in named_ask:
             again[d["code"]] = "<답: close 또는 detach>"
     tmpl = (" ".join("--sub %s=%s" % kv for kv in again.items()) if cli else "subs=" + json.dumps(again, ensure_ascii=False))
@@ -1333,7 +1334,7 @@ def ask_text(db, it, plan, cli=False):
 
 def keep_text(it, plan):
     """하나라도 「부모 안 닫음」이면 — 아무것도 안 바꾸고 사용자에게 알릴 한 줄."""
-    kept = [d for d, e, why, host in plan if e == SUB_KEEP]
+    kept = [d for d, e, why, host, _v in plan if e == SUB_KEEP]
     return "\n".join([
         "[이슈 추적기] %s 는 닫지 않았습니다(아무것도 안 바꿈). 사용자에게 아래 한 줄을 그대로 알리세요." % it["code"],
         "[이슈] %s 「%s」 안 닫았습니다 · %s 아직 하는 중 · 닫으려면 「같이 끝내」·「떼어 내」"
@@ -1386,6 +1387,26 @@ def _reopen_closed_with(db, it):
     return back
 
 
+def _left_closed_below(db, it):
+    """같이 끝낸 일 하나만 따로 다시 열 때 — 같은 닫기에서 끝난 그 아래 일들과, 그 닫기를 되살릴 기록(cw)을 가진 윗일.
+    → (아래 일들, 윗일 또는 None). 그 일의 끝낸 날(end)과 같은 날에 끝난 아래 일만 센다."""
+    end = it.get("end")
+    if not end:
+        return [], None
+    below = [x for x in _subtree(db, it["n"]) if x.get("st") in CLOSED and x.get("end") == end]
+    holder, p, seen = None, it, set()
+    while p.get("pa") is not None and p["n"] not in seen:
+        seen.add(p["n"])
+        p = db["issues"].get(str(p["pa"]))
+        if not isinstance(p, dict):
+            break
+        cw = p.get("cw")
+        if isinstance(cw, dict) and cw.get("t") == end:
+            holder = p
+            break
+    return below, holder
+
+
 def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, until=None, report=None):
     """→ (이슈, 바뀐 것 목록). 열린 일이 아래에 있는 이슈를 끝내면 일마다 가른다(_close_plan · 2026-12-02 결정):
     subs 없음 = 가르기 표(NeedsDecision sort) · 하나라도 keep = 부모 안 닫음(NeedsDecision keep) · 하나라도 ask = 물음 한 줄
@@ -1402,7 +1423,7 @@ def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, 
         live = _live_tops(db, it["n"])
         if live:
             plan = _close_plan(db, it, subs, at)
-            effs = [e for _, e, _, _ in plan]
+            effs = [e for _, e, _, _, _ in plan]
             out = parent_outcome(effs)
             cli = bool(report is not None and report.get("cli"))
             if subs is None:
@@ -1413,10 +1434,10 @@ def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, 
                 raise NeedsDecision(it, live, ask_text(db, it, plan, cli), "ask", plan)
             it.pop("cw", None)                              # 여기부터 바꾼다(물음·표·안 닫음은 위에서 이미 돌아감)
             kids = _kids_of(plan)
-            effs_n = {d["n"]: e for d, e, _, _ in plan}
+            effs_n = {d["n"]: e for d, e, _, _, _ in plan}
             closes = _bundles(plan, kids, (SUB_CLOSE,))
             cw, detached = [], []
-            for d, e, why, host in plan:
+            for d, e, why, host, _v in plan:
                 if e == SUB_CLOSE:
                     rec_ = {"n": d["n"], "st": d["st"]}
                     if isinstance(d.get("hold"), dict):
@@ -1442,6 +1463,7 @@ def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, 
             changes.append("제목")
     if new_st and new_st != it["st"]:
         reopening = it["st"] in CLOSED and new_st not in CLOSED
+        left, holder = _left_closed_below(db, it) if reopening else ([], None)
         it["st"] = new_st
         if new_st in CLOSED:
             it["end"] = stamp
@@ -1457,6 +1479,10 @@ def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, 
             back = _reopen_closed_with(db, it)
             if back:
                 changes.append("같이 끝냈던 하위 %d개 되살림(%s)" % (len(back), _capped(back, lambda x: "%s %s" % (x["code"], x["st"]))))
+            left = [x for x in left if x.get("st") in CLOSED]
+            if left and holder:                         # 같이 끝낸 서브만 따로 다시 열었다(반증 v8r ④) · 되살릴 기록을 가진
+                changes.append("아래 %d개는 끝남 그대로입니다(%s) · 함께 되살리려면 부모(%s)를 다시 여세요"   # 윗일이 있을 때만
+                               % (len(left), _capped(left, lambda x: x["code"]), holder["code"]))
     elif until and it["st"] == ST_HOLD:
         it["hold"] = {"until": until, "t": stamp}
         changes.append("기다릴 날 " + until)

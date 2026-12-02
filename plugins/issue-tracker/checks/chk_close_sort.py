@@ -424,6 +424,26 @@ class BelowItems(unittest.TestCase):
         self.assertIn("(아래 2개 포함: ", line)
         self.assertEqual(sorted(rep["closed"]), sorted(self.c(n) for n in self.four))
 
+    def template(self, text):
+        line = [ln for ln in text.splitlines() if ln.startswith("답을 받으면")][0]
+        return json.loads(line.split("subs=", 1)[1].split(" (같이", 1)[0])
+
+    def test_the_answer_template_carries_only_values_the_tool_takes(self):
+        """반증 v8r ①: 아래 일에 먼저 판단을 주고 윗일을 물으면 다시 부르기 예에 follow·travel(도구가 안 받는 값)이 실렸다.
+        예에는 받은 가름(close·detach·keep·ask)과 답 자리만 싣고, 그대로 채워 부르면 받아들여져야 한다."""
+        ok = ("close", "detach", "keep", "ask")
+        cases = [{self.c("popup-reference-collect"): "close"},                                   # 윗일(팝업)을 물음 → follow
+                 {self.c("popup-design-improve"): "detach", self.c("popup-reference-collect"): "detach"}]   # 떼어 낸 윗일 밑 → travel
+        for subs in cases:
+            db = json.loads(json.dumps(self.db))
+            _, text = asked(self, db, self.p, subs)
+            tm = self.template(text)
+            bad = [v for v in tm.values() if v not in ok and not v.startswith("<답")]
+            self.assertEqual(bad, [], (subs, tm))
+            filled = {k: ("close" if v.startswith("<답") else v) for k, v in tm.items()}
+            ic.update_issue(db, self.p, AT, status=ic.ST_DONE, subs=filled)        # 거절 없이 받아들여진다
+            self.assertEqual(ic.find(db, self.p)["st"], ic.ST_DONE)
+
     def test_detaching_a_sub_takes_its_items_below_along_and_says_so(self):
         rep = {}
         ic.update_issue(self.db, self.p, AT, status=ic.ST_DONE, report=rep,
@@ -515,6 +535,31 @@ class Reopen(unittest.TestCase):
         ic.update_issue(self.db, self.c("main-aa-work"), later + dt.timedelta(hours=1), status=ic.ST_RUN)
         self.assertEqual(states(self.db)["run-sub-work"][0], "취소")         # 따로 다시 끝낸 것은 그대로
         self.assertEqual(states(self.db)["below-step-work"][0], "진행")
+
+    def test_reopening_only_a_sub_says_its_items_below_stay_closed(self):
+        """반증 v8r ④: 같이 끝낸 서브만 따로 다시 열면 그 아래 일은 끝남 그대로다. 도구 답이 그 말을 하고 부모를 가리킨다."""
+        db = tree([("main-aa-work", None, "user", False, 5), ("sub-one-work", "main-aa-work", "user", False, 4),
+                   ("below-a-work", "sub-one-work", "user", False, 3), ("below-b-work", "sub-one-work", "user", False, 3)])
+        c = lambda n: code(db, n)
+        ic.update_issue(db, c("main-aa-work"), AT, status=ic.ST_DONE,
+                        subs={c("sub-one-work"): "close", c("below-a-work"): "close", c("below-b-work"): "close"})
+        later = AT + dt.timedelta(hours=1)
+        _, ch = ic.update_issue(db, c("sub-one-work"), later, status=ic.ST_RUN)
+        note = [x for x in ch if "끝남 그대로" in x]
+        self.assertEqual(len(note), 1, ch)
+        self.assertIn("아래 2개는 끝남 그대로입니다", note[0])
+        self.assertIn("부모(%s)를 다시 여세요" % c("main-aa-work"), note[0])
+        self.assertEqual(states(db)["below-a-work"][0], "끝남")
+        ic.update_issue(db, c("main-aa-work"), later + dt.timedelta(hours=1), status=ic.ST_RUN)   # 부모를 열면 아래 둘도 되살아난다
+        self.assertEqual({states(db)[n][0] for n in ("below-a-work", "below-b-work", "sub-one-work")}, {"진행"})
+        _, ch2 = ic.update_issue(db, c("below-a-work"), later + dt.timedelta(hours=2), status=ic.ST_DONE)
+        _, ch3 = ic.update_issue(db, c("below-a-work"), later + dt.timedelta(hours=3), status=ic.ST_RUN)
+        self.assertFalse([x for x in ch3 if "끝남 그대로" in x], ch3)      # 혼자 끝낸 일을 다시 열 때는 말하지 않는다
+        ic.update_issue(db, c("main-aa-work"), later + dt.timedelta(hours=4), status=ic.ST_DONE,
+                        subs={c("sub-one-work"): "close", c("below-a-work"): "close", c("below-b-work"): "close"})
+        ic.find(db, c("main-aa-work")).pop("cw")                                  # 되살릴 기록이 없는 꼴(옛 판이 닫음)
+        _, ch4 = ic.update_issue(db, c("main-aa-work"), later + dt.timedelta(hours=5), status=ic.ST_RUN)
+        self.assertFalse([x for x in ch4 if "끝남 그대로" in x], ch4)      # 맨 위를 열 때 「부모를 다시 여세요」라 하지 않는다
 
     def test_a_question_leaves_an_old_record_on_the_parent_untouched(self):
         db = tree([("main-aa-work", None, "user", False, 5), ("sub-one-work", "main-aa-work", "user", False, 4)])
