@@ -47,17 +47,28 @@ TOOLS = [
                                                    "32자까지 · 첫 낱말은 글자로 시작). 사용자가 이름을 말하면 그것을 그 꼴로"},
          "parent": {"type": "string", "description": "부모 이슈 번호(예: ISS-261201-login-error-fix · 코드명만 써도 같은 이름이 하나면 됨)"},
          "later": {"type": "boolean", "description": "나중에 할 일이면 true(보류)"},
-         "until": {"type": "string", "description": "보류를 풀 날짜 YYYY-MM-DD(선택)"}},
+         "until": {"type": "string", "description": "보류를 풀 날짜 YYYY-MM-DD(선택)"},
+         "by": {"type": "string", "enum": ["user", "claude"],
+                "description": "만든 까닭: user = 사용자가 시키거나 「예」라고 한 일 · claude = 사용자가 말하지 않았는데 Claude 가 일하다 찾아 "
+                               "만든 일. 부모를 닫을 때 하위를 가르는 데 쓴다(모르면 비움 = 사용자 일처럼 다룸)"}},
          "required": ["title", "name"]}},
     {"name": "issue_update",
-     "description": "이슈의 상태(진행·보류·끝남·취소)나 제목을 바꾼다. 진행 중인 서브가 있는 이슈를 끝내려면 "
-                    "subs 로 close(같이 끝냄) 또는 detach(떼어 냄)를 줘야 한다. 없으면 고를 것을 알려 준다. "
-                    "detach=true 면 이 이슈만 부모에서 떼어 홑 이슈로 올린다. 번호(이름)는 바뀌지 않는다.",
+     "description": "이슈의 상태(진행·보류·끝남·취소)나 제목을 바꾼다. 열린 하위가 있는 이슈를 끝낼 때는 사용자에게 바로 묻지 않고 "
+                    "하위마다 먼저 가른다: close(같이 끝냄: 닫는 말이 그 하위까지 덮음 · 부모를 위한 일이라 부모 결과로 끝남 · 이미 해결) · "
+                    "detach(떼어 냄: 사용자가 계속 원하는 별개 결과물이 남음 · 맨 위 이슈로 남고 「(부모에서 파생)」이 붙음) · "
+                    "keep(부모 안 닫음: 지금 하는 부모 일의 남은 부분). 판단이 안 서는 하위는 subs 에서 빼면 기본값이다"
+                    "(Claude 가 만든 하위이면서 보류였거나 하루 넘음 = 같이 끝냄 · 사용자가 「나중에」로 남긴 서브 = 떼어 냄 · 그 밖 = 사용자에게 물음). "
+                    "애매한 것이 남으면 아무것도 안 바꾸고 사용자에게 할 물음 한 줄을 돌려준다. 닫기 한 번에 한 번만 묻고, 답을 받은 뒤 다시 부른다. "
+                    "subs 없이 끝내려 하면 하위 목록과 기본값을 돌려준다(아무것도 안 바꿈). 처리하면 사용자에게 알릴 한 줄을 돌려준다. "
+                    "detach=true 면 이 이슈만 부모에서 떼어 맨 위로 올린다. 번호(이름)는 바뀌지 않는다.",
      "inputSchema": {"type": "object", "properties": {
          "code": {"type": "string", "description": "이슈 번호(예: ISS-261201-login-error-fix · 코드명만 써도 같은 이름이 하나면 됨)"},
          "status": {"type": "string", "enum": ["진행", "보류", "끝남", "취소"]},
          "title": {"type": "string"},
-         "subs": {"type": "string", "enum": ["close", "detach"]},
+         "subs": {"description": "열린 하위가 있는 이슈를 끝낼 때 하위마다 가름: {\"<하위 번호>\": \"close\"|\"detach\"|\"keep\"|\"ask\"} "
+                                 "(뺀 하위는 기본값) · \"auto\" = 모두 기본값 · \"close\"/\"detach\" = 사용자가 전부 그렇게 하라고 했을 때",
+                  "anyOf": [{"type": "object", "additionalProperties": {"type": "string", "enum": ["close", "detach", "keep", "ask"]}},
+                            {"type": "string", "enum": ["auto", "close", "detach"]}]},
          "detach": {"type": "boolean"},
          "until": {"type": "string", "description": "보류를 풀 날짜 YYYY-MM-DD(선택)"}},
          "required": ["code"]}},
@@ -153,7 +164,7 @@ def run_tool_inner(store, name, args, at, pj):
         with store.tx() as db:             # 이름: name(틀리면 거절 · 없으면 제목의 영어 낱말 2개 이상으로, 그것도 없으면 거절) → ISS-YYMMDD-코드명
             it, created = ic.new_issue(db, args.get("title"), at, parent=args.get("parent") or None, proj=pj,
                                        later=bool(args.get("later")), until=args.get("until") or None,
-                                       name=args.get("name") or None)
+                                       name=args.get("name") or None, by=args.get("by"))
             snap = dict(it)
         if created:
             try:                          # 이 폴더 카드가 답을 기다리는 중이면 「여기서 적었다」 표시(같은 이름 다른 폴더와 가름)
@@ -165,11 +176,15 @@ def run_tool_inner(store, name, args, at, pj):
             return "[%s] 이미 있는 이슈입니다: %s 「%s」(%s). 새로 만들지 않았습니다." % (snap["code"], snap["code"], snap["title"], snap["st"])
         return "[%s] %s 이슈를 만들었습니다: %s 「%s」(%s)" % (snap["code"], kind, snap["code"], snap["title"], snap["st"])
     if name == "issue_update":
-        with store.tx() as db:
+        rep = {}
+        with store.tx() as db:             # subs: 하위마다 가름 표(빈 표 포함) · "auto" · 옛 "close"/"detach" · JSON 글(ic.parse_subs)
             it, changes = ic.update_issue(db, args.get("code"), at, status=args.get("status") or None,
-                                          title=args.get("title") or None, subs=args.get("subs") or None,
-                                          detach=bool(args.get("detach")), until=args.get("until") or None)
+                                          title=args.get("title") or None, subs=args.get("subs"),
+                                          detach=bool(args.get("detach")), until=args.get("until") or None, report=rep)
             snap = dict(it)
+        if rep.get("line"):               # 하위를 가르고 닫았다 — 사용자에게 알릴 한 줄(원님 결정 「만들고 나서 한 줄로 알리는걸로」)
+            return rep["line"] + ("\n[이슈 추적기] 위 한 줄을 사용자에게 그대로 알리세요. 사용자가 되돌리라고 하면 부모와 같이 끝낸 하위를 "
+                                  "issue_update 로 진행으로 되돌립니다(떼어 낸 하위를 다시 붙이는 도구는 없습니다).")
         same = "바뀐 것 없음" + ("(손댄 날만 오늘로)" if snap["st"] not in ic.CLOSED else "")
         return "[%s] %s 「%s」: %s (지금 %s)" % (snap["code"], snap["code"], snap["title"],
                                             ", ".join(changes) or same, snap["st"])

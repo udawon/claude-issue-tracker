@@ -8,6 +8,7 @@ disable-model-invocation: true
 mcp__plugin_issue-tracker_tracker__issue_new 도구를 한 번 불러 메인 이슈를 만드세요. parent 는 주지 않습니다.
 제목(title)은 아래 「제목:」 뒤의 글을 고치지 말고 그대로 씁니다. 그 글이 비었으면 만들지 말고 제목을 물어보세요.
 코드명(name)은 그 제목을 보고 영어 소문자 낱말 2~4개를 붙임표로 이어 지어 줍니다(예: 결제 페이지 오류 수정 → pay-page-error-fix).
+사용자가 직접 청한 이슈이므로 by 는 "user" 로 줍니다.
 「제목:」 뒤의 글 끝에 「이름:」이나 「name:」 다음 영어 이름이 있으면 그것을 name 으로 쓰고, 그 부분은 제목에서 뺍니다.
 
 제목: $ARGUMENTS

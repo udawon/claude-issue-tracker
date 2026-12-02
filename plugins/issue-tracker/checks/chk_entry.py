@@ -588,7 +588,7 @@ class ToolServer(unittest.TestCase):
         self.assertRegex(texts[1], r"^\[ISS-\d{6}-aa-cs-reply\] ")
         self.assertRegex(texts[2], r"^\[ISS-\d{6}-tone-fix\] ")         # 서브도 같은 꼴(계층은 부모 칸)
         self.assertTrue(out[3]["result"]["isError"])
-        self.assertIn("①", texts[3])
+        self.assertIn("사용자에게 바로 묻지", texts[3])                   # 가를 표(2026-12-02 · 예전엔 ①②③ 고르기)
         self.assertIn("-tone-fix", texts[3])
         self.assertFalse(out[4]["result"].get("isError"))
         self.assertIn("-tone-fix", texts[5])
@@ -659,8 +659,8 @@ class TerminalCommand(unittest.TestCase):
         self.assertEqual(cli(["new", "서브 일", "--name", "sub-work", "--parent", "main-work", "--later"], self.data,
                              cwd=self.cwd).returncode, 0)
         p = cli(["set", "main-work", "--status", "끝남"], self.data, cwd=self.cwd)
-        self.assertEqual(p.returncode, 3)                                  # 고를 것이 있다
-        self.assertIn("①", p.stdout + p.stderr)
+        self.assertEqual(p.returncode, 3)                                  # 가를 것이 있다(아무것도 안 바뀜)
+        self.assertIn("사용자에게 바로 묻지", p.stdout + p.stderr)
         self.assertEqual(cli(["set", "main-work", "--status", "끝남", "--subs", "close"], self.data, cwd=self.cwd).returncode, 0)
         view = cli(["view"], self.data, cwd=self.cwd).stdout
         self.assertIn("메인 일", view)

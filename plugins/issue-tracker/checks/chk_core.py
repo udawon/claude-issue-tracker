@@ -115,7 +115,8 @@ class Creation(unittest.TestCase):
 
 
 class ClosingMainWithLiveSubs(unittest.TestCase):
-    """헌법 §4 — 메인을 끝낼 때 살아 있는 서브가 있으면 ① 같이 끝냄 ② 떼어 냄 ③ 메인을 끝내지 않음."""
+    """헌법 §4 — 메인을 끝낼 때 살아 있는 서브가 있으면 같이 끝냄 · 떼어 냄 · 메인을 끝내지 않음. 여기는 표 없이 부를 때와
+    한꺼번에 값(close · detach) · 하위마다 가르기는 chk_close_sort."""
 
     def setUp(self):
         self.db = fresh()
@@ -128,7 +129,8 @@ class ClosingMainWithLiveSubs(unittest.TestCase):
             ic.update_issue(self.db, "A", T(3), status=ic.ST_DONE)
         self.assertEqual(sorted(i["code"] for i in cm.exception.live), ["A-1", "A-2"])
         self.assertEqual(ic.find(self.db, "A")["st"], ic.ST_RUN)        # 아무것도 안 바뀜
-        self.assertIn("①", str(cm.exception))
+        self.assertEqual(cm.exception.kind, "sort")                     # Claude 가 먼저 가를 표(사용자에게 바로 묻지 않음 · 2026-12-02)
+        self.assertIn("사용자에게 바로 묻지", str(cm.exception))
 
     def test_close_together(self):
         ic.update_issue(self.db, "A", T(3), status=ic.ST_DONE, subs="close")
@@ -500,7 +502,7 @@ class Notices(unittest.TestCase):
 
     def test_guide_mentions_rules(self):
         g = ic.guide_text("tell", tools="mcp")
-        for w in ("이슈로 만들어", "서브 이슈로 남길까요", "나중에", "①", "issue_new"):
+        for w in ("이슈로 만들어", "서브 이슈로 남길까요", "나중에", "사용자에게 바로 묻지", "issue_new"):
             self.assertIn(w, g)
         # 5단계: 헛제안(검증 v4) — 사용자가 꺼낸 일만 묻는다 · Claude 가 답에서 꺼낸 일은 묻지 않는다
         self.assertIn("사용자가 꺼낸 일만", g)

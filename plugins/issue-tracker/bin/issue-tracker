@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """issue-tracker 터미널 명령 — 사람이 터미널에서 보거나, Claude 가 Bash 로 부르는 길(ⓑ). python3.9 호환.
 
-  issue-tracker new "<제목>" [--name <코드명>] [--parent <번호>] [--later] [--until YYYY-MM-DD]
+  issue-tracker new "<제목>" [--name <코드명>] [--parent <번호>] [--later] [--until YYYY-MM-DD] [--by user|claude]
                                                   # 번호 = ISS-YYMMDD-<코드명>(영어 소문자 낱말 2~4개 · 예 login-error-fix)
                                                   # --name 이 없으면 제목의 영어 낱말로 짓고, 못 지으면 종료 2(만들지 않음)
-  issue-tracker set <번호> [--status 진행|보류|끝남|취소] [--title ...] [--subs close|detach] [--detach] [--until ...]
+  issue-tracker set <번호> [--status 진행|보류|끝남|취소] [--title ...] [--sub <하위 번호>=close|detach|keep|ask ...]
+                    [--subs auto|close|detach] [--detach] [--until ...]
+                                                  # 열린 하위가 있는 이슈를 끝낼 때: --sub 로 하위마다 가름(뺀 하위는 기본값) ·
+                                                  # --subs auto = 모두 기본값 · close/detach = 사용자가 전부 그렇게 하라고 했을 때
   issue-tracker list [--all]                      # Claude 용 짧은 목록(이 폴더)
   issue-tracker view [--all] [--here]             # 사람이 보는 한 화면(모든 폴더 · --here 면 이 폴더만)
   issue-tracker export [--json 파일] [--js 파일] [--key 이름]   # 4판 창이 읽는 자료
@@ -13,7 +16,8 @@
   issue-tracker adopt [<이름 또는 폴더>]            # 이름 없이: 고를 곳 목록 · 이름(같은 기록 자리 아래) 또는 폴더: 그 이슈를 지금 자리로
                                                   # (지금 자리가 비었을 때만 · 원본은 그대로)
 기록 자리: ISSUE_TRACKER_DATA → CLAUDE_PLUGIN_DATA → 장터 설치본 자리에서 계산 → <설정 폴더>/plugins/data/issue-tracker*/ (lib/issues_core.resolve_data_dir)
-종료 코드: 0 성공 · 2 잘못된 입력 또는 PM 폴더(pmcc-core)·다른 곳에 연결된 폴더에서 new·set · 3 고를 것이 있음(진행 중인 서브)
+종료 코드: 0 성공 · 2 잘못된 입력 또는 PM 폴더(pmcc-core)·다른 곳에 연결된 폴더에서 new·set ·
+          3 아직 안 닫음(열린 하위를 가를 표 · 사용자에게 물을 한 줄 · 부모 안 닫음 · 아무것도 안 바꿈)
 """
 import argparse
 import json
@@ -54,11 +58,13 @@ def main(argv=None):
     a.add_argument("--parent")
     a.add_argument("--later", action="store_true")
     a.add_argument("--until")
+    a.add_argument("--by", choices=("user", "claude"))
     s = sub.add_parser("set")
     s.add_argument("code")
     s.add_argument("--status")
     s.add_argument("--title")
-    s.add_argument("--subs", choices=("close", "detach"))
+    s.add_argument("--subs", choices=("auto", "close", "detach"))
+    s.add_argument("--sub", action="append", default=[], metavar="<하위 번호>=close|detach|keep|ask")
     s.add_argument("--detach", action="store_true")
     s.add_argument("--until")
     li = sub.add_parser("list")
@@ -108,7 +114,7 @@ def main(argv=None):
         if ns.cmd == "new":
             with store.tx() as db:
                 it, created = ic.new_issue(db, " ".join(ns.title), at, parent=ns.parent, proj=proj, later=ns.later,
-                                           until=ns.until, name=ns.name)
+                                           until=ns.until, name=ns.name, by=ns.by)
                 snap = dict(it)
             if created:
                 try:                      # 이 폴더 카드가 답을 기다리는 중이면 「여기서 적었다」 표시(도구 서버와 같음)
@@ -120,12 +126,26 @@ def main(argv=None):
             if store.moved_aside:
                 print(ic.broken_text(store.moved_aside, moved=True), file=sys.stderr)
         elif ns.cmd == "set":
+            subs = ns.subs
+            if ns.sub:                    # 하위마다 가름 · --subs 는 auto 일 때만 같이 받는다(뺀 하위 = 기본값과 같은 뜻)
+                if subs not in (None, "auto"):
+                    raise ic.TrackerError("--sub 와 --subs %s 는 같이 줄 수 없습니다(--subs %s 는 하위 전부에 한 값)." % (subs, subs))
+                subs = {}
+                for pair in ns.sub:
+                    k, eq, v = pair.partition("=")
+                    if not eq or not k.strip():
+                        raise ic.TrackerError("--sub 는 <하위 번호>=close|detach|keep|ask 꼴로 주세요: %r" % pair)
+                    subs[k.strip()] = v.strip()
+            rep = {"cli": True}
             with store.tx() as db:
-                it, ch = ic.update_issue(db, ns.code, at, status=ns.status, title=ns.title, subs=ns.subs,
-                                         detach=ns.detach, until=ns.until)
+                it, ch = ic.update_issue(db, ns.code, at, status=ns.status, title=ns.title, subs=subs,
+                                         detach=ns.detach, until=ns.until, report=rep)
                 snap = dict(it)
-            print("[%s] %s 「%s」: %s (지금 %s)" % (snap["code"], snap["code"], snap["title"],
-                                               ", ".join(ch) or "바뀐 것 없음", snap["st"]))
+            if rep.get("line"):
+                print(rep["line"])
+            else:
+                print("[%s] %s 「%s」: %s (지금 %s)" % (snap["code"], snap["code"], snap["title"],
+                                                   ", ".join(ch) or "바뀐 것 없음", snap["st"]))
             if store.moved_aside:
                 print(ic.broken_text(store.moved_aside, moved=True), file=sys.stderr)
         elif ns.cmd == "list":
