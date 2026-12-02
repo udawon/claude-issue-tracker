@@ -137,6 +137,8 @@ def build(records: list, today: str, source: dict, sig: str, warnings=None, code
             rec["stalled"] = s["stalled"]
         if r.get("detached"):
             rec["detached"] = True
+            if par is None and isinstance(r.get("detached_from"), str):
+                rec["detached_from"] = r["detached_from"]    # 맨 위로 떼어 낸 일의 옛 부모(모르면 빈 글) · 다시 이어진 일은 표시 없음
         if s.get("no_date"):
             rec["no_date"] = True
         return rec

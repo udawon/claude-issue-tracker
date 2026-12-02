@@ -21,6 +21,15 @@ def sig(cfg, today):
     return stat_sig("plugin|%s" % cfg.get("proj"), [_path(cfg)], today)
 
 
+def _detached_from(it):
+    """떼어 낸 이슈의 옛 부모 이름 · 모르면 빈 글. 목록 글과 같은 함수(issues_core.detached_from)를 쓴다 — 두 벌로 두면 갈라진다."""
+    try:
+        import issues_core as ic          # registry 가 lib 를 경로에 올린다(follow · onboard 와 같은 길)
+        return ic.detached_from(it) or ""
+    except Exception:  # noqa: BLE001 — 옛 부모를 못 읽어도 나무는 그린다(창은 「(떼어 냄)」만)
+        return ""
+
+
 def read(cfg, today):
     try:
         with open(_path(cfg), encoding="utf-8") as fh:
@@ -66,5 +75,7 @@ def read(cfg, today):
                 r["waits"].append({"kind": "date", "what": until})
             else:
                 r["stalled"] = "나중에(조건 없음)"
+        if it.get("det"):
+            r["detached_from"] = _detached_from(it)      # 목록 글 「(… 에서 떼어 냄)」과 같은 옛 부모
         out.append(r)
     return {"records": out, "warnings": [], "native_codes": True}

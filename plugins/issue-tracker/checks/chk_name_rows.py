@@ -18,6 +18,9 @@
   OneLineRows   번호가 짧은 장부는 지금 그대로(번호 + 제목 + 상태 한 줄 · 잊힌 줄은 지금의 두 줄)
   FullNameTips  반증 V5: 방사형 마디의 읽어 주기 글과 나무 머리 풍선에 안쪽 번호(IT-n)가 남아 있었다 → 전체 이름으로
                 모아 보기 칸에도 마우스를 올리면 전체 이름
+  DetachedMark  떼어 낸 메인(Mindshare 장부 · 플러그인 자체)은 제목 바로 아래 줄에 「(옛 부모 에서 떼어 냄)」 · 모르면 「(떼어 냄)」 ·
+                진짜 메인·서브 줄은 표시 없음 · 풍선·읽어 주기 글에도 · 3층보다 깊은 줄도 그린다
+  StateLegend   바닥줄 아래 한 줄: 「진행 = 7일 안에 손댐 · 보류는 기다릴 날짜·조건이 적힌 것만」 · 마우스를 올리면 잊힘 날수까지
 """
 from __future__ import annotations
 
@@ -231,6 +234,81 @@ class FullNameTips(_Rows):
         self.assertNotIn("tr.root.id;t.appendChild(h)", rt)
         grid = src[src.index("Sticky.prototype.rGrid"):src.index("Sticky.prototype.mini")]
         self.assertIn("c.title=tipText(tr.root)", grid)
+
+
+def det(n, frm):
+    """노드 꼴(창 자료) 하나에 떼어 냄 칸을 붙인다(lib/connect/payload 가 맨 위 이슈에만 싣는 detached_from)."""
+    return "Object.assign(%s,{detached:true,detached_from:%s})" % (n, json.dumps(frm))
+
+
+class DetachedMark(_Rows):
+    """2026-12-02 Mindshare 점검 글(판 89283f908a0f): 부모가 닫혀 맨 위로 떼어 낸 일 134건(열린 메인 63건 중 45건)이 진짜 메인과 똑같이
+    보였다. 플러그인 자체 이슈의 목록 글과 같은 문구 「(EN-1-10 에서 떼어 냄)」 · 옛 부모를 모르면 「(떼어 냄)」.
+    자리: 목록 글은 제목 바로 뒤 같은 줄이지만, 340 폭 창에서 같은 줄에 두면 제목과 표시가 둘 다 잘렸다(2026-12-02 캡처
+    「표 양식 ...  (ISS-261202-quarter-report 에서 떼어 …」 · 「(EN-1-12 에서 떼...」). 그래서 제목 바로 아래 줄에 둔다.
+    이름은 창이 줄에 쓰는 꼴(ISS-YYMMDD- 를 뗀 코드명)로 · 풍선·읽어 주기 글은 전체 이름."""
+
+    def test_a_detached_main_shows_its_old_parent_right_under_the_title(self):
+        row = self.js("rowsOf(T([%s]))[0]" % det("N('EQ','EQ','결제 화면 정리','진행',0)", "EN-1-10"))
+        self.assertEqual(row["lines"], [["l1", ["cd=EQ", "tt=결제 화면 정리", "st=진행"]], ["l2d", ["df=(EN-1-10 에서 떼어 냄)"]]])
+        self.assertIn("dml", row["li"].split())                             # 두 줄 높이는 줄(li) 단위로 맞춘다
+        self.assertIn("결제 화면 정리 (EN-1-10 에서 떼어 냄)", row["aria"])           # 읽어 주기 글에도
+
+    def test_an_unknown_old_parent_says_detached_only(self):
+        row = self.js("rowsOf(T([%s]))[0]" % det("N('ER','ER','옛 부모 모름','진행',0)", ""))
+        self.assertEqual(row["lines"][1], ["l2d", ["df=(떼어 냄)"]])
+
+    def test_true_mains_and_sub_rows_have_no_mark(self):
+        rows = self.js("rowsOf(T([N('ES','ES','그냥 메인','진행',0),%s]))" % det("N('ES-1','ES-1','이상한 자료','진행',1)", "X"))
+        self.assertEqual([[[c.split("=")[0] for c in ln[1]] for ln in r["lines"]] for r in rows], [[["cd", "tt", "st"]], [["cd", "tt", "st"]]])
+        self.assertNotIn("dml", rows[0]["li"].split())
+
+    def test_the_mark_keeps_its_place_in_the_other_row_shapes(self):
+        gone = self.js("rowsOf(T([%s]))[0]" % det("N('EQ','EQ','오래 둔 일','잊혀진',0,20)", "EN-1-10"))
+        self.assertEqual([[c.split("=")[0] for c in ln[1]] for ln in gone["lines"]], [["cd", "tt"], ["st", "df"]])   # 잊힌 줄: 아래 줄 = 상태 · 표시
+        longn = self.js("rowsOf(T([%s]))[0]" % det("N('IT-4','ISS-261201-pay-screen','결제 화면','진행',0)", "ISS-261130-main-work"))
+        self.assertEqual([[c.split("=")[0] for c in ln[1]] for ln in longn["lines"]], [["tt", "st"], ["cd", "df"]])   # 이름이 긴 장부: 아래 줄 = 코드명 · 표시
+        self.assertEqual(longn["lines"][1][1][1], "df=(main-work 에서 떼어 냄)")      # 줄에는 창이 쓰는 짧은 이름
+        self.assertIn("(ISS-261130-main-work 에서 떼어 냄)", longn["aria"])           # 읽어 주기 글은 전체 이름
+
+    def test_hover_text_carries_the_mark_too(self):
+        got = self.js("[tipText(%s),tipText(%s),tipText(N('ES','ES','그냥 메인','진행',0))]" % (
+            det("N('EQ','EQ','결제 화면 정리','진행',0)", "EN-1-10"), det("N('ER','ER','모름','진행',0)", "")))
+        self.assertEqual(got, ["EQ 결제 화면 정리 (EN-1-10 에서 떼어 냄)", "ER 모름 (떼어 냄)", "ES 그냥 메인"])
+
+    def test_rows_deeper_than_three_levels_still_draw(self):
+        """4층 깊이 쪽지는 Mindshare 가 고친다(PM 판단). 추적기는 3층보다 깊은 것이 와도 깨지지 않는다."""
+        nodes = ",".join("N('A%s','A%s','깊이 %d','진행',%d)" % ("-1" * d, "-1" * d, d, d) for d in range(6))
+        rows = self.js("rowsOf(T([%s])).map(function(r){return r.lines[0][1];})" % nodes)
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(rows[5][1], "tt=깊이 5")
+
+
+class StateLegend(_Rows):
+    """2026-12-02 Mindshare 점검 글 부탁 (가) · PM 판단: 창에 상태 낱말 뜻을 보인다. Mindshare 「보류」 139건이 창에서 보류 0
+    (기다릴 것이 안 적혀 날수대로 진행·잊혀져가는·잊혀진)이라 헷갈렸다. 보류 표시 규칙(12/1 원님 결정 「가」)은 바꾸지 않는다."""
+
+    def test_the_legend_line_says_what_the_state_words_mean(self):
+        got = self.js("(function(){var s=Object.create(Sticky.prototype);s.leg=el('div','wleg');s.drawLegend();"
+                      "return [s.leg.textContent,s.leg.title];})()")
+        self.assertEqual(got[0], "진행 = 7일 안에 손댐 · 보류는 기다릴 날짜·조건이 적힌 것만")
+        for want in ("8~14일", "15일", "날수대로"):
+            self.assertIn(want, got[1])
+
+    def test_the_window_builds_the_legend_under_the_footer(self):
+        src = self.html()
+        ctor = src[src.index("function Sticky(cfg){"):src.index("Sticky.prototype.mount")]
+        self.assertLess(ctor.index("w.appendChild(this.foot)"), ctor.index("w.appendChild(this.leg)"))
+        self.assertLess(ctor.index("w.appendChild(this.leg)"), ctor.index("w.appendChild(this.pop)"))
+        self.assertIn("this.drawLegend()", src[src.index("Sticky.prototype.render=function"):src.index("/* ── 목록 ── */")])
+        css = src[src.index("<style>"):src.index("</style>")]
+        self.assertIn(".wleg{", css)
+        self.assertNotIn("—", got_legend_text(src))
+
+
+def got_legend_text(src):
+    a = src.index("var LEGEND=")
+    return src[a:src.index("\n", a)]
 
 
 if __name__ == "__main__":

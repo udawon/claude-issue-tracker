@@ -22,6 +22,7 @@ import issues_core as ic  # noqa: E402
 import judge as J  # noqa: E402
 import feed  # noqa: E402
 import follow  # noqa: E402
+import payload as PL  # noqa: E402
 import registry  # noqa: E402
 from connectors import KINDS, LABELS, plugin_store, pmcc_files, mindshare_ledger, md_folder, todo_file, github_issues  # noqa: E402
 
@@ -36,7 +37,7 @@ REAL = {"top": ["finished_trees", "meta", "trees"],
         "node": ["code", "days", "depth", "hold_reasons", "id", "last_activity", "last_basis", "link_kind", "parent",
                  "since", "since_basis", "stalled", "state", "status", "title"],
         "finished": ["code", "last_activity", "root", "size", "title"]}
-NODE_OPTIONAL = {"hold_reasons", "stalled", "detached", "code_stale", "broken_link", "broken_conditions"}
+NODE_OPTIONAL = {"hold_reasons", "stalled", "detached", "detached_from", "code_stale", "broken_link", "broken_conditions"}
 
 
 def by_key(res):
@@ -98,6 +99,72 @@ class Mindshare(unittest.TestCase):
             out = J.judge(res["records"], T)
             self.assertEqual([out[k]["state"] for k in ("AB", "AC", "AD")], [J.ST_RUN, J.ST_HOLD, J.ST_GONE])
             self.assertEqual(os.path.getmtime(db), before)
+
+
+class MindshareDetached(unittest.TestCase):
+    """Mindshare 장부는 부모가 닫히면 아직 열린 파생 하위를 맨 위 메인으로 떼어 내고 새 번호를 붙인다(Mindshare storage.py _promote ·
+    split_at · origin_parent_id). 창은 그 일을 진짜 메인과 갈라 「(옛 부모 에서 떼어 냄)」으로 보인다 · 장부는 읽기만 · 다시 잇지 않는다."""
+
+    def ledger(self, d, extra):
+        db = F.mindshare_db(os.path.join(d, "book.sqlite"))
+        import sqlite3
+        c = sqlite3.connect(db)
+        c.executemany("INSERT INTO issues VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", extra)
+        c.commit()
+        c.close()
+        return db
+
+    def test_detached_mains_carry_their_old_parent_from_the_ledger(self):
+        at = "2026-11-28T00:00:00+00:00"
+        with tempfile.TemporaryDirectory() as d:
+            db = self.ledger(d, [
+                ("EQ", None, "떼어 낸 일", "파생", "대기", at, at, None, at, "AB", "AB-3", None, "u6"),
+                ("ER", None, "옛 부모 모름", "파생", "진행", at, at, None, at, None, None, None, "u7"),
+                ("AB-2", "AB", "다시 이은 일", "파생", "진행", at, at, None, at, "AC", None, None, "u8"),
+                ("ES", None, "그냥 메인", "필수", "진행", at, at, None, None, None, None, None, "u9")])
+            before = os.path.getmtime(db)
+            res = mindshare_ledger.read({"db": db}, T)
+            p = PL.build(res["records"], T, {"kind": "mindshare_ledger", "key": "ms"}, "sig")
+            nodes = {n["id"]: n for t in p["trees"] for n in t["nodes"]}
+            self.assertEqual(nodes["EQ"].get("detached_from"), "AB")              # 장부의 옛 부모 번호
+            self.assertEqual(nodes["ER"].get("detached_from"), "")                # 모르면 빈 글(창은 「(떼어 냄)」만)
+            self.assertNotIn("detached_from", nodes["AB-2"])                     # 다시 이어진 일은 표시 없음(플러그인 규칙과 같음)
+            self.assertNotIn("detached_from", nodes["ES"])
+            self.assertEqual(nodes["EQ"]["depth"], 0)                            # 다시 잇지 않는다(장부가 정본)
+            self.assertEqual(os.path.getmtime(db), before)
+
+    def test_an_old_ledger_without_the_old_parent_column_still_reads(self):
+        with tempfile.TemporaryDirectory() as d:
+            import sqlite3
+            db = os.path.join(d, "book.sqlite")
+            c = sqlite3.connect(db)
+            c.executescript("CREATE TABLE issues(id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, status TEXT, created_at TEXT, "
+                            "last_activity_at TEXT, closed_at TEXT, split_at TEXT); CREATE TABLE decisions(id TEXT, issue_id TEXT, "
+                            "status TEXT);")
+            c.execute("INSERT INTO issues VALUES ('EQ',NULL,'떼어 낸 일','진행','2026-11-28','2026-11-28',NULL,'2026-11-28')")
+            c.commit()
+            c.close()
+            res = mindshare_ledger.read({"db": db}, T)
+            self.assertEqual(res["warnings"], [])
+            self.assertEqual(by_key(res)["EQ"].get("detached_from"), "")
+
+    def test_the_plugin_store_gives_the_same_mark(self):
+        """플러그인 자체 이슈도 같은 꼴(README 「떼어 낸 이슈의 옛 부모」 · 목록 글과 같은 옛 부모 이름)."""
+        at = ic.parse_t("2026-11-28T03:00:00+00:00")
+        db = ic.empty_db()
+        a, _ = ic.new_issue(db, "메인", at, proj="p", name="main-work")
+        x, _ = ic.new_issue(db, "떼어 낼 서브", at, parent=a["code"], name="detach-me", proj="p")
+        y, _ = ic.new_issue(db, "남은 서브", at, parent=a["code"], name="stay-sub", proj="p")
+        ic.update_issue(db, x["code"], at, detach=True)
+        with tempfile.TemporaryDirectory() as d:
+            F.write(os.path.join(d, "issues.json"), json.dumps(db, ensure_ascii=False))
+            res = plugin_store.read({"data_dir": d, "proj": "p"}, T)
+            p = PL.build(res["records"], T, {"kind": "plugin_store", "key": "p"}, "sig")
+            nodes = {n["code"]: n for t in p["trees"] for n in t["nodes"]}
+            self.assertEqual(nodes[x["code"]].get("detached_from"), a["code"])
+            self.assertEqual(nodes[x["code"]].get("detached_from"), ic.detached_from(x))
+            self.assertNotIn("detached_from", nodes[y["code"]])
+            self.assertNotIn("detached_from", nodes[a["code"]])
 
 
 class MdFolder(unittest.TestCase):

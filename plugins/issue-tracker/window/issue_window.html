@@ -24,6 +24,8 @@
     ⑥ 「예약」 칸 — 이슈 목록과 바닥줄 사이에 따로 둔 칸. 자료 meta.schedules(lib/schedules.view).
        Claude 를 통해 건 예약마다 상태 점 · 요약 한 줄 · 다음 시각 / 종류 · 언제 · 까닭 · 건 폴더(오른쪽) / 이슈. 예약이 없으면 칸을 숨긴다.
        보기만 한다(끄기·지우기 없음) — 누를 수 있는 것은 칸 접기·펼치기(<details>)뿐
+    ⑦ 상태 뜻 줄(2026-12-02) — 바닥줄 아래 「진행 = 7일 안에 손댐 · 보류는 기다릴 날짜·조건이 적힌 것만」 · 떼어 낸 메인 줄은 제목 아래
+       줄에 「(옛 부모 에서 떼어 냄)」(Mindshare 장부 · 이 추적기 기록 같은 꼴)
   관측 전용(헌법 §8) — 이슈 상태를 바꾸는 단추는 없다. 누르는 것은 접기·펼치기·복사·보기 바꾸기·볼 프로젝트 고르기뿐이다.
 -->
 <style>
@@ -88,6 +90,17 @@ html[data-theme="dark"],.th-dark{color-scheme:dark}
 .wbody.grid{padding:8px}
 .wfoot{flex:0 0 auto;display:flex;gap:8px;padding:6px 12px 7px;border-top:1px solid var(--line);font-size:11px;color:var(--text-2);font-variant-numeric:tabular-nums;white-space:nowrap}
 .wfoot .fl{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* ⑦ 상태 뜻 줄: 바닥줄과 한 덩어리(같은 크기·색 · 사이 틈만 좁힘) · 340 폭에 한 줄 · 넘치면 말줄임(마우스를 올리면 전부) */
+.wfoot{padding-bottom:2px}
+.wleg{flex:0 0 auto;padding:0 12px 7px;font-size:11px;line-height:15px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 떼어 낸 메인: 제목 바로 아래 줄 작은 회색(번호·상태와 같은 크기 · 이름이 긴 장부의 코드명 줄과 같은 꼴).
+   한 줄 줄은 두 줄이 된다(dml · 높이·표시점 자리는 nml 과 같이) · 잊힌 줄·이름이 긴 장부는 이미 있는 아래 줄에 붙는다 */
+.df{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:400;letter-spacing:0;color:var(--text-2)}
+.l2d{display:flex;align-items:center;min-width:0;min-height:14px;line-height:14px;white-space:nowrap}
+.l2f .df{margin-left:6px}
+.win.v6 .cx.dl{justify-content:flex-start;gap:0;padding-top:4px;padding-bottom:5px}
+.win.v6 li.dml.lv-main{--mid:14.5px}
+.win.v6 li.dml.lv-main > .rb{min-height:44px}
 .empty{padding:24px 8px;color:var(--text-2);text-align:center}
 
 /* ── 목록: 4판 그대로 ── */
@@ -209,6 +222,7 @@ li.s-gone{background:var(--forg-t2)}
 .win.v6 .cx.nm{justify-content:flex-start;gap:0;padding-top:4px;padding-bottom:5px}
 .l2n{display:flex;align-items:center;gap:6px;min-width:0;min-height:14px;line-height:14px;white-space:nowrap;color:var(--text-2)}
 .l2n .cd{flex:1 1 auto;max-width:none}
+.l2n.hasdf .cd{flex:0 1 auto}      /* 떼어 낸 메인: 표시를 코드명 바로 뒤에(오른쪽 끝으로 밀리지 않게) */
 .win.v6 .l2n .cd{font-weight:400}
 .l2n .st{margin-left:auto}
 .win.v6 li.nml.lv-main{--mid:14.5px}
@@ -451,7 +465,15 @@ var LONG_NAME_RE=/^ISS-\d{6}-./;
 function longNameView(T){function L(c){return LONG_NAME_RE.test(c||'');}
   return (T.trees||[]).some(function(t){return (t.nodes||[]).some(function(n){return L(n.code);});})||(T.finished_trees||[]).some(function(f){return L(f.code);});}
 /* 마우스 올림 풍선(방사형 제목 막대 · 모아 보기 칸): 번호 + 제목 + (번호와 다르면) 누르면 복사되는 이름. 안쪽 번호(IT-n)는 안 보인다 */
-function tipText(n){var ref=copyRef(n,n.id),code=n.code||'';return ((code?code+' ':'')+(n.title||'')+(ref&&ref!==code?' · '+ref:'')).replace(/^\s+|\s+$/g,'');}
+function tipText(n){var ref=copyRef(n,n.id),code=n.code||'',dt=detText(n);return ((code?code+' ':'')+(n.title||'')+(dt?' '+dt:'')+(ref&&ref!==code?' · '+ref:'')).replace(/^\s+|\s+$/g,'');}
+/* 떼어 낸 메인 표시(2026-12-02 Mindshare 점검 글 · PM 판단): 자료(lib/connect/payload)가 맨 위로 떼어 낸 이슈에만 detached_from 을 싣는다
+   (옛 부모 이름 · 모르면 빈 글). 플러그인 목록 글(issues_core._from)과 같은 문구. 다시 잇지 않는다(장부가 정본).
+   줄에는 창이 쓰는 짧은 이름(short · ISS-YYMMDD- 뗌) · 풍선·읽어 주기 글은 전체 이름 */
+function detText(n,short){if(!n||n.depth||typeof n.detached_from!=='string')return '';var f=short?codeText(n.detached_from):n.detached_from;return f?'('+f+' 에서 떼어 냄)':'(떼어 냄)';}
+/* 상태 낱말 뜻(2026-12-02 Mindshare 점검 글 부탁 (가) · PM 판단): 바닥줄 아래 한 줄 · 마우스를 올리면 잊힘 날수까지.
+   문턱은 lib/connect/judge.py(진행 0~7일 · 잊혀져가는 8~14일 · 잊혀진 15일부터). 보류 표시 규칙(12/1 원님 결정)은 바꾸지 않는다 */
+var LEGEND='진행 = 7일 안에 손댐 · 보류는 기다릴 날짜·조건이 적힌 것만';
+var LEGEND_TIP='진행 = 7일 안에 손댄 이슈\n보류 = 기다릴 날짜나 조건이 적혀 있고 아직 안 채워진 이슈\n잊혀져가는 = 8~14일 안 손댄 이슈\n잊혀진 = 15일 이상 안 손댄 이슈\n기다릴 것이 안 적힌 보류는 날수대로 진행·잊혀져가는·잊혀진으로 보입니다.';
 function fmtDate(s){var m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(s||'');return m?(+m[2])+'월 '+(+m[3])+'일':s;}
 function stateText(n){return FORG[n.state]?n.state+' '+n.days+'일':n.state;}
 function counts(list){var c={};list.forEach(function(n){c[n.state]=(c[n.state]||0)+1;});return ORDER.filter(function(k){return c[k];}).map(function(k){return [k,c[k]];});}
@@ -631,6 +653,7 @@ function Sticky(cfg){
   this.body=el('div','wbody');this.body.setAttribute('role','region');this.body.setAttribute('aria-label','이슈');w.appendChild(this.body);
   this.sched=el('details','wsched');this.sched.hidden=true;this.sched.open=true;w.appendChild(this.sched);   /* ⑥ 예약 칸 */
   this.foot=el('div','wfoot');this.fl=el('span','fl');this.foot.appendChild(this.fl);this.fw=el('span','fw');this.foot.appendChild(this.fw);w.appendChild(this.foot);
+  this.leg=el('div','wleg');w.appendChild(this.leg);   /* ⑦ 상태 뜻 줄 */
   this.pop=el('div','pop');this.pop.setAttribute('aria-hidden','true');w.appendChild(this.pop);
   this.toast=el('div','toast');this.toast.setAttribute('role','status');w.appendChild(this.toast);
   this.bind();
@@ -640,7 +663,7 @@ Sticky.prototype.mount=function(parent){parent.appendChild(this.root);this.rende
 Sticky.prototype.play=function(){if(!animOK())return;var r=this.root;r.classList.remove('play');void r.offsetWidth;r.classList.add('play');this.lastPlay=Date.now();clearTimeout(this._pt);this._pt=setTimeout(function(){r.classList.remove('play');},PLAY_MS);};
 Sticky.prototype.render=function(anim,fx){
   var self=this;this.hidePop();
-  this.fl.textContent=footText(this.T);this.drawWarn();this.drawTabs();this.drawSched();
+  this.fl.textContent=footText(this.T);this.drawLegend();this.drawWarn();this.drawTabs();this.drawSched();
   if(fx==='swap'&&this._userSwap){this._userSwap=false;this.flash('다음에도 '+(this.view==='list'?'목록':'방사형')+'으로 엽니다',null);}
   if(this.view==='list'){this.tool.hidden=true;this.tool.textContent='';this.body.className='wbody';this.lFit();}
   else{this.tool.hidden=false;this.rRender(anim,fx);}
@@ -706,24 +729,26 @@ Sticky.prototype.lRow=function(ln,lines,i,tr){
   else{
     b.dataset.act=k==='tfold'?'unfold':'copy';
     var full=n.title||n.id,shown=v6?listTitle(full):full;
-    var tt=el('span','tt',shown);
-    var lab=(n.code||'')+' '+full+', '+stateText(n);
+    /* 떼어 냄 표시는 제목 바로 아래 줄 — 340 폭에서 같은 줄에 두면 제목과 표시가 둘 다 잘렸다(2026-12-02 캡처) */
+    var tt=el('span','tt',shown),dt=detText(n,true),df=dt?el('span','df',dt):null;
+    var lab=(n.code||'')+' '+full+(dt?' '+detText(n):'')+', '+stateText(n);
     var cmp=null;if(k==='tfold'){cmp=el('span','cmp','아래 '+countsText(ln.counts));lab+=', 아래 이슈 접힘: '+countsText(ln.counts);}
     if(two){
       cx.classList.add('two');cx.appendChild(tt);
-      var l2=el('span','l2');l2.appendChild(el('span','cd',codeText(n.code)));if(cmp)l2.appendChild(cmp);l2.appendChild(this.lState(n,true));cx.appendChild(l2);
+      var l2=el('span','l2');l2.appendChild(el('span','cd',codeText(n.code)));if(df)l2.appendChild(df);if(cmp)l2.appendChild(cmp);l2.appendChild(this.lState(n,true));cx.appendChild(l2);
     }else if(nm){
       /* 이름이 긴 장부: 위 줄 = 제목(크기 그대로) + 접힌 수 + 오른쪽 상태 · 아래 줄 = 날짜 뗀 코드명(작은 회색).
          잊힌 줄은 지금처럼 제목 자리를 넓히려고 상태를 아래 줄로 내린다(코드명 오른쪽) */
       var fg=!!FORG[n.state];li.classList.add('nml');cx.classList.add('nm');
       l1.appendChild(tt);if(cmp)l1.appendChild(cmp);if(!fg)l1.appendChild(this.lState(n,v6));cx.appendChild(l1);
-      var l2n=el('span','l2n');l2n.appendChild(el('span','cd',codeText(n.code)));if(fg)l2n.appendChild(this.lState(n,true));cx.appendChild(l2n);
+      var l2n=el('span','l2n'+(df?' hasdf':''));l2n.appendChild(el('span','cd',codeText(n.code)));if(df)l2n.appendChild(df);if(fg)l2n.appendChild(this.lState(n,true));cx.appendChild(l2n);
     }else if(this.lv==='da'&&FORG[n.state]){
       /* 잊힌 줄만 두 줄: 상태 칸을 아래 줄로 내려 제목 자리를 넓힌다 */
       cx.classList.add('fg2');l1.appendChild(el('span','cd',codeText(n.code)));l1.appendChild(tt);if(cmp)l1.appendChild(cmp);cx.appendChild(l1);
-      var l2f=el('span','l2f');l2f.appendChild(this.lState(n,true));cx.appendChild(l2f);
+      var l2f=el('span','l2f');l2f.appendChild(this.lState(n,true));if(df)l2f.appendChild(df);cx.appendChild(l2f);
     }else{
       l1.appendChild(el('span','cd',codeText(n.code)));l1.appendChild(tt);if(cmp)l1.appendChild(cmp);l1.appendChild(this.lState(n,v6));cx.appendChild(l1);
+      if(df){li.classList.add('dml');cx.classList.add('dl');var l2d=el('span','l2d');l2d.appendChild(df);cx.appendChild(l2d);}
     }
     b.dataset.id=n.id;b.setAttribute('aria-label',lab+'. 이슈 번호 '+copyRef(n,n.id));
   }
@@ -732,6 +757,8 @@ Sticky.prototype.lRow=function(ln,lines,i,tr){
     tg.setAttribute('aria-expanded',folded?'false':'true');tg.setAttribute('aria-label',(folded?'펼치기: ':'한 줄로 접기: ')+(n.code||'')+' '+(n.title||''));li.appendChild(tg);}
   li.appendChild(b);return li;
 };
+/* 상태 뜻 줄(바닥줄 아래) — 글은 위 ⟦배치 판단⟧ 의 LEGEND · LEGEND_TIP */
+Sticky.prototype.drawLegend=function(){this.leg.textContent=LEGEND;this.leg.title=LEGEND_TIP;};
 /* ── 방사형 ── */
 Sticky.prototype.rRender=function(anim,fx){
   var M=this.M,rs=this.rs;this.body.textContent='';this.tool.textContent='';
@@ -833,6 +860,7 @@ Sticky.prototype.showPop=function(elm){
   var n=this.nodeById(elm.dataset.id);if(!n)return;var p=this.pop;p.textContent='';
   p.appendChild(el('div','pid',copyRef(n,n.id)));p.appendChild(el('div','ptt',n.title||n.id));   /* 전체 이름 = 누르면 복사되는 값 */
   p.appendChild(el('div','pst',(n.depth===0?'메인 이슈':n.depth===1?'서브 이슈':'엑스트라 이슈')+' · '+stateText(n)));
+  if(detText(n))p.appendChild(el('div','pst',detText(n)));
   /* 멈춤 상태(blocked·in_review)인데 기다리는 것이 안 적혀 잊힘으로 뜬 이슈 — 왜 보류가 아닌지 한 줄로 */
   if(n.stalled&&FORG[n.state])p.appendChild(el('div','pst',(n.stalled==='in_review'?'승인 대기로 멈춰 있지만':'막힘으로 멈춰 있지만')+' 무엇을 기다리는지 적혀 있지 않습니다'));
   p.appendChild(el('div','phint',elm.dataset.act==='unfold'?'누르면 아래 이슈를 펼칩니다':'누르면 번호를 복사합니다'));

@@ -5,6 +5,9 @@
 기다림: 그 이슈의 결정이 대기·보류 → 열린 기다림 · 답변된 결정의 answered_at → 채워진 날.
 상태 낱말 「보류」「막힘」「분류 대기」는 기다림이 아니다(stalled 로 보이기만) — 한 규칙 ③.
 번호(AB-3)는 옮기면 바뀐다(옛 번호 former_ids) — 창의 「누르면 복사」가 10초 안 옛 번호를 줄 수 있음(알려진 한계).
+떼어 낸 일: Mindshare 는 부모가 닫히면 아직 열린 파생 하위를 맨 위 메인으로 떼어 내고 새 번호를 붙인다(Mindshare
+mindshare/storage.py _promote: parent_id=NULL · split_at · origin_parent_id = 떼어 낼 때의 부모 번호). split_at 이 있으면 detached,
+옛 부모는 origin_parent_id 그대로(장부가 정본 · 다시 잇지 않음 · 그 칸이 없는 옛 장부·빈 값이면 빈 글 = 창은 「(떼어 냄)」만).
 """
 from __future__ import annotations
 
@@ -36,8 +39,10 @@ def read(cfg, today):
     except sqlite3.Error:
         return {"records": [], "warnings": ["Mindshare 장부를 열지 못했습니다."], "native_codes": True}
     try:
+        icols = {r[1] for r in conn.execute("PRAGMA table_info(issues)")}
         rows = [dict(r) for r in conn.execute(
-            "SELECT id,parent_id,title,status,created_at,last_activity_at,closed_at,split_at FROM issues")]
+            "SELECT id,parent_id,title,status,created_at,last_activity_at,closed_at,split_at%s FROM issues"
+            % (",origin_parent_id" if "origin_parent_id" in icols else ""))]
         dcols = {r[1] for r in conn.execute("PRAGMA table_info(decisions)")}
         dq = "SELECT issue_id,id,status%s FROM decisions" % (",answered_at" if "answered_at" in dcols else "")
         decs = [dict(r) for r in conn.execute(dq)]
@@ -62,6 +67,9 @@ def read(cfg, today):
                 last=local_date(r["last_activity_at"]) or local_date(r["created_at"]),
                 last_basis="Mindshare 마지막 움직임", status=r["status"] or "", created=local_date(r["created_at"]),
                 waits=waits.get(r["id"], []))
+        if r["split_at"]:
+            op = r.get("origin_parent_id")
+            x["detached_from"] = op.strip() if isinstance(op, str) else ""
         if r["status"] in STALLED:
             x["stalled"] = r["status"]
         out.append(x)
