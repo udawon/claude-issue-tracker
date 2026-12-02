@@ -920,6 +920,9 @@ class InstalledLayout(unittest.TestCase):
         data = self.seed("issue-tracker-claude-issue-tracker", ["지금 일"], now="2026-11-19T03:00:00+00:00")
         self.seed("issue-tracker-inline", ["옛 일"])
         path = os.path.join(data, "issues.json")
+        raw = json.load(open(path, encoding="utf-8"))
+        raw["auto_told"] = "2026-11-19T03:00:00+00:00"      # 0.6.0 안내를 이미 본 사람(안내 한 번 쓰기는 chk_auto_structure News)
+        json.dump(raw, open(path, "w", encoding="utf-8"), ensure_ascii=False)
 
         def stamp():
             s = os.stat(path)

@@ -13,12 +13,21 @@
   Notice       만든 뒤 알림 한 줄은 120자 안 · 서브 알림에 번호는 하나(부모는 제목) · 되돌리는 말
   RulePlaces   기본 = desc,start,turn · 거절하는 폴더(PM 폴더 · 다른 곳에 연결된 폴더)는 도구 설명 · 훅 글 어디에도 규칙 없음
   Words        규칙 · 알림 · 거절 글에 줄표 없음 · 처음 안내가 「이슈로 만들어」를 요구하지 않음 · 알려진 한계 문장
+  (반증 뒤 묶음)
+  TreeList     열린 나무는 최근에 손댄 것부터 채운다(가장 새 메인이 15줄 밖으로 밀리지 않음 · 기본 15줄) · 줄마다 120자 안
+               (긴 제목은 알림 줄처럼 자름) · 다른 폴더 부모를 「그 이슈는 진행」으로 부르지 않음
+  Move         다른 폴더 이슈 밑으로는 안 옮김 · 끝난 서브를 옮기면 같이 끝낸 그 아래 일의 기록도 따라가 다시 열면 되살림
+  Release      판 0.6.0 이상 · 바뀐 점 맨 위 절이 그 판 · 세 줄 안 · 줄마다 120자 안
+  News         이미 쓰던 사용자는 새 판 첫 사람 세션에 안내 한 줄을 한 번만(새 설치는 처음 안내 · 규칙을 안 싣는 자리 ·
+               헤드리스 · 요약 때는 안 띄우고 아껴 둠 · 앱 Code 화면은 Claude 첫 답 첫머리로) · README · 설치 안내에 같은 문장
 지어낸 제목·이름만 쓴다.
 """
 import copy
+import datetime as dt
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import unittest
@@ -103,6 +112,16 @@ def cli(args, data, cwd, **kw):
 
 def save(data, db):
     F.write(os.path.join(data, "issues.json"), json.dumps(db, ensure_ascii=False))
+
+
+def at_min(k):
+    """AT 한 시간 전부터 k 분 뒤(손댄 날 순서를 만들 때 · 모두 AT 앞)."""
+    return AT - dt.timedelta(hours=1) + dt.timedelta(minutes=k)
+
+
+def tree_rows(txt):
+    """열린 나무의 이슈 줄만(머리 · 「외 N개」 · 규칙 글 빼고)."""
+    return [r for r in txt.splitlines() if re.match(r"^\s*(└ )?\[(메인|서브|엑스트라|\d+단)\] ", r)]
 
 
 def feed(db, case):
@@ -280,6 +299,45 @@ class Move(unittest.TestCase):
         ic.update_issue(db, a["code"], AT, move_to=k["code"])                       # 끝난 a 를 x · y 와 함께 옮김
         ic.update_issue(db, a["code"], AT, status=ic.ST_RUN)
         self.assertEqual([ic.find(db, c["code"])["st"] for c in (x, y)], [ic.ST_RUN, ic.ST_RUN])
+
+    def test_move_under_another_folder_is_refused(self):
+        db, m, a, b, x, y = tree3()
+        q, _ = ic.new_issue(db, "다른 폴더 메인", AT, proj="q", name="other-folder-work")
+        for it in (b, x, m):
+            before = copy.deepcopy(db)
+            with self.assertRaises(ic.TrackerError) as cm:
+                ic.update_issue(db, it["code"], AT, move_to=q["code"])
+            self.assertIn("다른 폴더", str(cm.exception))
+            self.assertIn("아무것도 바꾸지 않았습니다", str(cm.exception))
+            self.assertNotIn("다른 폴더 메인", str(cm.exception))                    # 다른 폴더 제목은 대화로 안 샌다
+            self.assertEqual(db, before)
+
+    def test_closed_sub_moved_elsewhere_brings_its_closed_extras_back_when_reopened(self):
+        """메인을 하위째 닫음 → 끝난 서브를 다른 메인 밑으로 → 그 서브를 다시 엶: 같은 닫기에서 끝난 그 아래 일이 되살아난다
+        (반증 3: 전에는 끝남 그대로이고 되살릴 기록이 어디에도 없었다). 그 전에 따로 끝낸 일은 그대로 끝남."""
+        db, m, a, b, x, y = tree3()
+        k, _ = ic.new_issue(db, "다른 메인", AT, proj="p", name="other-main-work")
+        ic.update_issue(db, y["code"], at_min(1), status=ic.ST_DONE)                # y 는 따로 먼저 끝냄
+        ic.update_issue(db, m["code"], at_min(2), status=ic.ST_DONE,
+                        subs={a["code"]: "close", b["code"]: "close", x["code"]: "close"})
+        self.assertEqual({r["n"] for r in ic.find(db, m["code"])["cw"]["items"]}, {a["n"], b["n"], x["n"]})
+        ic.update_issue(db, a["code"], at_min(3), move_to=k["code"])                # 끝난 서브 a 를 x · y 와 함께 옮김
+        self.assertEqual({r["n"] for r in ic.find(db, m["code"])["cw"]["items"]}, {b["n"]})
+        self.assertEqual({r["n"] for r in ic.find(db, a["code"])["cw"]["items"]}, {x["n"]})
+        _, ch = ic.update_issue(db, a["code"], at_min(4), status=ic.ST_RUN)
+        self.assertEqual(ic.find(db, x["code"])["st"], ic.ST_RUN)
+        self.assertEqual(ic.find(db, y["code"])["st"], ic.ST_DONE)                  # 다른 날 끝낸 일은 그대로
+        self.assertTrue(any("되살림" in c for c in ch), ch)
+        ic.update_issue(db, m["code"], at_min(5), status=ic.ST_RUN)
+        self.assertEqual(ic.find(db, b["code"])["st"], ic.ST_RUN)                   # 옛 메인은 남은 서브만 되살림
+        self.assertEqual(ic.find(db, a["code"])["pa"], k["n"])
+
+    def test_open_sub_moved_out_takes_no_close_record(self):
+        db, m, a, b, x, y = tree3()
+        k, _ = ic.new_issue(db, "다른 메인", AT, proj="p", name="other-main-work")
+        ic.update_issue(db, x["code"], at_min(1), status=ic.ST_DONE)
+        ic.update_issue(db, a["code"], at_min(2), move_to=k["code"])
+        self.assertNotIn("cw", ic.find(db, a["code"]))
 
     def test_held_until_parent_waits_for_the_new_parent(self):
         db, m, a, b, x, y = tree3()
@@ -495,11 +553,16 @@ class TreeList(unittest.TestCase):
     def test_open_tree_shows_levels_and_parents(self):
         db, m, a, b, x, y = tree3()
         lines = ic.open_list_text(db, AT, "p").splitlines()
-        self.assertEqual(lines[0], "이 폴더(p)의 열린 이슈(들여쓰기 = 아래 일):")
-        self.assertTrue(lines[1].startswith("[메인] %s" % m["code"]))
-        self.assertTrue(lines[2].startswith("  └ [서브] %s" % a["code"]))
-        self.assertTrue(lines[3].startswith("    └ [엑스트라] %s" % x["code"]))
+        self.assertEqual(lines[0], "이 폴더(p)의 열린 이슈(최근에 손댄 것부터 · 들여쓰기 = 아래 일):")
+        self.assertTrue(lines[1].startswith("[메인] %s" % m["code"]))                # 같은 때 손댔으면 나중에 만든 일이 든 가지가 위
+        self.assertTrue(lines[2].startswith("  └ [서브] %s" % a["code"]))            # (y 를 가장 나중에 만들었다)
+        self.assertTrue(lines[3].startswith("    └ [엑스트라] %s" % y["code"]))
+        self.assertTrue(lines[4].startswith("    └ [엑스트라] %s" % x["code"]))
         self.assertTrue(lines[5].startswith("  └ [서브] %s" % b["code"]))
+        ic.update_issue(db, b["code"], AT - dt.timedelta(minutes=2), title="마이페이지 디자인 개선 1")   # 손댄 때가 다르면 그 순서
+        ic.update_issue(db, y["code"], AT - dt.timedelta(minutes=1), title="팝업 흐름 그리기 1")      # x 는 AT 그대로
+        lines = ic.open_list_text(db, AT, "p").splitlines()
+        self.assertEqual([ln.split()[2] for ln in lines[2:6]], [a["code"], x["code"], y["code"], b["code"]])
 
     def test_open_item_under_a_closed_parent_says_so(self):
         db, m, a, b, x, y = tree3()
@@ -514,6 +577,84 @@ class TreeList(unittest.TestCase):
             ic.new_issue(db, "일 %d" % k, AT, proj="p", name="work-item-%s" % "abcdefghijklmnopqrst"[k])
         lst = ic.open_list_text(db, AT, "p", limit=15)
         self.assertTrue(lst.endswith("외 5개"), lst)
+
+    def test_latest_mains_come_first_and_the_newest_is_never_pushed_out(self):
+        db = ic.empty_db()
+        made = []
+        for k in range(20):
+            it, _ = ic.new_issue(db, "일 %d" % k, at_min(k), proj="p", name="work-item-%s" % "abcdefghijklmnopqrst"[k])
+            made.append(it)
+        for txt in (ic.open_list_text(db, AT, "p"), ic.reminder_text(db, AT, "p", "tell", "mcp")):
+            rows = tree_rows(txt)
+            self.assertEqual(len(rows), 15, txt)                                     # 기본 15줄
+            self.assertTrue(rows[0].startswith("[메인] %s" % made[19]["code"]), rows[0])   # 가장 새 메인이 맨 위
+            self.assertNotIn(made[0]["code"], txt)                                   # 가장 오래된 것이 밀려남
+            self.assertTrue(txt.rstrip().endswith("외 5개"), txt[-40:])
+
+    def test_recent_work_deep_in_an_old_main_brings_its_parents_along(self):
+        db = ic.empty_db()
+        old, _ = ic.new_issue(db, "오래된 메인", at_min(0), proj="p", name="old-main-work")
+        sub, _ = ic.new_issue(db, "오래된 서브", at_min(0), parent=old["code"], proj="p", name="old-sub-work")
+        for k in range(20):
+            ic.new_issue(db, "새 일 %d" % k, at_min(1 + k), proj="p", name="new-item-%s" % "abcdefghijklmnopqrst"[k])
+        ex, _ = ic.new_issue(db, "방금 엑스트라", at_min(30), parent=sub["code"], proj="p", name="just-now-extra")
+        rows = tree_rows(ic.open_list_text(db, AT, "p"))
+        self.assertEqual(len(rows), 15)
+        self.assertTrue(rows[0].startswith("[메인] %s" % old["code"]), rows[:3])   # 아래 일을 방금 다뤄 메인도 최근
+        self.assertTrue(rows[1].startswith("  └ [서브] %s" % sub["code"]), rows[:3])
+        self.assertTrue(rows[2].startswith("    └ [엑스트라] %s" % ex["code"]), rows[:3])
+
+    def test_a_row_never_shows_without_its_parent_at_the_limit(self):
+        """15줄 끝에서 나무가 잘릴 때 아래 일만 실리고 부모가 빠지면 그 줄은 나무에 안 그려진다(줄이 모자람). 고른 일의 윗일은
+        함께 싣거나 아예 빼고, 그렇게 15줄을 채운다. 옛 기록처럼 아래 일이 윗일보다 최근이어도 윗일이 위에 함께 온다."""
+        db = ic.empty_db()
+        old, _ = ic.new_issue(db, "오래된 메인", at_min(0), proj="p", name="old-main-work")
+        sub, _ = ic.new_issue(db, "오래된 서브", at_min(0), parent=old["code"], proj="p", name="old-sub-work")
+        ex, _ = ic.new_issue(db, "오래된 엑스트라", at_min(0), parent=sub["code"], proj="p", name="old-extra-work")
+        for k in range(13):
+            ic.new_issue(db, "새 일 %d" % k, at_min(1 + k), proj="p", name="new-item-%s" % "abcdefghijklm"[k])
+        txt = ic.open_list_text(db, AT, "p")
+        rows = tree_rows(txt)
+        self.assertEqual(len(rows), 15, txt)
+        self.assertEqual(rows[-2:], [r for r in rows if old["code"] in r or sub["code"] in r])
+        self.assertTrue(rows[-2].startswith("[메인] %s" % old["code"]) and rows[-1].startswith("  └ [서브] %s" % sub["code"]))
+        self.assertNotIn(ex["code"], txt)
+        self.assertTrue(txt.endswith("외 1개"), txt[-20:])
+        db2 = ic.empty_db()                                                           # 옛 기록: 아래 일만 최근
+        m, _ = ic.new_issue(db2, "메인", at_min(0), proj="p", name="main-work-item")
+        s, _ = ic.new_issue(db2, "서브", at_min(0), parent=m["code"], proj="p", name="sub-work-item")
+        for k in range(20):
+            ic.new_issue(db2, "중간 일 %d" % k, at_min(1 + k), proj="p", name="mid-item-%s" % "abcdefghijklmnopqrst"[k])
+        db2["issues"][str(s["n"])]["t1"] = ic.iso(at_min(40))
+        rows = tree_rows(ic.open_list_text(db2, AT, "p"))
+        self.assertEqual(len(rows), 15)
+        self.assertTrue(rows[0].startswith("[메인] %s" % m["code"]) and rows[1].startswith("  └ [서브] %s" % s["code"]), rows[:2])
+
+    def test_tree_rows_cut_long_titles_like_the_notice(self):
+        db = ic.empty_db()
+        top = None
+        for k in range(20):
+            it, _ = ic.new_issue(db, "%02d" % k + "가" * 198, at_min(k), proj="p", name="long-title-%s" % "abcdefghijklmnopqrst"[k])
+            top = top or it
+        s, _ = ic.new_issue(db, "서" * 200, at_min(25), parent=top["code"], proj="p", name="long-sub-work")
+        ic.new_issue(db, "엑" * 200, at_min(26), parent=s["code"], proj="p", name="long-extra-work")
+        txt = ic.reminder_text(db, AT, "p", "tell", "mcp")
+        rows = tree_rows(txt)
+        self.assertEqual(len(rows), 15)
+        for r in rows:
+            self.assertLessEqual(len(r), ic.NOTICE_MAX, r)
+            self.assertIn("…」", r)                                                # 제목 끝을 줄였다는 표시
+        self.assertLessEqual(len(txt), len(ic.short_text()) + 80 + 15 * (ic.NOTICE_MAX + 1) + 10, len(txt))
+
+    def test_open_parent_in_another_folder_is_not_called_by_its_status(self):
+        """반증 4: 다른 폴더 이슈 밑의 일이 이 폴더 목록에서 「← X 밑(그 이슈는 진행)」으로 보였다(끝난 부모용 꼬리표)."""
+        db, m, a, b, x, y = tree3()
+        q, _ = ic.new_issue(db, "다른 폴더 메인", AT, proj="q", name="other-folder-work")
+        s, _ = ic.new_issue(db, "여기서 만든 일", AT, parent=q["code"], proj="p", name="here-made-work")
+        lst = ic.open_list_text(db, AT, "p")
+        self.assertIn("%s 「여기서 만든 일」(진행) ← %s 밑(다른 폴더 이슈)" % (s["code"], q["code"]), lst)
+        self.assertNotIn("그 이슈는 진행", lst)
+        self.assertNotIn("다른 폴더 메인", lst)
 
     def test_session_start_and_every_turn_carry_rule_and_tree(self):
         data, w = F.tmpdir("it-auto-d-", self), F.tmpdir("it-auto-w-", self)
@@ -590,6 +731,113 @@ class RulePlaces(unittest.TestCase):
         registry.save_connection(data, md, {"kind": "md_folder", "cfg": {"dir": os.path.join(md, "issues")}, "how": "asked"})
         self._no_rule_anywhere(data, ms)
         self._no_rule_anywhere(data, md)
+
+
+class Release(unittest.TestCase):
+    def test_this_release_is_at_least_0_6_0_with_three_short_lines(self):
+        import update_check as U
+        v = json.loads(F.read(os.path.join(PLUGIN, ".claude-plugin", "plugin.json")))["version"]
+        self.assertGreaterEqual(U.parse_version(v), U.parse_version("0.6.0"))
+        text = F.read(os.path.join(PLUGIN, "CHANGELOG.md"))
+        top = U.parse_notes(text)[0]
+        self.assertEqual(top[0], v)
+        raw, inside = [], False                      # 읽는 쪽(parse_notes)은 3줄 · 120자에서 자르므로 파일 그대로를 센다
+        for ln in text.splitlines():
+            if ln.startswith("## "):
+                if inside:
+                    break
+                inside = ln[3:].strip().split()[0] == v
+                continue
+            if inside and ln.strip().startswith(("- ", "* ")):
+                raw.append(ln.strip()[2:].strip())
+        self.assertTrue(1 <= len(raw) <= 3, raw)
+        self.assertEqual(raw, top[1])                # 잘리지 않고 그대로 보인다
+        for line in raw:
+            self.assertLessEqual(len(line), 120, line)
+            self.assertNotIn("—", line)
+        if v == "0.6.0":                                                           # 이 판 절은 자동 만들기와 창을 함께 담는다
+            body = " ".join(top[1])
+            for w in ("알아서 이슈로", "「○○ 밑으로」", "(X에서 파생)", "이슈 창"):
+                self.assertIn(w, body)
+
+
+class News(unittest.TestCase):
+    """이미 쓰던 사용자가 새 판 첫 세션을 열면 사람 화면에 안내 한 줄을 한 번만(반증 8: 아무 말 없이 자동으로 만들기 시작했다)."""
+
+    def setUp(self):
+        self.data, self.w = F.tmpdir("it-news-d-", self), F.tmpdir("it-news-w-", self)
+
+    def old_user(self, forgotten=False):
+        db, m, a, b, x, y = tree3()
+        for it in db["issues"].values():
+            it["proj"] = os.path.basename(self.w)
+            if forgotten:
+                it["t0"] = it["t1"] = "2026-11-01T03:00:00+00:00"
+        db["welcomed"] = "2026-11-20T03:00:00+00:00"
+        save(self.data, db)
+
+    def start(self, sid="s1", source="startup", **kw):
+        return run_hook("SessionStart", {"session_id": sid, "cwd": kw.pop("cwd", self.w), "source": source}, self.data,
+                        CLAUDE_PROJECT_DIR=kw.pop("project", self.w), **kw)
+
+    def told(self):
+        return json.loads(F.read(os.path.join(self.data, "issues.json"))).get("auto_told")
+
+    def test_existing_user_sees_the_news_once(self):
+        self.old_user()
+        o = self.start()
+        self.assertEqual(o.get("systemMessage", "").count(ic.AUTO_NEWS), 1, o.get("systemMessage"))
+        self.assertTrue(self.told())
+        o = self.start("s2")
+        self.assertNotIn(ic.AUTO_NEWS, json.dumps(o, ensure_ascii=False))
+
+    def test_welcomed_user_without_issues_also_sees_it(self):
+        db = ic.empty_db()
+        db["welcomed"] = "2026-11-20T03:00:00+00:00"
+        save(self.data, db)
+        self.assertIn(ic.AUTO_NEWS, self.start().get("systemMessage", ""))
+
+    def test_new_install_gets_the_welcome_not_the_news(self):
+        o = self.start()
+        self.assertIn(ic.WELCOME, o.get("systemMessage", ""))
+        self.assertNotIn(ic.AUTO_NEWS, o.get("systemMessage", ""))
+        self.assertTrue(self.told())
+        self.assertNotIn(ic.AUTO_NEWS, json.dumps(self.start("s2"), ensure_ascii=False))
+
+    def test_news_waits_where_it_would_not_be_seen_or_not_be_true(self):
+        self.old_user()
+        pm = F.tmpdir("it-news-pm-", self)
+        F.pmcc_folder(pm)
+        for kw in ({"ISSUE_TRACKER_GUIDE": "off"},                         # 끈 사람에게 「이제 만듭니다」는 틀린 말
+                   {"source": "compact"},                                   # 대화 요약
+                   {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"},                   # 헤드리스(사람이 안 봄)
+                   {"project": pm},                                         # 규칙을 안 싣는 PM 폴더(조용한 폴더라 훅이 먼저 끝남)
+                   {"cwd": pm}):                                            # 작업 폴더만 PM 폴더 안(쓰기 거절과 같은 판정)
+            kw = dict(kw)
+            o = self.start(source=kw.pop("source", "startup"), **kw)
+            self.assertNotIn(ic.AUTO_NEWS, json.dumps(o, ensure_ascii=False), kw)
+            self.assertIsNone(self.told(), kw)                              # 아껴 둔다
+        self.assertIn(ic.AUTO_NEWS, self.start("s9").get("systemMessage", ""))
+
+    def test_app_code_screen_hands_the_news_to_claude_with_the_forgotten_line(self):
+        self.old_user(forgotten=True)
+        o = self.start(CLAUDE_CODE_ENTRYPOINT="claude-desktop")
+        ctx = o["hookSpecificOutput"]["additionalContext"]
+        head = o["systemMessage"].splitlines()[0]
+        self.assertIn(ic.desktop_first_line_text(head + "\n" + ic.AUTO_NEWS), ctx)
+        self.assertIn("아래 2줄", ctx)
+
+    def test_news_says_how_to_turn_off_and_the_docs_carry_the_same_sentence(self):
+        self.assertTrue(ic.AUTO_NEWS.startswith("이슈 추적기 0.6.0: 이제 Claude 가 맡긴 일을 알아서 이슈로 만들고 한 줄로 알립니다"))
+        self.assertIn('"ISSUE_TRACKER_GUIDE": "off"', ic.AUTO_NEWS)
+        self.assertLessEqual(len(ic.AUTO_NEWS), 160)
+        self.assertNotIn("—", ic.AUTO_NEWS)
+        self.assertFalse(ic.rule_on(ic.guide_places({"ISSUE_TRACKER_GUIDE": "off"})))   # 안내가 말하는 끄는 값이 실제로 끈다
+        self.assertIn(ic.AUTO_NEWS, F.read(os.path.join(PLUGIN, "README.md")))
+        inst = os.path.join(os.path.dirname(os.path.dirname(PLUGIN)), "docs", "install.md")
+        if not os.path.exists(inst):
+            self.skipTest("저장소 뿌리 문서가 없는 사본")
+        self.assertIn(ic.AUTO_NEWS, F.read(inst))
 
 
 class Words(unittest.TestCase):

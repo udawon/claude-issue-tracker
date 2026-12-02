@@ -9,7 +9,7 @@
              상태(st · 보류면 hold = 무엇을 기다리나: until=parent|날짜|없음 · sat=조건이 채워진 시각) ·
              부모(pa) · 폴더 이름(proj — 경로 아님) · 자식 번호를 매긴 수(kids) · 만든 까닭(by: user|claude · 없으면 모름)
   그 밖 = welcomed(처음 안내를 띄운 시각) · adopted(옮겨 온 기록 자리 이름·시각) · stores_told(첫 화면에 알린 다른 기록 자리
-         이름들 · 같은 목록이면 다시 알리지 않는다) — 세션 번호는 남기지 않는다(5단계에서 focus 를 없앴다)
+         이름들 · 같은 목록이면 다시 알리지 않는다) · auto_told(0.6.0 「알아서 만듭니다」 안내를 띄운 시각 · 새 설치는 처음 안내 때) — 세션 번호는 남기지 않는다(5단계에서 focus 를 없앴다)
   연결 기억(connections.json · lib/connect/registry)과 따라가기 신호(follow.json · lib/connect/follow)는 같은 자리의 다른 파일
   저장하지 않는 것 = 프롬프트 원문 · 도구 출력 · 대화 본문 · 경로 · 세션 번호
   「마지막 손댐」(t1)은 도구로 그 이슈를 실제로 다룰 때만 옮긴다 — 만들기 · 상태·제목 바꾸기 · 같은 일 다시 꺼내기.
@@ -1166,14 +1166,17 @@ def _depth_error(db, p):
 
 
 def _move_target(db, it, ref):
-    """옮길 자리를 본다(아무것도 안 바꿈) → 옮길 부모 · 이미 그 밑이면 None. 끝난 이슈 밑 · 자기 자신이나 자기 아래(고리) ·
-    3단을 넘겨 더 깊어지는 옮김은 거절한다. 옛 깊은 나무(4단 이상)는 지금보다 더 깊어지지만 않으면 옮긴다(얕게 옮기기 · 제자리 높이)."""
+    """옮길 자리를 본다(아무것도 안 바꿈) → 옮길 부모 · 이미 그 밑이면 None. 다른 폴더 이슈 밑 · 끝난 이슈 밑 · 자기 자신이나
+    자기 아래(고리) · 3단을 넘겨 더 깊어지는 옮김은 거절한다. 옛 깊은 나무(4단 이상)는 지금보다 더 깊어지지만 않으면 옮긴다(얕게 옮기기 · 제자리 높이)."""
     to = _need(db, ref)
     if to["n"] == it["n"] or any(x["n"] == to["n"] for x in _subtree(db, it["n"])):
         raise TrackerError("%s 「%s」: 자기 자신이나 자기 아래(%s) 밑으로는 옮길 수 없습니다. 아무것도 바꾸지 않았습니다."
                            % (it["code"], it["title"], to["code"]))
     if to["n"] == it.get("pa"):
         return None
+    if to.get("proj") != it.get("proj"):         # 다른 폴더 이슈 밑: 이 폴더 목록에서 부모를 못 보여 「그 이슈는 진행」 같은 꼬리표가 붙었다(반증 4)
+        raise TrackerError("%s 는 다른 폴더의 이슈라 그 밑으로 옮기지 않습니다(부모와 아래 일은 같은 폴더). 아무것도 바꾸지 않았습니다. "
+                           "이 폴더의 이슈를 고르세요." % to["code"])
     if to["st"] in CLOSED:
         raise TrackerError("%s 「%s」는 %s 상태라 그 밑으로 옮기지 않습니다. 아무것도 바꾸지 않았습니다. "
                            "그 이슈를 다시 열거나 다른 이슈를 고르세요." % (to["code"], to["title"], to["st"]))
@@ -1187,9 +1190,14 @@ def _move_target(db, it, ref):
 
 
 def _forget_closed_with(db, moved):
-    """옮기는 이슈들(it 와 그 아래)을 바깥 윗일의 닫기 기록(cw)에서 뺀다. 옮긴 뒤 옛 부모를 다시 열어도 옮긴 일은 되살리지 않는다
-    (옛 부모 일이 아니게 됐다). 옮기는 이슈 안의 닫기 기록은 그대로 함께 간다."""
+    """옮기는 이슈들(moved[0] = 옮기는 이슈 · 나머지 = 그 아래)을 바깥 윗일의 닫기 기록(cw)에서 뺀다. 옮긴 뒤 옛 부모를 다시 열어도
+    옮긴 일은 되살리지 않는다(옛 부모 일이 아니게 됐다). 옮기는 이슈 안의 닫기 기록은 그대로 함께 간다.
+    옮기는 이슈가 끝났고 그 아래 일이 같은 닫기(같은 끝낸 날)에서 함께 끝났으면, 그 아래 일의 기록은 버리지 않고 옮기는 이슈의
+    닫기 기록으로 옮겨 싣는다 — 옮긴 뒤 그 이슈를 다시 열면 함께 되살아난다(반증 3: 전에는 끝남 그대로이고 되살릴 기록이 없었다)."""
+    root = moved[0]
     ns = {x["n"] for x in moved}
+    end = root.get("end") if root.get("st") in CLOSED else None
+    carry = []
     for h in db["issues"].values():
         cw = h.get("cw")
         if h["n"] in ns or not isinstance(cw, dict) or not isinstance(cw.get("items"), list):
@@ -1197,10 +1205,21 @@ def _forget_closed_with(db, moved):
         keep = [r for r in cw["items"] if not (isinstance(r, dict) and r.get("n") in ns)]
         if len(keep) == len(cw["items"]):
             continue
+        if end and cw.get("t") == end:
+            carry += [r for r in cw["items"] if isinstance(r, dict) and r.get("n") in ns and r.get("n") != root["n"]]
         if keep:
             cw["items"] = keep
         else:
             h.pop("cw", None)
+    if not carry:
+        return
+    own = root.get("cw")
+    if not (isinstance(own, dict) and isinstance(own.get("items"), list)):
+        root["cw"] = {"t": end, "items": carry}
+    elif own.get("t") == end:                       # 같은 닫기의 기록이 이미 있으면 합친다(같은 일은 한 번만)
+        have = {r.get("n") for r in own["items"] if isinstance(r, dict)}
+        own["items"] += [r for r in carry if r.get("n") not in have]
+    # 다른 닫기의 기록을 이미 가졌으면 덮지 않는다(그 기록이 그 이슈의 「같이 끝낸 일」이다) · 옮겨 싣지 못한 일은 하나씩 다시 연다
 
 
 def _move(db, it, to, at):
@@ -2041,19 +2060,53 @@ def model_list(db, at, proj=None, show_all=False):
     return "\n".join(out)
 
 
+def _recent(it):
+    """최근에 손댄 순서의 열쇠(마지막 손댐 t1 · 못 읽으면 맨 뒤 · 같으면 나중에 만든 것 먼저)."""
+    t = parse_t(it.get("t1"))
+    return (t.timestamp() if t else float("-inf"), it["n"])
+
+
+def _fit_row(build, title, limit=NOTICE_MAX):
+    """줄 하나를 limit 글자 안으로(알림 한 줄과 같은 기준 · 제목만 줄이고 8자 밑으로는 안 줄임)."""
+    line = build(title)
+    over = len(line) - limit
+    if over > 0:
+        line = build(_cut(title, max(8, len(title) - over)))
+    return line
+
+
 def open_list_text(db, at, proj, limit=15):
     """모델에게 넣는 「이 폴더의 열린 이슈」 나무(세션 시작 · 매 말). 줄마다 단 이름([메인]·[서브]·[엑스트라] · 옛 깊은 나무는 [4단]…)과
-    들여쓰기로 부모를 보인다 — 부모를 모르면 Claude 가 서브를 메인으로 만든다(4단계 실험). 부모가 끝나 열린 줄의 맨 위가 된 일은
-    「← 부모 밑(그 이슈는 끝남)」을 붙인다. 다른 폴더 제목은 넣지 않는다(대화로 새지 않게). limit 줄이 넘으면 「외 N개」."""
+    들여쓰기로 부모를 보인다 — 부모를 모르면 Claude 가 서브를 메인으로 만든다(4단계 실험).
+    limit 줄은 최근에 손댄 일부터 채운다(반증 5: 오래된 것부터 채워 메인이 많으면 가장 새 메인이 안 보였다). 고른 일의 열린 윗일은
+    함께 싣거나 아예 빼고(부모 없이 아래 일만 실리면 그 줄은 안 그려진다), 맨 위 줄과 형제는 가장 최근 일이 든 가지가 위
+    (윗일보다 아래 일을 더 최근에 다룬 옛 기록도 그 가지가 위). 줄마다 알림 한 줄처럼 120자 안(긴 제목은 자름 · 반증 6).
+    부모가 끝나 열린 줄의 맨 위가 된 일은 「← 부모 밑(그 이슈는 끝남)」, 부모가 다른 폴더에 있으면 「← 부모 밑(다른 폴더 이슈)」.
+    다른 폴더 제목은 넣지 않는다(대화로 새지 않게). 다 못 실으면 「외 N개」."""
     states = classify(db, at)
     rows = [it for it in db["issues"].values() if it.get("proj") == proj and it["st"] not in CLOSED]
     if not rows:
         return "이 폴더(%s)의 열린 이슈: 없음" % (proj or "?")
     ids = {it["n"] for it in rows}
+    up_of = {it["n"]: (it.get("pa") if it.get("pa") in ids else None) for it in rows}
+    rank = {}                                                   # 고른 차례(작을수록 최근 일이 든 가지) · 그린 순서도 이것
+    for it in sorted(rows, key=_recent, reverse=True):          # 최근에 손댄 일부터 · 그 열린 윗일과 함께
+        chain, x = [], it["n"]
+        while x is not None and x not in rank and x not in chain:
+            chain.append(x)
+            x = up_of[x]
+        if chain and len(rank) + len(chain) <= limit:
+            for c in chain:
+                rank[c] = len(rank)
+        if len(rank) >= limit:
+            break
+    pick = set(rank)
+    order = lambda i: -rank[i["n"]]                             # noqa: E731  stack 이라 뒤에서 꺼낸다
     idx = {}
-    for it in sorted(rows, key=lambda i: i["n"]):
-        idx.setdefault(it.get("pa") if it.get("pa") in ids else None, []).append(it)
-    out, seen, stack = [], set(), [(it, 0) for it in reversed(idx.get(None, []))]
+    for it in rows:
+        if it["n"] in pick:
+            idx.setdefault(up_of[it["n"]], []).append(it)
+    out, seen, stack = [], set(), [(it, 0) for it in sorted(idx.get(None, []), key=order)]
     while stack:
         it, d = stack.pop()
         if it["n"] in seen:
@@ -2062,12 +2115,17 @@ def open_list_text(db, at, proj, limit=15):
         up = ""
         if d == 0 and it.get("pa") is not None:
             p = db["issues"].get(str(it.get("pa"))) or {}
-            up = " ← %s 밑(그 이슈는 %s)" % (p.get("code", "?"), p.get("st", "?"))
-        out.append("%s%s[%s] %s 「%s」(%s)%s%s" % ("  " * d, "└ " if d else "", level_name(level_of(db, it)), it["code"],
-                                                it["title"], _label(states[it["n"]]), _from(it), up))
-        stack.extend((c, d + 1) for c in reversed(idx.get(it["n"], [])))
-    more = len(rows) - min(len(out), limit)
-    return "이 폴더(%s)의 열린 이슈(들여쓰기 = 아래 일):\n%s%s" % (proj, "\n".join(out[:limit]), "\n외 %d개" % more if more > 0 else "")
+            if p.get("st") in CLOSED:
+                up = " ← %s 밑(그 이슈는 %s)" % (p.get("code", "?"), p["st"])
+            elif p.get("proj") != proj:
+                up = " ← %s 밑(다른 폴더 이슈)" % p.get("code", "?")
+        head = "%s%s[%s] %s" % ("  " * d, "└ " if d else "", level_name(level_of(db, it)), it["code"])
+        tail = "(%s)%s%s" % (_label(states[it["n"]]), _from(it), up)
+        out.append(_fit_row(lambda t: "%s 「%s」%s" % (head, t, tail), it["title"]))
+        stack.extend((c, d + 1) for c in sorted(idx.get(it["n"], []), key=order))
+    more = len(rows) - len(out)
+    return "이 폴더(%s)의 열린 이슈(최근에 손댄 것부터 · 들여쓰기 = 아래 일):\n%s%s" % (
+        proj, "\n".join(out), "\n외 %d개" % more if more > 0 else "")
 
 
 def notice(db, at, limit=2, extra=None, tail=None, tail_alone=False):
@@ -2163,6 +2221,11 @@ def skipped_text(count, path):
 
 WELCOME = ("이슈 추적기가 켜졌습니다. 맡기신 일은 Claude 가 알아서 이슈로 만들어(큰 일 밑에 작은 일 · 3단까지) 답 끝에 한 줄로 "
            "알립니다. 아니면 「지워」·「메인으로」·「○○ 밑으로」라고 하시면 됩니다. 보기: /issue-tracker:issues")
+# 이미 쓰던 사용자가 0.6.0 을 받은 뒤 첫 사람 세션에 한 번(훅 · auto_told). 새로 설치한 사람은 WELCOME 이 같은 말을 한다.
+# 끄는 법은 실제로 도는 길만 적는다: settings.json 의 "env" 값이 훅 · 도구 서버에 닿는다(격리 실측 · README 「설정」).
+# README · docs/install.md 에 같은 문장을 그대로 둔다(시험이 대조).
+AUTO_NEWS = ('이슈 추적기 0.6.0: 이제 Claude 가 맡긴 일을 알아서 이슈로 만들고 한 줄로 알립니다 · '
+             '끄려면 ~/.claude/settings.json 의 "env" 에 "ISSUE_TRACKER_GUIDE": "off" 를 넣습니다')
 
 
 def _tool_words(tools):
@@ -2291,8 +2354,10 @@ def desktop_first_line_text(line):
     """앱에서 첫 화면 한 줄(켜졌습니다 · 잊힘 알림)을 Claude 첫 답 첫머리에 싣게 하는 지시(앱은 사람 화면 글을 접는다).
     사용자 지침이 첫머리(인사말 등)를 정해 두었으면 그 바로 다음 줄. 「맨 앞」이라 적으면 인사말 지침과 같은 자리를 다툰다
     (2026-12-01 원님 손 시험 뒤 · PM 발주)."""
+    k = line.count("\n") + 1                       # 새 판 안내가 잊힘 알림과 같이 오면 두 줄(각각 그대로)
+    what = "아래 한 줄을 고치지 말고 그대로 한 줄로" if k == 1 else "아래 %d줄을 고치지 말고 그대로 한 줄씩" % k
     return ("[이슈 추적기 · 첫 답 첫머리 한 줄] 이 사용자는 Claude 데스크톱 앱을 씁니다. 앱은 세션 시작 알림을 접어서 보여 줍니다. "
-            "당신의 이번 첫 답 첫머리에 아래 한 줄을 고치지 말고 그대로 한 줄로 보여 주세요. "
+            "당신의 이번 첫 답 첫머리에 " + what + " 보여 주세요. "
             "사용자 지침이 정한 첫머리(인사말 등)가 있으면 그 바로 다음 줄에 보여 주세요. "
             "그다음 줄부터 사용자의 말에 답하세요. 첫 답 뒤로는 이 줄을 다시 꺼내지 마세요.\n" + line)
 

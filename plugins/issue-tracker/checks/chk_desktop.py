@@ -475,6 +475,7 @@ class FirstLine(DeskBase):
         st = ic.Store(self.data)
         with st.tx() as db:
             db["welcomed"] = "2026-11-01T03:00:00+00:00"
+            db["auto_told"] = "2026-11-01T03:00:00+00:00"      # 0.6.0 안내도 이미 본 사람(그 안내는 chk_auto_structure News)
         e = os.path.join(self.tmp, "app")
         os.makedirs(e)
         _, ctx = self.start(e)

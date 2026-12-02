@@ -7,6 +7,8 @@
                       한 줄은 Claude 첫 답 첫머리에 싣게 넘긴다(사용자 지침이 정한 인사말 등이 있으면 그 다음 줄 · 사람 화면 글도
                       그대로). 그 밖의 진입점(터미널)은 아래 그대로.
   SessionStart      : 첫 줄 알림(systemMessage · 사용자 화면용). 첫 줄은 언제나 잊혀진·잊혀져가는 이슈 알림 자리다.
+                      이미 쓰던 사용자는 0.6.0 첫 사람 세션에 「알아서 만듭니다 · 끄는 법」 한 줄을 한 번(auto_told · 규칙을 싣는
+                      자리에서만 · 헤드리스 · 요약 때는 아껴 둠).
                       그다음 처음 안내(설치 뒤 한 번) · 처음 켠 폴더의 연결 카드(lib/connect/onboard · 고를 것이 있을 때 한 번 · 새로 연 세션만) ·
                       저장 파일이 깨졌으면 원본 자리 /
                       옮겨 둔 원본이 남아 있으면 그 자리 / 건너뛴 이슈 수 / 처음이면 안내 / 옮겨 온 기록 / 자동 허용 이야기
@@ -311,6 +313,7 @@ def main():
             with store.tx() as db:        # 처음 세션에 파일을 만들어 둔다(터미널 명령이 같은 자리를 찾게). 그 뒤로는 읽기만
                 if not db["issues"] and not db.get("welcomed"):
                     db["welcomed"] = ic.iso(at)
+                    db["auto_told"] = db.get("auto_told") or ic.iso(at)   # 처음 안내가 「알아서 만듭니다」를 이미 말한다
                     rest.append(ic.WELCOME)
                     welcomed = True
                 snap = json.loads(json.dumps(db))
@@ -335,6 +338,19 @@ def main():
                 rest.append(why)
         elif moved_in:
             rest.append(moved_in)
+        news = None                       # 이미 쓰던 사용자: 0.6.0 첫 사람 세션에 「알아서 만듭니다 · 끄는 법」 한 줄을 한 번(반증 8)
+        if (not welcomed and not broken and p.get("source") != "compact" and human and not snap.get("auto_told")
+                and ic.rule_on(places) and not hc and not write_refusal()):
+            try:                          # 규칙을 안 싣는 자리 · 헤드리스 · 요약 때는 띄우지 않고 아껴 둔다(맞지 않거나 못 보는 말)
+                with store.tx() as db:
+                    if not db.get("auto_told"):
+                        db["auto_told"] = ic.iso(at)
+                        news = ic.AUTO_NEWS
+                    snap = json.loads(json.dumps(db))
+            except Exception:  # noqa: BLE001
+                news = None
+        if news:
+            rest.insert(0, news)
         if why_no_window == "not-mac" and not snap.get("window_told"):   # 맥이 아닌 컴퓨터: 창 대신 안내 한 줄(한 번만)
             try:
                 with store.tx() as db:
@@ -365,6 +381,8 @@ def main():
             hso = res.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart", "additionalContext": ""})
             hso["additionalContext"] = ((card_context or upd["context"]) + "\n\n" + hso.get("additionalContext", "")).strip()
         first = ic.WELCOME if welcomed else (head[0] if head else None)
+        if news:                          # 앱 Code 화면은 사람 화면 글을 접는다 → 새 판 안내도 첫 답 첫머리로(잊힘 알림 다음 줄)
+            first = first + "\n" + news if first else news
         if first and ic.desktop(env) and p.get("source") != "compact":
             # 데스크톱 앱은 사람 화면 글(systemMessage)을 「Claude Code 알림」으로 접는다(2026-12-01 실측) → 처음 안내·잊힘 알림
             # 한 줄을 Claude 첫 답 첫머리에 싣게 넘긴다(인사말 지침이 있으면 그 다음 줄 · 사람 화면 글은 그대로 둔다). 둘 다 없으면

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "issue-tracker",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "이슈 추적기(자동 정리). 맡긴 일을 Claude 가 알아서 이슈로 만들어 메인·서브·엑스트라(3단)로 묶고 답 끝에 한 줄로 알린다(「지워」·「메인으로」·「○○ 밑으로」로 되돌림). 메인·서브·엑스트라 이슈와 잊혀져가는(8~14일)·잊혀진(15일~) 이슈를 보여 준다. 처음 켠 폴더에서 이슈를 적어 둔 곳(md 이슈 폴더·할 일 파일·GitHub 이슈·PM 이슈 파일·Mindshare)을 찾아 한 번 묻고 연결한다. 기록은 이 컴퓨터 안 파일에만(번호·시각·제목·상태·부모·폴더 이름 · 연결 기억). 새 판이 나오면 새 대화에서 「지금 업데이트할까요? 예 / 아니오 / 나중에」를 묻는다. 네트워크는 GitHub 이슈를 고른 폴더에서 gh 로 읽을 때와, 하루 한 번 새 판 확인(이 플러그인 저장소의 판 번호·바뀐 점 파일 둘만 읽음)과, 「예」라고 답했을 때 새 판 받기뿐. ISSUE_TRACKER_UPDATE_CHECK=0 이면 새 판 확인·물음·/issue-tracker:update·받기를 모두 하지 않는다.",
   "author": {
     "name": "YMYD Team"
