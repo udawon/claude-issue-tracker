@@ -94,8 +94,12 @@ html[data-theme="dark"],.th-dark{color-scheme:dark}
 .wfoot{padding-bottom:2px}
 .wleg{flex:0 0 auto;padding:0 12px 7px;font-size:11px;line-height:15px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* 떼어 낸 메인: 제목 바로 아래 줄 작은 회색(번호·상태와 같은 크기 · 이름이 긴 장부의 코드명 줄과 같은 꼴).
-   한 줄 줄은 두 줄이 된다(dml · 높이·표시점 자리는 nml 과 같이) · 잊힌 줄·이름이 긴 장부는 이미 있는 아래 줄에 붙는다 */
-.df{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:400;letter-spacing:0;color:var(--text-2)}
+   한 줄 줄은 두 줄이 된다(dml · 높이·표시점 자리는 nml 과 같이) · 잊힌 줄·이름이 긴 장부는 이미 있는 아래 줄에 붙는다.
+   「에서 파생)」 꼬리(dfs)는 줄어들지 않는다 — 자리가 모자라면 같은 줄의 코드명(cd)이 먼저 줄고, 그다음 옛 부모 이름(dfn)이 말줄임.
+   반증 2026-12-02: 340 폭 이름이 긴 장부의 잊힌 줄에서 코드명·표시·상태가 한 줄에 몰려 「파생」 낱말이 잘렸다 */
+.df{display:flex;flex:0 1 auto;min-width:0;overflow:hidden;white-space:nowrap;font-size:11px;font-weight:400;letter-spacing:0;color:var(--text-2)}
+.dfn{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dfs{flex:0 0 auto}
 .l2d{display:flex;align-items:center;min-width:0;min-height:14px;line-height:14px;white-space:nowrap}
 .l2f .df{margin-left:6px}
 .win.v6 .cx.dl{justify-content:flex-start;gap:0;padding-top:4px;padding-bottom:5px}
@@ -201,6 +205,7 @@ li.s-gone{background:var(--forg-t2)}
 .win.lv-na .tt{display:block;flex:none}
 .win.lv-na .l2{display:flex;align-items:center;gap:6px;min-width:0;font-size:10.5px;line-height:14px;color:var(--text-2);white-space:nowrap}
 .win.lv-na .l2 .cd,.win.lv-na .l2 .st,.win.lv-na .l2 .cmp{font-size:10.5px}
+.win.lv-na .l2.hasdf .cd{flex:0 100 auto;min-width:3em}   /* 떼어 낸 메인: 자리가 모자라면 코드명이 먼저 준다(파생 꼬리는 줄지 않음) */
 .win.lv-na .lv-main{--mid:15.5px}
 .win.lv-na .lv-sub{--mid:14.5px}
 .win.lv-na .lv-ex{--mid:14px}
@@ -222,7 +227,7 @@ li.s-gone{background:var(--forg-t2)}
 .win.v6 .cx.nm{justify-content:flex-start;gap:0;padding-top:4px;padding-bottom:5px}
 .l2n{display:flex;align-items:center;gap:6px;min-width:0;min-height:14px;line-height:14px;white-space:nowrap;color:var(--text-2)}
 .l2n .cd{flex:1 1 auto;max-width:none}
-.l2n.hasdf .cd{flex:0 1 auto}      /* 떼어 낸 메인: 표시를 코드명 바로 뒤에(오른쪽 끝으로 밀리지 않게) */
+.l2n.hasdf .cd{flex:0 100 auto;min-width:3em}      /* 떼어 낸 메인: 표시를 코드명 바로 뒤에(오른쪽 끝으로 밀리지 않게) · 자리가 모자라면 코드명이 먼저 준다 */
 .win.v6 .l2n .cd{font-weight:400}
 .l2n .st{margin-left:auto}
 .win.v6 li.nml.lv-main{--mid:14.5px}
@@ -718,6 +723,11 @@ Sticky.prototype.lState=function(n,compact){
   if(compact&&n.state==='끝남'){st.classList.add('ok');st.appendChild(check());st.appendChild(el('span','sr','끝남'));return st;}
   if(FORG[n.state])st.appendChild(el('span','fdot'));st.appendChild(document.createTextNode(stateText(n)));return st;
 };
+/* 줄에 그리는 파생 표시: 「(」 + 옛 부모 이름(dfn · 자리가 모자라면 말줄임) + 꼬리(dfs · 「에서 파생)」 · 줄지 않음). 모르면 꼬리 하나 「(파생)」.
+   화면 요소를 만드므로 배치 판단 덩어리 밖에 둔다(그 덩어리는 화면 요소를 안 씀 · chk_window_body PureBlocks) */
+function dfEl(n){if(!detText(n))return null;var f=codeText(n.detached_from),e=el('span','df');
+  if(!f){e.appendChild(el('span','dfs','('+derivedText(f)+')'));return e;}
+  e.appendChild(document.createTextNode('('));e.appendChild(el('span','dfn',f));e.appendChild(el('span','dfs',derivedText(f).slice(f.length)+')'));return e;}
 Sticky.prototype.lRow=function(ln,lines,i,tr){
   var n=ln.n,d=ln.depth,k=ln.kind,v6=this.lv!=='4',two=this.lv==='na',nm=!two&&!!(this.M&&this.M.nm);
   var lvl=k==='summary'?'sum':k==='fin'?'tail':k==='finitem'?'fi':(d===0?'main':(d===1?'sub':'ex'));
@@ -732,18 +742,20 @@ Sticky.prototype.lRow=function(ln,lines,i,tr){
     b.dataset.act=k==='tfold'?'unfold':'copy';
     var full=n.title||n.id,shown=v6?listTitle(full):full;
     /* 파생 표시는 제목 바로 아래 줄 — 340 폭에서 같은 줄에 두면 제목과 표시가 둘 다 잘렸다(2026-12-02 캡처) */
-    var tt=el('span','tt',shown),dt=detText(n,true),df=dt?el('span','df',dt):null;
+    var tt=el('span','tt',shown),dt=detText(n,true),df=dfEl(n);
     var lab=(n.code||'')+' '+full+(dt?' '+detText(n):'')+', '+stateText(n);
     var cmp=null;if(k==='tfold'){cmp=el('span','cmp','아래 '+countsText(ln.counts));lab+=', 아래 이슈 접힘: '+countsText(ln.counts);}
     if(two){
       cx.classList.add('two');cx.appendChild(tt);
-      var l2=el('span','l2');l2.appendChild(el('span','cd',codeText(n.code)));if(df)l2.appendChild(df);if(cmp)l2.appendChild(cmp);l2.appendChild(this.lState(n,true));cx.appendChild(l2);
+      var l2=el('span','l2'+(df?' hasdf':''));l2.appendChild(el('span','cd',codeText(n.code)));if(df)l2.appendChild(df);if(cmp)l2.appendChild(cmp);l2.appendChild(this.lState(n,true));cx.appendChild(l2);
     }else if(nm){
       /* 이름이 긴 장부: 위 줄 = 제목(크기 그대로) + 접힌 수 + 오른쪽 상태 · 아래 줄 = 날짜 뗀 코드명(작은 회색).
          잊힌 줄은 지금처럼 제목 자리를 넓히려고 상태를 아래 줄로 내린다(코드명 오른쪽) */
       var fg=!!FORG[n.state];li.classList.add('nml');cx.classList.add('nm');
       l1.appendChild(tt);if(cmp)l1.appendChild(cmp);if(!fg)l1.appendChild(this.lState(n,v6));cx.appendChild(l1);
-      var l2n=el('span','l2n'+(df?' hasdf':''));l2n.appendChild(el('span','cd',codeText(n.code)));if(df)l2n.appendChild(df);if(fg)l2n.appendChild(this.lState(n,true));cx.appendChild(l2n);
+      /* 잊힌 줄에 파생 표시가 있으면 표시를 셋째 줄로(코드명·표시·상태가 한 줄에 몰려 둘 다 잘렸다 · 반증 2026-12-02) */
+      var low=df&&fg?null:df,l2n=el('span','l2n'+(low?' hasdf':''));l2n.appendChild(el('span','cd',codeText(n.code)));if(low)l2n.appendChild(low);if(fg)l2n.appendChild(this.lState(n,true));cx.appendChild(l2n);
+      if(df&&!low){var l3=el('span','l2d');l3.appendChild(df);cx.appendChild(l3);}
     }else if(this.lv==='da'&&FORG[n.state]){
       /* 잊힌 줄만 두 줄: 상태 칸을 아래 줄로 내려 제목 자리를 넓힌다 */
       cx.classList.add('fg2');l1.appendChild(el('span','cd',codeText(n.code)));l1.appendChild(tt);if(cmp)l1.appendChild(cmp);cx.appendChild(l1);

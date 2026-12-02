@@ -17,7 +17,8 @@
   Cadence     확인은 그 사람 달력으로 하루 한 번 · 대화를 연 뒤 확인이 끝나 새 판을 알게 되면 그 대화의 다음 말에 묻는다
               (하루 한 번만 여는 사람도 내보낸 다음 날 첫 대화에서 물음 · 반증 2026-12-02 ① 의 12/7 → 12/10 을 막는다)
   OffSwitch   ISSUE_TRACKER_UPDATE_CHECK=0 이면 세션 시작·/issue-tracker:update·도구 직접 호출 모두 새 판용 네트워크 0
-  Consent     plugin_update 「예」(설치)는 카드에 「예」라고 답한 기록이 있는 그 대화에서만 승인 창 없이 · 없으면 평소 승인 창
+  Consent     plugin_update 「예」(설치)는 카드에 「예」라고 답한 기록이 있는 그 대화에서만 승인 창 없이 · 없으면 평소 승인 창 ·
+              카드가 뜬 뒤 끄는 값을 넣으면 답을 받지도 적지도 않음(터미널·앱)
   Limits      공개 주소·gh 읽기는 총 시간 상한 안에서 끝난다(1바이트씩 내보내는 서버 · 답 없는 gh) · 요청에 폴더 경로·사용자 자료 없음
 """
 import datetime as dt
@@ -1025,6 +1026,24 @@ class Consent(HookBase):
                                                         "</task-notification>"}, **D).get("systemMessage"), None)
         self.say("네", **D)
         self.assertEqual(self.pre("yes"), "allow")
+
+    def test_turning_the_switch_off_after_the_card_takes_no_answer(self):
+        """반증 2026-12-02 변이 m10: 카드 답을 받는 자리(user_prompt)에서 끄는 값 검사를 지워도 시험이 몰랐다.
+        카드가 뜬 뒤 사용자가 끄는 값(ISSUE_TRACKER_UPDATE_CHECK=0)을 넣으면 그 대화의 「예」를 받지도(Claude 에게 넘길 글 없음) 적지도 않는다.
+        터미널(카드 다음 말)과 앱(Claude 가 물은 뒤 둘째 사람 말) 두 길 모두."""
+        OFF = {"ISSUE_TRACKER_UPDATE_CHECK": "0"}
+        self.fresh_seed()
+        self.start()
+        self.assertIn("session", self.state().get("pending") or {})                          # 켠 채로 카드가 떴다
+        self.assertEqual(self.say("예", **OFF), "")
+        self.assertIsNone(self.state().get("consent"))
+        shutil.rmtree(self.data(), ignore_errors=True)
+        D = {"CLAUDE_CODE_ENTRYPOINT": "claude-desktop"}
+        self.fresh_seed()
+        self.start(**D)
+        self.say("결제 화면부터 봐줘", **dict(D, **OFF))
+        self.say("네", **dict(D, **OFF))
+        self.assertIsNone(self.state().get("consent"))
 
     def test_the_desktop_answer_is_recorded_by_the_hook_too(self):
         self.fresh_seed()

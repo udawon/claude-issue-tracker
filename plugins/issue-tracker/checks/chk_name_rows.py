@@ -20,7 +20,9 @@
                 모아 보기 칸에도 마우스를 올리면 전체 이름
   DetachedMark  떼어 낸 메인(Mindshare 장부 · 플러그인 자체)은 제목 바로 아래 줄에 「(<옛 부모>에서 파생)」 · 모르면 「(파생)」 ·
                 목록 글과 같은 문구(support.DERIVED_CASES 한 표) ·
-                진짜 메인·서브 줄은 표시 없음 · 풍선·읽어 주기 글에도 · 3층보다 깊은 줄도 그린다
+                진짜 메인·서브 줄은 표시 없음 · 풍선·읽어 주기 글에도 · 3층보다 깊은 줄도 그린다 ·
+                「에서 파생)」 꼬리는 줄지 않는 조각(옛 부모 이름만 말줄임 · 같은 줄 코드명이 먼저 줆) ·
+                이름이 긴 장부의 잊힌 줄은 표시를 셋째 줄로(반증 2026-12-02: 340 폭에서 「파생」이 잘림)
   StateLegend   바닥줄 아래 한 줄: 「진행 = 7일 안에 손댐 · 보류는 기다릴 날짜·조건이 적힌 것만」 · 마우스를 올리면 잊힘 날수까지
 """
 from __future__ import annotations
@@ -273,6 +275,28 @@ class DetachedMark(_Rows):
         self.assertEqual([[c.split("=")[0] for c in ln[1]] for ln in longn["lines"]], [["tt", "st"], ["cd", "df"]])   # 이름이 긴 장부: 아래 줄 = 코드명 · 표시
         self.assertEqual(longn["lines"][1][1][1], "df=(main-work에서 파생)")      # 줄에는 창이 쓰는 짧은 이름
         self.assertIn("(ISS-261130-main-work에서 파생)", longn["aria"])           # 읽어 주기 글은 전체 이름
+
+    def test_a_forgotten_row_with_a_long_name_puts_the_mark_on_its_own_third_line(self):
+        """반증 2026-12-02: 340 폭 이름이 긴 장부의 잊힌 줄에서 코드명·표시·상태가 한 줄에 몰려 「(old-main-work로부터 …」처럼 「파생」 낱말이
+        잘렸다. 잊힌 줄은 위 줄 = 제목 · 둘째 줄 = 코드명 + 상태 · 셋째 줄 = 파생 표시."""
+        row = self.js("rowsOf(T([%s]))[0]" % det("N('IT-4','ISS-261101-forgotten-detached','잊혀진 떼어 낸 일','잊혀진',0,20)",
+                                                  "ISS-261001-old-main-work"))
+        self.assertEqual([[c.split("=")[0] for c in ln[1]] for ln in row["lines"]], [["tt"], ["cd", "st"], ["df"]])
+        self.assertEqual([ln[0] for ln in row["lines"]], ["l1", "l2n", "l2d"])
+        self.assertEqual(row["lines"][2][1][0], "df=(old-main-work에서 파생)")
+
+    def test_the_tail_of_the_mark_is_its_own_piece_that_never_shrinks(self):
+        """「에서 파생)」 꼬리는 따로 둔 조각(dfs)이고 줄어들지 않는다 · 자리가 모자라면 옛 부모 이름(dfn)이 말줄임 · 같은 줄 코드명이 먼저 준다."""
+        got = self.js("(function(){var a=dfEl(%s),b=dfEl(%s);return [a.children.map(function(c){return (c.className||'#')+'='+c.textContent;}),"
+                      "b.children.map(function(c){return (c.className||'#')+'='+c.textContent;})];})()"
+                      % (det("N('IT-4','ISS-261202-pay-screen','결제 화면','진행',0)", "ISS-261130-main-work"),
+                         det("N('ER','ER','모름','진행',0)", "")))
+        self.assertEqual(got, [["#=(", "dfn=main-work", "dfs=에서 파생)"], ["dfs=(파생)"]])
+        css = self.html()
+        self.assertRegex(css, r"\n\.dfs\{flex:0 0 auto\}")
+        self.assertRegex(css, r"\n\.dfn\{[^}]*text-overflow:ellipsis")
+        self.assertRegex(css, r"\n\.l2n\.hasdf \.cd\{flex:0 100 auto;min-width:3em\}")
+        self.assertNotRegex(css, r"\n\.df\{[^}]*text-overflow")             # 표시 통째 말줄임이 아니라 이름만
 
     def test_hover_text_carries_the_mark_too(self):
         got = self.js("[tipText(%s),tipText(%s),tipText(N('ES','ES','그냥 메인','진행',0))]" % (

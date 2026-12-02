@@ -30,7 +30,7 @@ xcode-select --install
 
 ### git 과 저장소 주소
 
-이 플러그인의 저장소 주소는 `udawon/claude-issue-tracker` 입니다. 공개 저장소라서 GitHub 계정이나 로그인 없이 받습니다(공개 뒤 확인).
+이 플러그인의 저장소 주소는 `udawon/claude-issue-tracker` 입니다. 공개 저장소라서 GitHub 계정이나 로그인 없이 받습니다.
 내 컴퓨터에 git 이 있어야 합니다. Claude Code 가 장터를 git 으로 받기 때문입니다(Claude Code 2.1.332 프로그램 안의 안내 글 「Git is required to install marketplaces.」 · 2026-12-02 확인). 맥에서 `git --version` 이 안 되면 `xcode-select --install` 로 설치합니다.
 
 ```
@@ -43,7 +43,7 @@ git --version
 git ls-remote https://github.com/udawon/claude-issue-tracker.git
 ```
 
-글자와 숫자가 섞인 줄이 몇 줄 나오면 됩니다. `Repository not found` 가 나오면 주소를 다시 확인합니다(공개 뒤 확인 · 예상 화면).
+글자와 숫자가 섞인 줄이 몇 줄 나오면 됩니다. `Repository not found` 가 나오면 주소를 다시 확인합니다(예상 화면).
 
 ## 1단계: 설치
 
@@ -58,7 +58,7 @@ claude plugin install issue-tracker@claude-issue-tracker --scope user
 
 `--scope user` 는 내 맥의 **모든 폴더**에서 쓴다는 뜻입니다.
 설치가 되면 `issue-tracker` 이름이 들어간 완료 문장이 나오고 `Error` 라는 글자는 없습니다.
-이 두 줄은 GitHub 주소로 받는 방식으로 확인했습니다(2026-11-30 · 저장소 주인 계정으로). 로그인 없이 받는 것은 저장소를 공개한 뒤 확인합니다.
+이 두 줄은 GitHub 주소로 받는 방식으로 확인했습니다(2026-11-30 · 저장소 주인 계정으로). 공개한 뒤에는 로그인 없이 저장소와 판 번호 파일이 읽히는 것을 확인했습니다(2026-12-02 · `git ls-remote` · 판 번호 파일 주소).
 Claude Code 는 이 맥에 GitHub 용 SSH 설정이 있으면 SSH 로, 없으면 HTTPS 로 받고, 첫 길이 안 되면 다른 길로 한 번 더 받습니다(Claude Code 2.1.332 프로그램 안 코드 · 2026-12-02 확인).
 `Error` 가 나오면 그 글을 이 저장소의 Issues 에 올려 주십시오(글 속에 내 이름·폴더 경로가 있으면 지우고).
 
@@ -188,7 +188,7 @@ PM 폴더에서는 이 도구가 일부러 아무것도 띄우지 않으므로 �
   대화 한가운데에서는 다음 말이 Claude 의 다른 물음에 대한 「네」·「아니」일 수 있어서, 이 알림은 답을 받지 않습니다. 알림 뒤에 무슨 말을 해도 하던 일이 그대로 진행됩니다.
   그래서 하루에 한 번만 대화를 여는 분은 새 판이 나온 다음 날 첫 대화에서 알림을, 그다음 날 첫 대화에서 물음을 봅니다.
 - 언제든 새 판이 있는지 보려면 `/issue-tracker:update` 를 입력합니다. 이 길로 받을 때는 받기 직전에 승인 창이 한 번 뜹니다. 승인을 누르면 받습니다.
-- 새 판이 있는지는 하루 한 번 이 플러그인의 저장소에서 판 번호와 바뀐 점 파일 둘만 읽어 봅니다. 로그인은 필요 없습니다(공개 저장소 · 공개 뒤 확인). 그 주소로 읽지 못하면 `gh auth login` 이 된 맥에서만 `gh` 로 한 번 더 확인합니다(안 되면 묻지 않음).
+- 새 판이 있는지는 하루 한 번 이 플러그인의 저장소에서 판 번호와 바뀐 점 파일 둘만 읽어 봅니다. 로그인은 필요 없습니다(공개 저장소). 그 주소로 읽지 못하면 `gh auth login` 이 된 맥에서만 `gh` 로 한 번 더 확인합니다(안 되면 묻지 않음).
   끄려면 환경 변수 `ISSUE_TRACKER_UPDATE_CHECK` 를 `0` 으로 둡니다(두는 법은 위 「이슈 창」의 `ISSUE_TRACKER_WINDOW=0` 과 같음). 끄면 확인 · 물음 · `/issue-tracker:update` · 받기를 모두 하지 않고, 새 판용으로 인터넷을 쓰지 않습니다.
 - 받기가 안 되면 까닭과 함께 터미널에서 칠 두 줄이 나옵니다. 그 두 줄을 차례로 입력하면 됩니다.
 
