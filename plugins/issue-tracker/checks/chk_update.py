@@ -275,7 +275,7 @@ class Fetch(Layout):
 
 
     def test_a_check_keeps_what_the_hook_wrote_while_it_was_reading(self):
-        """뒤 확인이 받는 동안 훅이 적은 것(늦은 카드 자리)을 받은 뒤 덮지 않는다 — 처음 읽은 기록으로 저장하면 늦은 카드가 사라진다."""
+        """뒤 확인이 받는 동안 훅이 적은 것(늦은 알림 자리)을 받은 뒤 덮지 않는다 — 처음 읽은 기록으로 저장하면 늦은 알림이 사라진다."""
         need()
         root = self.install(copy=False)
         self.seed(self.own)
@@ -372,6 +372,22 @@ class HookBase(Layout):
 
     def fresh_seed(self):
         self.seed(bump(self.own))
+
+    def late_setup(self, **kw):
+        """오늘 확인을 마쳤고 새 판 없음 → 새로 연 대화 s1(늦은 알림 자리) → 뒤에서 끝난 확인이 새 판을 적었다."""
+        self.seed(self.own)
+        self.start(**kw)
+        st = self.state()
+        st["remote"] = {"version": bump(self.own), "sections": U.parse_notes(NOTES)}
+        U.save(self.data(), st)
+
+    def pre(self, choice, sid="s1", **kw):
+        """PreToolUse 에서 plugin_update 를 승인 창 없이 여나(allow) · None 이면 평소 승인 창."""
+        inp = {} if choice is None else {"choice": choice}
+        r = entry_hook("PreToolUse", {"session_id": sid, "tool_name": TOOL, "tool_input": inp, "cwd": self.work}, self.data(), **kw)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        o = json.loads(r.stdout) if r.stdout.strip() else {}
+        return (o.get("hookSpecificOutput") or {}).get("permissionDecision")
 
 
 class CardFlow(HookBase):
@@ -510,8 +526,10 @@ class CardFlow(HookBase):
         self.assertTrue(any(CARD in l for l in lines[1:]))
 
 
-    def test_a_release_found_after_the_session_opened_is_asked_at_the_next_message(self):
-        """반증 2026-12-02 ①: 확인은 뒤에서 돌아 세션 시작 카드에 못 맞춘다 — 끝나면 그 대화의 다음 사람 말에 카드를 띄운다."""
+    def test_a_release_found_after_the_session_opened_is_told_at_the_next_message(self):
+        """반증 2026-12-02 ①: 확인은 뒤에서 돌아 세션 시작 카드에 못 맞춘다. 끝나면 그 대화의 다음 사람 말에 알린다.
+        마지막 재검증 B-1: 묻는 카드였을 때는 그다음 말(Claude 의 다른 물음에 한 「네」)이 새 판 답으로 받혔다. 대화 한가운데에서는
+        다음 말이 늘 Claude 의 답 뒤에 오므로 카드 답인지 가를 수 없다 → 묻지 않고 한 줄 알림(받는 길 = /issue-tracker:update)."""
         self.seed(self.own)                                                                 # 오늘 확인을 마쳤고 새 판 없음(확인 안 띄움)
         msg, _ = self.start()
         self.assertNotIn(CARD, msg)
@@ -520,28 +538,91 @@ class CardFlow(HookBase):
         st["remote"] = {"version": bump(self.own), "sections": U.parse_notes(NOTES)}          # 뒤에서 끝난 확인이 새 판을 적었다
         U.save(self.data(), st)
         o = self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": "로그인 화면도 봐줘"})
-        self.assertIn(CARD, o.get("systemMessage") or "")
-        self.assertIn(ASK, o["systemMessage"])
+        sm = o.get("systemMessage") or ""
+        self.assertIn(CARD, sm)
+        self.assertIn("지금 %s → 새 판 %s" % (self.own, bump(self.own)), sm)
+        self.assertIn("/issue-tracker:update", sm)
+        self.assertNotIn(ASK, sm)                                                           # 묻지 않는다
         ctx = o["hookSpecificOutput"]["additionalContext"]
         self.assertIn("시킨 일", ctx)
-        self.assertIn("다음 말", ctx)
+        self.assertIn("답을 받지 않", ctx)
+        self.assertNotIn("그 밖의 일은 하지 마세요", ctx)
         self.assertNotIn("로그인 화면도 봐줘", F.read(os.path.join(self.data(), "update.json")))   # 프롬프트는 안 남김
-        self.assertIn('plugin_update 도구를 choice="yes"', self.say("예"))                    # 카드 뒤 첫 말이 답
-        self.assertNotIn(CARD, self.start(sid="s2")[0])                                    # 같은 날 다른 대화: 안 물음
-        self.assertEqual(self.hook("UserPromptSubmit", {"session_id": "s2", "prompt": "안녕"}).get("systemMessage"), None)
+        self.assertIsNone(self.state().get("pending"))                                     # 답 자리를 안 연다
+        self.assertEqual(self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": "안녕"}), {})   # 한 번만
+        self.assertNotIn(CARD, self.start(sid="s2")[0])                                    # 같은 날 다른 대화: 하루 한 번
+        self.assertIn(ASK, self.start(sid="s3", ISSUE_TRACKER_NOW=NEXT)[0])                 # 다음 날 첫 새 대화: 카드로 묻는다
 
-    def test_a_late_release_goes_through_claude_in_the_desktop_app(self):
-        self.seed(self.own)
-        self.start(CLAUDE_CODE_ENTRYPOINT="claude-desktop")
-        st = self.state()
-        st["remote"] = {"version": bump(self.own), "sections": []}
-        U.save(self.data(), st)
-        o = self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": "로그인 화면 봐줘"}, CLAUDE_CODE_ENTRYPOINT="claude-desktop")
-        self.assertIsNone(o.get("systemMessage"))                                           # 앱은 화면 글을 접으므로 Claude 가 묻는다
-        self.assertIn("[붙일 질문]", o["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(self.state()["pending"]["via"], "tool")
+    def test_short_answers_after_a_late_notice_stay_with_claude(self):
+        """마지막 재검증 B-1 재현(b1.py 꼴): 알림 뒤 Claude 의 다른 물음에 한 짧은 말은 새 판 답이 아니다. 훅은 아무 글도 안 붙이고
+        (그 턴의 원래 일이 그대로 진행) · 「예」 기록도 · 「아니오」 한 판도 · 답 자리도 안 생긴다."""
+        for said in ("네", "응", "좋아", "진행해줘", "업데이트해줘", "아니", "괜찮아", "나중에"):
+            shutil.rmtree(self.data(), ignore_errors=True)
+            self.late_setup()
+            o = self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": "src 폴더 정리 계획 세워줘"})
+            self.assertIn(CARD, o.get("systemMessage") or "", said)
+            self.assertEqual(self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": said}), {}, said)
+            st = self.state()
+            self.assertEqual((st.get("consent"), st.get("declined"), st.get("pending")), (None, None, None), said)
+            self.assertIsNone(self.pre("yes"), said)                                        # 받으려면 평소 승인 창
 
-    def test_no_late_card_where_the_start_card_would_not_show(self):
+    def test_a_late_release_is_told_through_claude_in_the_desktop_app(self):
+        D = {"CLAUDE_CODE_ENTRYPOINT": "claude-desktop"}
+        self.late_setup(**D)
+        o = self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": "로그인 화면 봐줘"}, **D)
+        self.assertIsNone(o.get("systemMessage"))                                           # 앱은 화면 글을 접으므로 Claude 가 전한다
+        ctx = o["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("[붙일 알림]", ctx)
+        self.assertIn(CARD, ctx)
+        self.assertIn("/issue-tracker:update", ctx)
+        self.assertNotIn(ASK, ctx)
+        self.assertNotIn('choice="yes"', ctx)
+        self.assertIsNone(self.state().get("pending"))
+        self.assertEqual(self.say("네", **D), "")
+        self.assertIsNone(self.pre("yes"))
+
+    def test_a_late_notice_goes_only_to_the_conversation_opened_that_day(self):
+        """마지막 재검증 B-5: 늦은 알림이 대화 번호를 안 봐도(아무 대화에나 떠도) 시험이 몰랐다."""
+        self.late_setup()
+        o = self.hook("UserPromptSubmit", {"session_id": "old", "prompt": "로그인 화면 봐줘"})     # 어제 열어 둔 다른 대화
+        self.assertNotIn(CARD, json.dumps(o, ensure_ascii=False))
+        o = self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": "로그인 화면 봐줘"})
+        self.assertIn(CARD, o.get("systemMessage") or "")                                   # 오늘 연 대화의 자리는 남아 있었다
+
+    def test_a_late_notice_does_not_land_in_a_conversation_left_open_for_days(self):
+        """마지막 재검증 B-1: 월요일에 연 대화를 두고 수요일에 다른 곳(PM 폴더 등)의 확인이 새 판을 찾으면 월요일 대화의 다음 말
+        (49시간 뒤)에 떴다. 늦은 알림은 그 대화를 연 날에만."""
+        self.late_setup()
+        o = self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": "아까 그 함수 이름 바꿔줘"}, ISSUE_TRACKER_NOW=NEXT)
+        self.assertNotIn(CARD, json.dumps(o, ensure_ascii=False))
+        self.assertIn(ASK, self.start(sid="s2", ISSUE_TRACKER_NOW=NEXT)[0])                 # 그날 첫 새 대화가 묻는다
+
+    def test_no_late_notice_after_the_conversation_is_resumed_forked_cleared_or_compacted(self):
+        """마지막 재검증 B-5(이어 열어도 자리를 남기면 시험이 몰랐다) · B-3(요약 뒤 같은 대화에 떴다): 늦은 알림은 그날 새로 연
+        대화의 처음 몇 마디 몫이다. 이어 열기·갈래·/clear·요약으로 다시 시작한 세션에는 연결 카드·시작 카드처럼 안 띄운다."""
+        for source in ("resume", "fork", "clear", "compact"):
+            shutil.rmtree(self.data(), ignore_errors=True)
+            self.seed(self.own)
+            self.start()
+            self.start(source=source)
+            st = self.state()
+            st["remote"] = {"version": bump(self.own), "sections": []}
+            U.save(self.data(), st)
+            o = self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": "로그인 화면 봐줘"})
+            self.assertNotIn(CARD, json.dumps(o, ensure_ascii=False), source)
+            self.assertIsNone(self.state().get("watch"), source)
+
+    def test_messages_people_did_not_type_do_not_get_the_late_notice(self):
+        """마지막 재검증 B-5: 완료 알림 같은 기계 글에도 늦은 알림이 떠도 시험이 몰랐다."""
+        self.late_setup()
+        for prompt in ("<task-notification>\n<task-id>x</task-id></task-notification>",
+                       "<local-command-stdout>ok</local-command-stdout>"):
+            o = self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": prompt})
+            self.assertNotIn(CARD, json.dumps(o, ensure_ascii=False), prompt)
+        o = self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": "로그인 화면 봐줘"})
+        self.assertIn(CARD, o.get("systemMessage") or "")                                   # 사람 말에는 뜬다(자리를 안 써 버렸다)
+
+    def test_no_late_notice_where_the_start_card_would_not_show(self):
         self.seed(self.own)
         pm = F.pmcc_folder(os.path.join(self.tmp, "pm"))
         self.start(sid="p1", cwd=pm, CLAUDE_PROJECT_DIR=pm)                                 # PM 폴더
@@ -791,12 +872,13 @@ class Cadence(Layout):
         return root
 
     def test_a_once_a_day_user_is_asked_in_the_first_conversation_of_the_day_after_the_release(self):
-        """반증 2026-12-02 ① (t5.py 꼴): 12/7 15:00 에 내보내고 매일 아침 한 번만 여는 사람 — 예전에는 12/10 에야 물었다."""
+        """반증 2026-12-02 ① (t5.py 꼴): 12/7 15:00 에 내보내고 매일 아침 한 번만 여는 사람. 예전에는 12/10 에야 물었다.
+        마지막 재검증 B-1 뒤: 12/8 첫 대화에서 알리고(묻지 않음 · 받는 명령 안내) 12/9 첫 대화 카드에서 묻는다."""
         need()
         root = self.manifest_root()
         env = {"PATH": "", U.FEED_ENV: self.feed}
         released = dt.datetime(2026, 12, 7, 15, 0, tzinfo=self.KST)
-        asked = {}
+        told, asked = {}, {}
         for day, h, m in ((7, 9, 5), (8, 9, 0), (9, 8, 58), (10, 8, 55)):
             now = dt.datetime(2026, 12, day, h, m, tzinfo=self.KST)
             self.publish(bump(self.own) if now >= released else self.own)
@@ -805,11 +887,11 @@ class Cadence(Layout):
             card = U.session_start(self.data(), root, env, sid, source="startup", now=now)
             if due:
                 U.check(self.data(), root, env, now=now.timestamp())  # 뒤에서 끝난 확인
-            late = U.late_card(self.data(), root, env, sid, now=now + dt.timedelta(minutes=1))
-            asked[day] = bool(card or late)
-            if asked[day]:
-                U.user_prompt(self.data(), sid, "아니오", now=now + dt.timedelta(minutes=2))
-        self.assertEqual(asked, {7: False, 8: True, 9: False, 10: False})
+            late = U.late_notice(self.data(), root, env, sid, now=now + dt.timedelta(minutes=1))
+            told[day], asked[day] = bool(late), bool(card)
+            U.user_prompt(self.data(), sid, "아니오", now=now + dt.timedelta(minutes=2))   # 알림 뒤의 「아니오」는 답이 아니다
+        self.assertEqual(told, {7: False, 8: True, 9: False, 10: False})        # 내보낸 다음 날 첫 대화에서 알리고(받는 명령 안내)
+        self.assertEqual(asked, {7: False, 8: False, 9: True, 10: False})       # 그다음 날 첫 새 대화 카드에서 묻는다 → 「아니오」
 
     def test_the_check_runs_once_per_calendar_day(self):
         need()
@@ -881,13 +963,6 @@ class Consent(HookBase):
     """반증 ⑤: 자동 허용이 「사용자가 예라고 했는지」를 안 봤다. 설치(choice=yes)는 그 대화에서 카드에 「예」라고 답한 기록이 있어야
     승인 창 없이 돈다 — 기록은 훅이 적고, 허용(PreToolUse)이 읽고, 도구가 받은 뒤 지운다."""
 
-    def pre(self, choice, sid="s1", **kw):
-        inp = {} if choice is None else {"choice": choice}
-        r = entry_hook("PreToolUse", {"session_id": sid, "tool_name": TOOL, "tool_input": inp, "cwd": self.work}, self.data(), **kw)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        o = json.loads(r.stdout) if r.stdout.strip() else {}
-        return (o.get("hookSpecificOutput") or {}).get("permissionDecision")
-
     def test_installing_without_a_prompt_needs_a_yes_to_the_card_in_that_conversation(self):
         self.fresh_seed()
         self.assertIsNone(self.pre("yes"))                                                  # 답 없이: 평소 승인 창
@@ -913,6 +988,43 @@ class Consent(HookBase):
             self.start()
             self.say(said)
             self.assertIsNone(self.pre("yes"), said)
+
+    def test_a_yes_opens_the_install_for_fifteen_minutes_only(self):
+        """마지막 재검증 B-5: 15분을 열흘로 늘려도 시험이 몰랐다(위 시험이 U.CONSENT_TTL 을 읽어 한도와 같이 늘었다). 분을 글자로 박는다."""
+        self.fresh_seed()
+        self.start()
+        self.say("예")
+        st = self.state()
+        at = st["consent"]["at"]
+        st["consent"]["at"] = at - 14 * 60
+        U.save(self.data(), st)
+        self.assertEqual(self.pre("yes"), "allow")                                           # 14분 전 「예」
+        st["consent"]["at"] = at - (15 * 60 + 30)
+        U.save(self.data(), st)
+        self.assertIsNone(self.pre("yes"))                                                  # 15분 30초 전 「예」
+
+    def test_the_desktop_answer_counts_only_right_after_claude_asks(self):
+        """마지막 재검증 B-2: 앱 길은 그 대화의 짧은 「예」가 몇 번째 말이든, 며칠 뒤든 15분 기록이 됐다. Claude 는 첫 답 끝에
+        묻는다 → 답 자리는 둘째 사람 말 하나다(터미널은 카드 뒤 첫 말 하나 · 같은 기준)."""
+        D = {"CLAUDE_CODE_ENTRYPOINT": "claude-desktop"}
+        self.fresh_seed()
+        self.start(**D)
+        self.say("네", **D)                                                                 # 첫 말: Claude 가 아직 안 물었다
+        self.assertIsNone(self.pre("yes"))
+        self.say("3번은 빼줘", **D)                                                         # 둘째 말이 답이 아니면 답 자리를 닫는다
+        self.assertIsNone(self.state().get("pending"))
+        for said in ("네", "응"):                                                           # 셋째 말부터의 「예」는 기록하지 않는다
+            self.say(said, **D)
+            self.assertIsNone(self.pre("yes"), said)
+        self.assertIsNone(self.state().get("consent"))
+        shutil.rmtree(self.data(), ignore_errors=True)                                      # 둘째 「사람」 말을 센다(기계 글은 안 셈)
+        self.fresh_seed()
+        self.start(**D)
+        self.say("결제 화면부터 봐줘", **D)
+        self.assertEqual(self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": "<task-notification>\n<task-id>x</task-id>"
+                                                        "</task-notification>"}, **D).get("systemMessage"), None)
+        self.say("네", **D)
+        self.assertEqual(self.pre("yes"), "allow")
 
     def test_the_desktop_answer_is_recorded_by_the_hook_too(self):
         self.fresh_seed()

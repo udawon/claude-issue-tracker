@@ -21,10 +21,14 @@
 
 카드(터미널 · IDE 안 터미널): 연결 카드와 같은 약속(README 「처음 켤 때」) — 새로 연 세션에서만 띄우고, 카드 뒤 첫 사람 말 하나만 답으로
 받는다(이어 열기·갈래·/clear·대화 요약·헤드리스·담당 세션은 안 띄움). 「예」면 Claude 에게 plugin_update 도구를 부르라고 넘긴다(설치는 도구가).
-늦은 카드: 확인은 뒤에서 돌아 그 세션 시작 카드에 못 맞춘다. 그래서 세션 시작에 물을 것이 없었던 그 대화(watch)에서 확인이 끝나 새 판을
-알게 되면, 그 대화의 다음 사람 말 때 같은 카드를 띄운다(답은 또 그다음 말 하나). 하루 한 번만 여는 사람도 내보낸 다음 날 첫 대화에서
-묻는다(반증 2026-12-02 ①: 24시간 간격 + 다음 세션 카드라 12/7 15:00 에 내보내면 12/10 에야 물었다).
-앱(Code 화면): 사람 화면 글이 접히므로 Claude 가 첫 답 끝에 묻고, 답은 Claude 가 plugin_update 도구로 넘긴다(몇 번째 말이든).
+늦은 알림: 확인은 뒤에서 돌아 그 세션 시작 카드에 못 맞춘다. 그래서 세션 시작에 물을 것이 없었던 그 대화(watch · 그날 새로 연 대화
+하나)에서 확인이 끝나 새 판을 알게 되면, 그날 그 대화의 다음 사람 말 때 한 줄로 알린다(받는 길 = /issue-tracker:update). 묻지 않고
+답도 받지 않는다: 대화 한가운데의 다음 말은 늘 Claude 의 답 뒤에 와서 카드 답인지 가를 수 없다(마지막 재검증 B-1 · 다른 물음에 한
+「네」가 승인 창 없이 새 판을 받고 그 턴의 원래 일을 멈췄다 · 「아니」면 그 판을 영영 안 물었다). 알린 날은 「하루 한 번」을 쓰고,
+다음 날 첫 새 대화 카드에서 예 / 아니오 / 나중에로 묻는다. 하루 한 번만 여는 사람: 내보낸 다음 날 첫 대화에서 알고, 그다음 날 첫
+대화에서 묻는다(반증 2026-12-02 ①: 예전에는 12/7 15:00 에 내보내면 12/10 에야 알았다).
+앱(Code 화면): 사람 화면 글이 접히므로 Claude 가 첫 답 끝에 묻고, 답은 Claude 가 plugin_update 도구로 넘긴다. 훅이 「예」 기록을 적는
+답 자리는 그다음 사람 말 하나다(재검증 B-2 · 터미널 카드 뒤 첫 말과 같은 기준). 늦은 알림은 Claude 가 첫 답 끝에 한 줄로 전한다.
 같은 세션에 연결 카드가 뜨면 새 판 카드는 그 세션에 안 띄운다(다음 새 세션 · 기록도 안 남김).
 답: 예 = 지금 설치 · 아니오 = 그 판은 다시 묻지 않음(더 새 판이 나오면 다시) · 나중에 = 다음 날 첫 새 대화에서 다시 ·
 답이 없거나 다른 말 = 나중에와 같음(하루에 한 번만 묻는다 — 카드를 띄운 순간 「다음 날까지 안 묻기」를 먼저 적는다).
@@ -33,7 +37,7 @@ CONSENT_TTL 안에 있을 때만 승인 창 없이 돌고(훅 PreToolUse · auto
 (/issue-tracker:update 로 직접 받을 때 포함 · 반증 ⑤). 확인만 · 아니오 · 나중에는 설치가 아니라 기록과 상관없이 승인 창 없이 돈다.
 
 남기는 것(기록 폴더의 update.json · 600): 마지막 확인 시각과 까닭 · 새 판 번호와 바뀐 점 몇 줄 · 아니오 한 판 · 다시 물을 날 ·
-답을 기다리는 세션 번호 · 늦은 카드를 기다리는 세션 번호 · 「예」 기록 · 마지막 설치 결과. 프롬프트는 남기지 않는다.
+답을 기다리는 세션 번호 · 늦은 알림을 기다리는 세션 번호와 연 날 · 「예」 기록 · 마지막 설치 결과. 프롬프트는 남기지 않는다.
 """
 import datetime as dt
 import json
@@ -425,7 +429,7 @@ def _manifest_version(text):
 
 def check(data_dir, root, env, now=None, raw=None, run=None):
     """지금 확인한다(기다림 · 도구 서버의 「지금 확인」과 뒤에서 받는 쪽이 부른다) → 기록(dict). 실패해도 예외 없이 까닭만 적는다.
-    받는 동안 훅이 적은 것(늦은 카드 자리 등)을 덮지 않게, 받은 뒤 기록을 다시 읽어 확인 칸만 바꾼다."""
+    받는 동안 훅이 적은 것(늦은 알림 자리 등)을 덮지 않게, 받은 뒤 기록을 다시 읽어 확인 칸만 바꾼다."""
     now_ts = time.time() if now is None else now
     if is_off(env):
         res = {"why": "off"}
@@ -508,12 +512,21 @@ def offer(st, own, today):
     return {"version": ver, "own": own, "notes": notes_for(rem.get("sections"), own, ver)}
 
 
+def _head(o):
+    return ["이슈 추적기 새 판이 나왔습니다(지금 %s → 새 판 %s)." % (o["own"], o["version"])] + ["  · " + n for n in o["notes"]]
+
+
 def question(o):
     """사람이 읽는 물음(쉬운 말 · 원님 문안 꼴)."""
-    lines = ["이슈 추적기 새 판이 나왔습니다(지금 %s → 새 판 %s)." % (o["own"], o["version"])]
-    lines += ["  · " + n for n in o["notes"]]
-    lines.append("지금 업데이트할까요? 예 / 아니오 / 나중에")
-    return "\n".join(lines)
+    return "\n".join(_head(o) + ["지금 업데이트할까요? 예 / 아니오 / 나중에"])
+
+
+NOTICE_NOTE = "지금 받으려면 /issue-tracker:update 를 입력하세요. 따로 하지 않으면 내일 첫 새 대화에서 받을지 여쭙니다."
+
+
+def notice_text(o):
+    """대화 한가운데의 늦은 알림(묻지 않는다 · 받는 길은 /issue-tracker:update)."""
+    return "\n".join(_head(o) + [NOTICE_NOTE])
 
 
 CARD_NOTE = ("바로 다음 말로 답해 주세요. 「아니오」면 이 판은 다시 묻지 않고, 「나중에」나 다른 말이면 내일 첫 새 대화에서 "
@@ -553,11 +566,14 @@ def session_start(data_dir, root, env, session_id, source=None, human=True, now=
     pend = st.get("pending") if isinstance(st.get("pending"), dict) else None
     if source not in FRESH:
         w = st.get("watch") if isinstance(st.get("watch"), dict) else None
-        if source in ("resume", "fork") and (pend and pend.get("session") == session_id or w and w.get("session") == session_id):
-            if pend and pend.get("session") == session_id:
-                st["pending"] = None      # 카드를 띄운 세션을 이어 열면 그 세션의 답 받기를 닫는다(연결 카드와 같은 약속)
-            if w and w.get("session") == session_id:
-                st["watch"] = None        # 늦은 카드도 이어 연 대화에는 안 띄운다
+        changed = False
+        if source in ("resume", "fork") and pend and pend.get("session") == session_id:
+            st["pending"] = None          # 카드를 띄운 세션을 이어 열면 그 세션의 답 받기를 닫는다(연결 카드와 같은 약속)
+            changed = True
+        if w and w.get("session") == session_id:
+            st["watch"] = None            # 늦은 알림은 그날 새로 연 대화 몫이다: 이어 열기·갈래·/clear·요약 뒤에는 안 띄운다(재검증 B-3)
+            changed = True
+        if changed:
             save(data_dir, st)
         return None
     if not human or is_off(env):
@@ -568,15 +584,11 @@ def session_start(data_dir, root, env, session_id, source=None, human=True, now=
     today = _local_date(now)
     o = offer(st, own, today)
     via = VIA_TOOL if (entry if entry is not None else env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip() in ASK_VIA_CLAUDE else VIA_HOOK
-    if not o:                             # 지금은 물을 것이 없다: 뒤에서 도는 확인이 새 판을 찾으면 이 대화의 다음 말에 묻는다(늦은 카드)
+    if not o:                             # 지금은 물을 것이 없다: 뒤에서 도는 확인이 새 판을 찾으면 그날 이 대화의 다음 말에 알린다(늦은 알림)
         if session_id:
-            st["watch"] = {"session": session_id, "via": via, "at": time.time()}
+            st["watch"] = {"session": session_id, "via": via, "at": now.timestamp()}
             save(data_dir, st)
         return None
-    return _show(data_dir, st, o, session_id, via, today, card_context)
-
-
-def _show(data_dir, st, o, session_id, via, today, ctx_for):
     st["later"] = (today + dt.timedelta(days=1)).isoformat()   # 답이 없어도 하루에 한 번만(먼저 적는다)
     st["pending"] = {"version": o["version"], "session": session_id, "via": via, "at": time.time()}
     st["watch"] = None
@@ -584,33 +596,56 @@ def _show(data_dir, st, o, session_id, via, today, ctx_for):
     if via == VIA_TOOL:
         return {"system": None, "context": desk_context(o)}
     card = card_text(o)
-    return {"system": card, "context": ctx_for(o, card)}
+    return {"system": card, "context": card_context(o, card)}
 
 
-def late_context(o, card):
-    return ("[이슈 추적기 · 새 판 카드] 대화를 연 뒤 새 판 확인이 끝나, 아래 카드를 방금 사용자 화면에 보였습니다. 사용자의 이번 말은 "
-            "카드의 답이 아닙니다. 평소대로 사용자가 시킨 일을 하세요. 카드는 사용자의 바로 다음 말 하나만 답으로 받고, 그 답은 이슈 "
-            "추적기가 처리합니다. 당신이 대신 고르거나 %s 도구를 먼저 부르지 마세요. 카드 이야기는 꺼내지 않아도 됩니다.\n\n%s"
-            % (TOOL_NAME, card))
+def notice_context(text):
+    return ("[이슈 추적기 · 새 판 알림] 대화를 연 뒤 새 판 확인이 끝나, 아래 알림을 방금 사용자 화면에 한 번 보였습니다. 묻는 카드가 "
+            "아니어서 답을 받지 않습니다. 이 알림 때문에 하던 일을 바꾸지 말고 평소대로 사용자가 시킨 일을 하세요. 알림 이야기는 꺼내지 "
+            "않아도 됩니다. 사용자가 새 판을 받겠다고 분명히 말하면 /issue-tracker:update 를 입력하라고 한 줄로 알리세요.\n\n%s" % text)
 
 
-def late_card(data_dir, root, env, session_id, human=True, now=None):
-    """사람 말(UserPromptSubmit) → 세션 시작 때 물을 것이 없었던 이 대화에서 확인이 새 판을 찾았으면 지금 카드
-    {"system", "context"} · 아니면 None. 세션 시작 카드와 같은 기록(하루 한 번 · 아니오 한 판 · 나중에)을 따른다."""
+def desk_notice_context(o):
+    return "\n".join([
+        "[이슈 추적기 · 새 판 알림 · 데스크톱 앱] 대화를 연 뒤 새 판 확인이 끝났습니다. 앱은 훅 알림을 접어서 보여 주므로 아래 알림은 "
+        "당신이 전합니다.",
+        "· 지금 사용자가 한 말에 먼저 평소대로 답하고, 그 답 맨 끝에 맨 아래 [붙일 알림] 줄 다음의 글을 한 번만 붙이세요. 머리표 "
+        "「[붙일 알림]」은 옮기지 마세요. 판 번호와 바뀐 점은 고치지 않습니다.",
+        "· 묻는 글이 아니어서 답을 받지 않습니다. 사용자의 다음 말을 이 알림의 답으로 여기지 말고 %s 도구를 부르지 마세요. 사용자가 "
+        "새 판을 받겠다고 분명히 말하면 /issue-tracker:update 를 입력하라고 알리세요." % TOOL_NAME,
+        "",
+        "[붙일 알림]",
+        notice_text(o),
+    ])
+
+
+def late_notice(data_dir, root, env, session_id, human=True, now=None):
+    """사람 말(UserPromptSubmit) → 그날 새로 연 이 대화에서, 세션 시작 때 몰랐던 새 판을 뒤 확인이 찾았으면 지금 한 줄 알림
+    {"system", "context"} · 아니면 None. 묻지 않고 답 자리도 열지 않는다(재검증 B-1: 대화 한가운데의 다음 말은 늘 Claude 의 답
+    뒤에 와서, 다른 물음에 한 「네」·「아니」가 새 판 답으로 받혔다). 세션 시작 카드와 같은 기록(하루 한 번 · 아니오 한 판 · 나중에)을
+    따르고, 알린 날은 「하루 한 번」을 쓴다 → 다음 날 첫 새 대화 카드에서 예 / 아니오 / 나중에로 묻는다."""
     if not human or not session_id or is_off(env):
         return None
     st = load(data_dir)
     w = st.get("watch") if isinstance(st.get("watch"), dict) else None
     if not w or w.get("session") != session_id:
         return None
-    own = own_version(root)
     now = now or dt.datetime.now(dt.timezone.utc)
     today = _local_date(now)
+    at = w.get("at")
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or _day(at) != today:
+        return None                       # 그 대화를 연 날에만(며칠 열어 둔 대화 한가운데에 안 뜨게 · 재검증 B-1)
+    own = own_version(root)
     o = offer(st, own, today) if own else None
     if not o:
         return None
-    return _show(data_dir, st, o, session_id, w.get("via") if w.get("via") in (VIA_TOOL, VIA_HOOK) else VIA_HOOK, today,
-                 late_context)
+    st["later"] = (today + dt.timedelta(days=1)).isoformat()
+    st["watch"] = None
+    save(data_dir, st)
+    if w.get("via") == VIA_TOOL:
+        return {"system": None, "context": desk_notice_context(o)}
+    text = notice_text(o)
+    return {"system": text, "context": notice_context(text)}
 
 
 # ─── 답(터미널: 훅이 다음 말 하나를 받는다) ─────────────────────────────
@@ -678,10 +713,16 @@ def user_prompt(data_dir, session_id, prompt, human=True, now=None, env=None):
     p = st.get("pending") if isinstance(st.get("pending"), dict) else None
     if not p or p.get("session") != session_id or not session_id:
         return None
-    if p.get("via") == VIA_TOOL:          # 앱: 몇 번째 말이든 짧은 「예」면 기록만(도구 호출은 Claude 가 · 승인 창 없이 받게)
-        if reply(prompt) == "yes":
-            _consent(st, session_id, p.get("version"))
-            save(data_dir, st)
+    if p.get("via") == VIA_TOOL:          # 앱: Claude 가 첫 답 끝에 묻는다 → 답 자리는 둘째 사람 말 하나(재검증 B-2 · 터미널과 같은 기준)
+        seen = p.get("n") if type(p.get("n")) is int else 0
+        if seen < 1:
+            p["n"] = seen + 1             # 첫 말: Claude 가 아직 안 물었다(이 말에 답하며 묻는다)
+            st["pending"] = p
+        else:
+            st["pending"] = None          # 둘째 말로 답 자리를 닫는다 · 짧은 「예」면 기록만(도구 호출은 Claude 가 · 승인 창 없이 받게)
+            if reply(prompt) == "yes":
+                _consent(st, session_id, p.get("version"))
+        save(data_dir, st)
         return None
     if p.get("via") != VIA_HOOK or p.get("folded"):
         return None
