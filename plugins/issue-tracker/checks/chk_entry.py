@@ -1017,16 +1017,17 @@ class PluginFiles(unittest.TestCase):
     def test_no_outside_imports(self):
         """표준 라이브러리만 — 네트워크 모듈도 없다. 예외 하나: 새 판 확인(lib/update_check.py)은 표준 urllib 로 원본 저장소의
         판 번호·바뀐 점 파일 둘만 읽는다(2026-12-02 · 원님 「저장소는 공개로 돌리자」 → 로그인 없는 확인이 기본 길). 그 파일도 바깥
-        설치(requests 등)는 안 된다."""
+        설치(requests 등)는 안 된다. 시험 예외 하나: checks/chk_update.py 는 시간 상한을 재려고 127.0.0.1 에 잠깐 응답기를 띄운다
+        (socket · 반증 2026-12-02 ⑧ · 플러그인 코드가 아니라 시험)."""
         banned = ("requests", "urllib", "http.client", "socket", "yaml")
-        net_ok = os.path.join(PLUGIN, "lib", "update_check.py")
+        allowed = {(os.path.join(PLUGIN, "lib", "update_check.py"), "urllib"), (os.path.join(PLUGIN, "checks", "chk_update.py"), "socket")}
         for root, _, files in os.walk(PLUGIN):
             for f in files:
                 if f.endswith(".py") or f == "issue-tracker":
                     path = os.path.join(root, f)
                     src = open(path, encoding="utf-8").read()
                     for b in banned:
-                        if path == net_ok and b == "urllib":
+                        if (path, b) in allowed:
                             continue
                         self.assertNotIn("import " + b, src, (f, b))
 

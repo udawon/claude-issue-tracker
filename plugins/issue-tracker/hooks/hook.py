@@ -30,9 +30,12 @@
                       같은 이름의 다른 서버가 보이거나, 훅을 띄운 claude 명령줄을 못 읽으면 허용하지 않는다(막는 쪽)
                       PM 폴더 · 다른 곳에 연결된 폴더에서는 허용하지 않는다: issue_new·issue_update 는 거절(deny · 까닭을 모델에게),
                       issue_list 는 평소 승인 창. 자동 허용 끄기 설정과 상관없다(검증 r5 · 우회로가 되지 않게)
-새 판 알림(lib/update_check · 2026-12-02): SessionStart 에서 사람이 새로 연 세션이면 하루 한 번 새 판 확인을 뒤에서 띄우고(기다리지 않음 ·
-                      PM 폴더에서도), 확인해 둔 새 판이 있으면 카드 한 장(「지금 업데이트할까요? 예 / 아니오 / 나중에」). 연결 카드가 뜬 세션·PM 폴더·
-                      맡은 폴더는 안 띄운다. 터미널은 다음 말 하나를 훅이 받고(예 → Claude 가 plugin_update 도구로 설치), 앱은 Claude 가 첫 답 끝에 묻는다.
+새 판 알림(lib/update_check · 2026-12-02): SessionStart 에서 사람이 새로 연 세션이면 그 사람 달력으로 하루 한 번 새 판 확인을 뒤에서
+                      띄우고(기다리지 않음 · PM 폴더에서도), 확인해 둔 새 판이 있으면 카드 한 장(「지금 업데이트할까요? 예 / 아니오 / 나중에」).
+                      그때 물을 것이 없었으면 뒤 확인이 새 판을 찾은 뒤 그 대화의 다음 사람 말(UserPromptSubmit)에 같은 카드를 띄운다(늦은 카드).
+                      연결 카드가 뜬 세션·PM 폴더·맡은 폴더는 안 띄운다. 터미널은 카드 뒤 다음 말 하나를 훅이 받고(예 → 「예」 기록 + Claude 가
+                      plugin_update 도구로 설치), 앱은 Claude 가 답 끝에 묻는다(짧은 「예」는 훅이 기록만).
+                      PreToolUse: plugin_update 의 설치(choice=yes)는 그 대화의 「예」 기록이 있을 때만 승인 창 없이 · 없으면 평소 승인 창.
 훅은 「마지막 손댐」을 옮기지 않는다. 옮기는 것은 도구 서버가 이슈를 실제로 다룰 때와, 연결 카드에 「예」로 답해 이슈를 만들 때뿐이다.
 pmcc-core 의 PM 폴더(.pmcc/config.json)와 PM 이슈 파일·Mindshare 가 맡은 폴더에서는 세션 시작·매 턴에 아무 말도 하지 않는다
 (「이슈」 체계가 둘이 되지 않게 · 그 폴더는 자기 체계가 알린다). md 폴더·할 일 파일·GitHub 에 연결한 폴더는 매 턴만 조용하다.
@@ -183,6 +186,14 @@ def main():
                 quiet = bool(ic.pm_folder(project_dir) or (hc and cn and hc[2].get("kind") in cn.QUIET_KINDS))
             elif short in ("issue_connect", UPDATE_TOOL):  # 연결 고르기 · 새 판 받기: 이슈 기록과 상관없어 연결한 폴더에서도 된다 ·
                 refusal = ic.pm_refusal(env.get("CLAUDE_PROJECT_DIR"), cwd)    # PM 폴더만 평소 승인 창
+                if not refusal and short == UPDATE_TOOL:   # 새 판 받기(choice=yes)는 이 대화에서 카드에 「예」라고 답한 기록이 있을 때만
+                    up = _connect("update_check")          # 승인 창 없이(반증 ⑤) · 없으면 평소 승인 창(/issue-tracker:update 포함)
+                    try:
+                        ok = bool(up) and up.auto_ok(data_dir, p.get("session_id"), p.get("tool_input"))
+                    except Exception:  # noqa: BLE001 — 기록을 못 읽으면 평소 승인 창
+                        ok = False
+                    if not ok:
+                        return
             else:
                 refusal = write_refusal()
             if refusal:                   # PM 폴더·다른 곳에 연결된 폴더: 만들기·바꾸기는 거절(까닭이 모델에게 간다), 보기는 평소 승인 창
@@ -379,7 +390,7 @@ def main():
                 note = ans["context"]
         if up and not note:               # 새 판 카드(터미널): 카드를 띄운 세션의 첫 사람 말 하나만
             try:
-                ua = up.user_prompt(data_dir, p.get("session_id"), prompt, human=not machine, now=at)
+                ua = up.user_prompt(data_dir, p.get("session_id"), prompt, human=not machine, now=at, env=env)
             except Exception:  # noqa: BLE001
                 ua = None
             if ua and ua.get("context"):
@@ -387,13 +398,22 @@ def main():
                     out({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ua["context"]}})
                     return
                 note = ua["context"]
+        late = None                       # 늦은 카드: 세션 시작 때 물을 것이 없던 이 대화에서 뒤 확인이 새 판을 찾았다(반증 ①)
+        if up and not note:
+            try:
+                late = up.late_card(data_dir, os.path.dirname(HERE), env, p.get("session_id"), human=not machine, now=at)
+            except Exception:  # noqa: BLE001
+                late = None
         ctx = None
         if not here_conn() and "turn" in places and not prompt.lstrip().startswith(ic.NOT_HUMAN_PREFIX):
             ctx = ic.reminder_text(store.load(), at, proj, status_mode, tools,
                                    full="start" not in places and "mcp" not in places)
-        ctx = "\n\n".join(x for x in (note, ctx) if x)
+        ctx = "\n\n".join(x for x in (late and late.get("context"), note, ctx) if x)
+        res = {"systemMessage": late["system"]} if late and late.get("system") else {}
         if ctx:
-            out({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}})
+            res["hookSpecificOutput"] = {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}
+        if res:
+            out(res)
         return
 
 

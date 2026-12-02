@@ -14,13 +14,20 @@
   ToolFlow    plugin_update: 예 = claude plugin marketplace update → plugin update(둘 다 --json · 자동 업데이트 끔) · 실패는 손 명령 안내 ·
               아니오·나중에·지금 확인 · 앱이면 /reload-plugins 안내 없음
   Rules       네트워크 모듈은 이 파일 하나 · 윈도우를 막는 꼴 없음 · 판 번호를 올리면 바뀐 점도 적었는지 · 명령은 사용자 전용
+  Cadence     확인은 그 사람 달력으로 하루 한 번 · 대화를 연 뒤 확인이 끝나 새 판을 알게 되면 그 대화의 다음 말에 묻는다
+              (하루 한 번만 여는 사람도 내보낸 다음 날 첫 대화에서 물음 · 반증 2026-12-02 ① 의 12/7 → 12/10 을 막는다)
+  OffSwitch   ISSUE_TRACKER_UPDATE_CHECK=0 이면 세션 시작·/issue-tracker:update·도구 직접 호출 모두 새 판용 네트워크 0
+  Consent     plugin_update 「예」(설치)는 카드에 「예」라고 답한 기록이 있는 그 대화에서만 승인 창 없이 · 없으면 평소 승인 창
+  Limits      공개 주소·gh 읽기는 총 시간 상한 안에서 끝난다(1바이트씩 내보내는 서버 · 답 없는 gh) · 요청에 폴더 경로·사용자 자료 없음
 """
 import datetime as dt
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
+import threading
 import time
 import unittest
 
@@ -103,25 +110,25 @@ class Layout(unittest.TestCase):
         self.feed = os.path.join(self.tmp, "feed")
         self.own = own() or "0.4.0"
 
-    def install(self, version=None, source=None, entry_source="./plugins/issue-tracker", scope="user", copy=True):
+    def install(self, version=None, source=None, entry_source="./plugins/issue-tracker", scope="user", copy=True, mkt=MKT):
         version = version or self.own
-        root = os.path.join(self.cfg, "plugins", "cache", MKT, NAME, version)
+        root = os.path.join(self.cfg, "plugins", "cache", mkt, NAME, version)
         if copy:
             shutil.copytree(PLUGIN, root, ignore=shutil.ignore_patterns("__pycache__"))
         else:
             os.makedirs(root)
-        loc = os.path.join(self.cfg, "plugins", "marketplaces", MKT)
+        loc = os.path.join(self.cfg, "plugins", "marketplaces", mkt)
         F.write(os.path.join(loc, ".claude-plugin", "marketplace.json"), json.dumps(
-            {"name": MKT, "owner": {"name": "t"}, "metadata": {"pluginRoot": "./plugins"},
+            {"name": mkt, "owner": {"name": "t"}, "metadata": {"pluginRoot": "./plugins"},
              "plugins": [{"name": NAME, "source": entry_source}]}))
         F.write(os.path.join(self.cfg, "plugins", "known_marketplaces.json"), json.dumps(
-            {MKT: {"source": source or {"source": "git", "url": "https://github.com/udawon/claude-issue-tracker.git"},
+            {mkt: {"source": source or {"source": "git", "url": "https://github.com/udawon/claude-issue-tracker.git"},
                    "installLocation": loc, "lastUpdated": "2026-12-01T00:00:00Z"}}))
         rec = {"scope": scope, "installPath": root, "version": version}
         if scope != "user":
             rec["projectPath"] = self.work
         F.write(os.path.join(self.cfg, "plugins", "installed_plugins.json"), json.dumps(
-            {"version": 2, "plugins": {"%s@%s" % (NAME, MKT): [rec]}}))
+            {"version": 2, "plugins": {"%s@%s" % (NAME, mkt): [rec]}}))
         return root
 
     def data(self):
@@ -190,7 +197,7 @@ class Fetch(Layout):
         need()
         urls = []
 
-        def raw(url):
+        def raw(url, *a):
             urls.append(url)
             return json.dumps({"version": "0.5.0"}) if url.endswith("plugin.json") else NOTES
         ver, notes = U.fetch(self.SPEC, {"PATH": ""}, raw=raw, run=self.gh_ok("9.9.9"))
@@ -202,7 +209,7 @@ class Fetch(Layout):
 
     def test_a_private_repository_falls_back_to_gh(self):
         need()
-        ver, notes = U.fetch(self.SPEC, {"PATH": os.environ.get("PATH", "")}, raw=lambda url: None, run=self.gh_ok("0.5.0"))
+        ver, notes = U.fetch(self.SPEC, {"PATH": os.environ.get("PATH", "")}, raw=lambda url, *a: None, run=self.gh_ok("0.5.0"))
         self.assertEqual(ver, "0.5.0")
         self.assertIn("## 0.5.0", notes)
         argv = self.calls[0]
@@ -215,15 +222,15 @@ class Fetch(Layout):
         def gh_login(argv, **kw):
             return subprocess.CompletedProcess(argv, 4, "", "To get started with GitHub CLI, please run:  gh auth login")
         with self.assertRaises(U.Unreachable) as e:
-            U.fetch(self.SPEC, {"PATH": os.environ.get("PATH", "")}, raw=lambda url: None, run=gh_login)
+            U.fetch(self.SPEC, {"PATH": os.environ.get("PATH", "")}, raw=lambda url, *a: None, run=gh_login)
         self.assertEqual(e.exception.why, "login")
         real = U.find_gh
         U.find_gh = lambda env: None
         try:
             with self.assertRaises(U.Unreachable) as e:
-                U.fetch(self.SPEC, {"PATH": ""}, raw=lambda url: None)
+                U.fetch(self.SPEC, {"PATH": ""}, raw=lambda url, *a: None)
             self.assertEqual(e.exception.why, "private")
-            def offline(url):
+            def offline(url, *a):
                 raise U.Unreachable("net")
             with self.assertRaises(U.Unreachable) as e:
                 U.fetch(self.SPEC, {"PATH": ""}, raw=offline)
@@ -234,14 +241,14 @@ class Fetch(Layout):
     def test_a_manifest_without_a_version_is_not_a_release(self):
         need()
         with self.assertRaises(U.Unreachable) as e:
-            U.fetch(self.SPEC, {}, raw=lambda url: json.dumps({"name": NAME}) if url.endswith("plugin.json") else "",
+            U.fetch(self.SPEC, {}, raw=lambda url, *a: json.dumps({"name": NAME}) if url.endswith("plugin.json") else "",
                     run=self.gh_ok("9.9.9"))
         self.assertEqual(e.exception.why, "noversion")
         self.assertEqual(self.calls, [])                       # 공개 주소에서 받았으면 gh 로 넘어가지 않는다(시험 중 진짜 gh 가 불렸던 결함)
 
     def test_changes_that_fail_to_load_only_drop_their_lines(self):
         need()
-        def raw(url):
+        def raw(url, *a):
             if url.endswith("plugin.json"):
                 return json.dumps({"version": "0.5.0"})
             raise U.Unreachable("net")
@@ -260,12 +267,27 @@ class Fetch(Layout):
         real = U.find_gh
         U.find_gh = lambda env: None
         try:
-            st = U.check(self.data(), root, {"PATH": ""}, raw=lambda url: None)
+            st = U.check(self.data(), root, {"PATH": ""}, raw=lambda url, *a: None)
         finally:
             U.find_gh = real
         self.assertEqual((st["why"], st["remote"]["version"]), ("private", "0.5.0"))
         self.assertGreater(st["checked"], 1)
 
+
+    def test_a_check_keeps_what_the_hook_wrote_while_it_was_reading(self):
+        """뒤 확인이 받는 동안 훅이 적은 것(늦은 카드 자리)을 받은 뒤 덮지 않는다 — 처음 읽은 기록으로 저장하면 늦은 카드가 사라진다."""
+        need()
+        root = self.install(copy=False)
+        self.seed(self.own)
+
+        def raw(url, *a):
+            st = U.load(self.data())
+            st["watch"] = {"session": "s1", "via": "hook", "at": 1}
+            U.save(self.data(), st)
+            return json.dumps({"version": "0.9.0"}) if url.endswith("plugin.json") else ""
+        st = U.check(self.data(), root, {"PATH": ""}, raw=raw)
+        self.assertEqual((st["watch"]["session"], st["remote"]["version"]), ("s1", "0.9.0"))
+        self.assertEqual(self.state()["watch"]["session"], "s1")
 
 class Offer(unittest.TestCase):
     TODAY = dt.date(2026, 12, 2)
@@ -472,7 +494,9 @@ class CardFlow(HookBase):
             time.sleep(0.1)
         self.assertEqual(self.state()["remote"]["version"], bump(self.own))
         self.assertFalse(os.path.exists(os.path.join(self.data(), U.LOCK)))
-        self.assertIn(CARD, self.start(sid="s2")[0])                                       # 다음 새 세션에 카드
+        o = self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": "결제 화면부터 봐줘"})
+        self.assertIn(CARD, o.get("systemMessage") or "")                                   # 그 대화의 다음 말에(반증 ①)
+        self.assertNotIn(CARD, self.start(sid="s2")[0])                                    # 같은 날 다른 대화: 하루 한 번
 
     def test_the_card_comes_after_the_forgotten_notice(self):
         self.fresh_seed()
@@ -484,6 +508,82 @@ class CardFlow(HookBase):
         lines = self.start()[0].split("\n")
         self.assertTrue(lines[0].startswith("이슈 추적기: 잊혀진"), lines)
         self.assertTrue(any(CARD in l for l in lines[1:]))
+
+
+    def test_a_release_found_after_the_session_opened_is_asked_at_the_next_message(self):
+        """반증 2026-12-02 ①: 확인은 뒤에서 돌아 세션 시작 카드에 못 맞춘다 — 끝나면 그 대화의 다음 사람 말에 카드를 띄운다."""
+        self.seed(self.own)                                                                 # 오늘 확인을 마쳤고 새 판 없음(확인 안 띄움)
+        msg, _ = self.start()
+        self.assertNotIn(CARD, msg)
+        self.assertEqual(self.say("결제 화면부터 봐줘"), "")                                 # 아직 모름: 아무 말 없음
+        st = self.state()
+        st["remote"] = {"version": bump(self.own), "sections": U.parse_notes(NOTES)}          # 뒤에서 끝난 확인이 새 판을 적었다
+        U.save(self.data(), st)
+        o = self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": "로그인 화면도 봐줘"})
+        self.assertIn(CARD, o.get("systemMessage") or "")
+        self.assertIn(ASK, o["systemMessage"])
+        ctx = o["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("시킨 일", ctx)
+        self.assertIn("다음 말", ctx)
+        self.assertNotIn("로그인 화면도 봐줘", F.read(os.path.join(self.data(), "update.json")))   # 프롬프트는 안 남김
+        self.assertIn('plugin_update 도구를 choice="yes"', self.say("예"))                    # 카드 뒤 첫 말이 답
+        self.assertNotIn(CARD, self.start(sid="s2")[0])                                    # 같은 날 다른 대화: 안 물음
+        self.assertEqual(self.hook("UserPromptSubmit", {"session_id": "s2", "prompt": "안녕"}).get("systemMessage"), None)
+
+    def test_a_late_release_goes_through_claude_in_the_desktop_app(self):
+        self.seed(self.own)
+        self.start(CLAUDE_CODE_ENTRYPOINT="claude-desktop")
+        st = self.state()
+        st["remote"] = {"version": bump(self.own), "sections": []}
+        U.save(self.data(), st)
+        o = self.hook("UserPromptSubmit", {"session_id": "s1", "prompt": "로그인 화면 봐줘"}, CLAUDE_CODE_ENTRYPOINT="claude-desktop")
+        self.assertIsNone(o.get("systemMessage"))                                           # 앱은 화면 글을 접으므로 Claude 가 묻는다
+        self.assertIn("[붙일 질문]", o["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(self.state()["pending"]["via"], "tool")
+
+    def test_no_late_card_where_the_start_card_would_not_show(self):
+        self.seed(self.own)
+        pm = F.pmcc_folder(os.path.join(self.tmp, "pm"))
+        self.start(sid="p1", cwd=pm, CLAUDE_PROJECT_DIR=pm)                                 # PM 폴더
+        self.start(sid="h1", CLAUDE_CODE_ENTRYPOINT="sdk-cli")                              # 헤드리스
+        self.start(sid="r1", source="resume")                                               # 이어 열기
+        self.start(sid="o1", ISSUE_TRACKER_UPDATE_CHECK="0")                                # 끄는 값
+        st = self.state()
+        st["remote"] = {"version": bump(self.own), "sections": []}
+        U.save(self.data(), st)
+        for sid, kw in (("p1", {"cwd": pm, "CLAUDE_PROJECT_DIR": pm}), ("h1", {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}),
+                        ("r1", {}), ("o1", {"ISSUE_TRACKER_UPDATE_CHECK": "0"})):
+            o = self.hook("UserPromptSubmit", {"session_id": sid, "prompt": "로그인 화면 봐줘"}, **kw)
+            self.assertNotIn(CARD, json.dumps(o, ensure_ascii=False), sid)
+        self.assertIsNone(self.state().get("pending"))
+
+    def test_background_checks_start_only_for_fresh_human_sessions(self):
+        """반증 ③ 살아남은 변이: 담당·헤드리스·끄는 값에서 확인을 띄워도 시험이 몰랐다. 기록 폴더를 갈라 실제로 떴는지 본다."""
+        need()
+        self.publish(bump(self.own))
+        cases = (("agent", {"agent_type": "builder"}, {}), ("headless", {}, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}),
+                 ("off", {}, {"ISSUE_TRACKER_UPDATE_CHECK": "0"}), ("resume", {"source": "resume"}, {}),
+                 ("human", {}, {}))
+        dirs = {}
+        for name, payload, kw in cases:
+            dirs[name] = os.path.join(self.tmp, "d-" + name)
+            self.hook("SessionStart", dict({"session_id": "s-" + name, "source": "startup"}, **payload),
+                      CLAUDE_PLUGIN_DATA=dirs[name], **kw)
+
+        def checked(d):
+            try:
+                with open(os.path.join(d, U.STATE), encoding="utf-8") as fh:
+                    return "checked" in json.load(fh)
+            except (OSError, ValueError):
+                return False
+        for _ in range(100):                                                                # 사람이 연 대화는 실제로 확인이 돈다(대조군)
+            if checked(dirs["human"]) and not os.path.exists(os.path.join(dirs["human"], U.LOCK)):
+                break
+            time.sleep(0.1)
+        self.assertTrue(checked(dirs["human"]))
+        time.sleep(0.5)
+        for name in ("agent", "headless", "off", "resume"):
+            self.assertFalse(checked(dirs[name]) or os.path.exists(os.path.join(dirs[name], U.LOCK)), name)
 
 
 FAKE_CLAUDE = r'''import json, os, sys
@@ -585,7 +685,39 @@ class ToolFlow(HookBase):
         self.assertEqual(self.state()["declined"], bump(self.own))
         self.fresh_seed()
         self.assertIn("내일", self.call({"choice": "later"})[0])
+        self.assertEqual(self.state()["later"], (local(NOW) + dt.timedelta(days=1)).isoformat())   # 카드 없이 고른 「나중에」도 다음 날
+        self.assertNotIn(CARD, self.start(sid="s2")[0])
         self.assertEqual(self.runs(), [])
+
+    def test_an_unknown_choice_installs_nothing(self):
+        self.fresh_seed()
+        for bad in ("maybe", "yes; touch x", "install other@mkt", "YES please"):
+            text, err = self.call({"choice": bad})
+            self.assertTrue(err, bad)
+            self.assertIn("choice", text)
+        self.assertEqual(self.runs(), [])
+
+    def test_the_marketplace_and_plugin_names_come_from_the_install(self):
+        need()
+        root = self.install(mkt="team-tools", copy=False)
+        seen = []
+
+        def run(argv, **kw):
+            seen.append(argv[1:])
+            out = {"command": "update", "outcome": "ok", "updateOutcome": "updated", "newVersion": "9.0.0"}
+            return subprocess.CompletedProcess(argv, 0, json.dumps(out), "")
+        res = U.install(U.install_info(root), {"CLAUDE_CODE_EXECPATH": self.claude, "PATH": ""}, run=run)
+        self.assertEqual(res["kind"], "updated")
+        self.assertEqual(seen, [["plugin", "marketplace", "update", "team-tools", "--json"],
+                                ["plugin", "update", "%s@team-tools" % NAME, "--scope", "user", "--json"]])
+
+    def test_yes_uses_up_the_card_answer(self):
+        self.fresh_seed()
+        self.start()
+        self.say("예")
+        self.assertEqual(self.state()["consent"]["session"], "s1")
+        self.assertFalse(self.call({"choice": "yes"})[1])
+        self.assertIsNone(self.state().get("consent"))                                     # 한 번 「예」 = 한 번 받기
 
     def test_an_empty_choice_checks_now_and_returns_the_question(self):
         self.publish(bump(self.own))
@@ -648,6 +780,332 @@ class Rules(unittest.TestCase):
         self.assertNotIn("allowed-tools", head)
         self.assertNotIn("Bash", s)
         self.assertIn(TOOL, s)
+
+
+class Cadence(Layout):
+    KST = dt.timezone(dt.timedelta(hours=9))
+
+    def manifest_root(self):
+        root = self.install(copy=False)
+        F.write(os.path.join(root, ".claude-plugin", "plugin.json"), json.dumps({"name": NAME, "version": self.own}))
+        return root
+
+    def test_a_once_a_day_user_is_asked_in_the_first_conversation_of_the_day_after_the_release(self):
+        """반증 2026-12-02 ① (t5.py 꼴): 12/7 15:00 에 내보내고 매일 아침 한 번만 여는 사람 — 예전에는 12/10 에야 물었다."""
+        need()
+        root = self.manifest_root()
+        env = {"PATH": "", U.FEED_ENV: self.feed}
+        released = dt.datetime(2026, 12, 7, 15, 0, tzinfo=self.KST)
+        asked = {}
+        for day, h, m in ((7, 9, 5), (8, 9, 0), (9, 8, 58), (10, 8, 55)):
+            now = dt.datetime(2026, 12, day, h, m, tzinfo=self.KST)
+            self.publish(bump(self.own) if now >= released else self.own)
+            sid = "d%d" % day
+            due = U.due(U.load(self.data()), now.timestamp())        # 훅은 확인을 먼저 뒤로 띄우고 곧바로 카드를 본다
+            card = U.session_start(self.data(), root, env, sid, source="startup", now=now)
+            if due:
+                U.check(self.data(), root, env, now=now.timestamp())  # 뒤에서 끝난 확인
+            late = U.late_card(self.data(), root, env, sid, now=now + dt.timedelta(minutes=1))
+            asked[day] = bool(card or late)
+            if asked[day]:
+                U.user_prompt(self.data(), sid, "아니오", now=now + dt.timedelta(minutes=2))
+        self.assertEqual(asked, {7: False, 8: True, 9: False, 10: False})
+
+    def test_the_check_runs_once_per_calendar_day(self):
+        need()
+        at = lambda d, h: dt.datetime(2026, 12, d, h, 0, tzinfo=self.KST).timestamp()   # noqa: E731
+        self.assertTrue(U.due({}, at(7, 9)))
+        self.assertFalse(U.due({"checked": at(7, 9)}, at(7, 23)))                          # 같은 날: 다시 안 함
+        self.assertTrue(U.due({"checked": at(7, 23)}, at(8, 7)))                           # 날이 바뀌면: 여덟 시간 뒤라도 함
+        self.assertTrue(U.due({"checked": at(8, 9)}, at(7, 9)))                            # 시계가 뒤로 가면 다시
+
+    def test_days_are_counted_on_the_users_own_calendar(self):
+        """날짜는 그 사람 시간대로 센다(UTC 로 세면 한국에서 아침 9시 전 대화가 「어제」가 된다)."""
+        code = ("import sys, datetime as dt; sys.path.insert(0, %r); import update_check as U; u = dt.timezone.utc; "
+                "print(U._local_date(dt.datetime(2026, 12, 7, 16, 0, tzinfo=u)).isoformat()); "
+                "print(U.due({'checked': dt.datetime(2026, 12, 7, 14, 0, tzinfo=u).timestamp()}, "
+                "dt.datetime(2026, 12, 7, 16, 0, tzinfo=u).timestamp()))") % os.path.join(PLUGIN, "lib")
+        r = subprocess.run([PY, "-I", "-c", code], env=dict(os.environ, TZ="Asia/Seoul"), capture_output=True, text=True,
+                           timeout=30)
+        self.assertEqual(r.stdout.split(), ["2026-12-08", "True"], r.stderr)
+
+
+class OffSwitch(HookBase):
+    """반증 ④: 끄는 값이 세션 시작만 막고 /issue-tracker:update·도구 직접 호출은 네트워크를 썼다."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+        self.real = (U._raw_get, U._gh_get) if U else None
+        if U:
+            U._raw_get = lambda *a, **kw: self.calls.append(("raw", a)) or None
+            U._gh_get = lambda *a, **kw: self.calls.append(("gh", a)) or (None, None)
+
+    def tearDown(self):
+        if self.real:
+            U._raw_get, U._gh_get = self.real
+
+    def test_off_means_no_update_network_on_any_path(self):
+        need()
+        env = {"PATH": "", "ISSUE_TRACKER_UPDATE_CHECK": "0", "CLAUDE_CODE_EXECPATH": "/bin/false"}
+        runs = []
+
+        def run(argv, **kw):
+            runs.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "{}", "")
+        for choice in ("", "check", "yes", "no", "later"):
+            ok, text = U.tool(self.data(), self.root, env, choice=choice, run=run)
+            self.assertIn("꺼져 있습니다", text, choice)
+            self.assertIn(U.OFF_ENV, text, choice)
+        self.assertFalse(U.spawn_check(self.data(), self.root, env))
+        self.assertFalse(os.path.exists(os.path.join(self.data(), U.LOCK)))
+        with self.assertRaises(U.Unreachable) as e:
+            U.fetch({"repo": "a/b", "ref": "HEAD", "path": ""}, env)
+        self.assertEqual(e.exception.why, "off")
+        self.assertEqual(U.check(self.data(), self.root, env)["why"], "off")
+        self.assertEqual(U.install(U.install_info(self.root), env, run=run)["kind"], "fail")
+        self.assertEqual((self.calls, runs), ([], []))
+
+    def test_off_through_the_tool_server_says_how_to_turn_it_on(self):
+        self.publish(bump(self.own))
+        msgs = [{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "plugin_update", "arguments": {}}}]
+        p = subprocess.run([PY, os.path.join(self.root, "mcp", "server.py")], capture_output=True, text=True,
+                           env=self.env(ISSUE_TRACKER_UPDATE_CHECK="0"), input=json.dumps(msgs[0]) + "\n", cwd=self.work, timeout=60)
+        text = json.loads(p.stdout.splitlines()[-1])["result"]["content"][0]["text"]
+        self.assertIn("꺼져 있습니다", text)
+        self.assertNotIn(ASK, text)                                                       # 받지 않았으니 새 판도 모른다
+        self.assertNotIn("remote", json.dumps(self.state() if os.path.exists(os.path.join(self.data(), U.STATE)) else {}))
+
+
+class Consent(HookBase):
+    """반증 ⑤: 자동 허용이 「사용자가 예라고 했는지」를 안 봤다. 설치(choice=yes)는 그 대화에서 카드에 「예」라고 답한 기록이 있어야
+    승인 창 없이 돈다 — 기록은 훅이 적고, 허용(PreToolUse)이 읽고, 도구가 받은 뒤 지운다."""
+
+    def pre(self, choice, sid="s1", **kw):
+        inp = {} if choice is None else {"choice": choice}
+        r = entry_hook("PreToolUse", {"session_id": sid, "tool_name": TOOL, "tool_input": inp, "cwd": self.work}, self.data(), **kw)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        o = json.loads(r.stdout) if r.stdout.strip() else {}
+        return (o.get("hookSpecificOutput") or {}).get("permissionDecision")
+
+    def test_installing_without_a_prompt_needs_a_yes_to_the_card_in_that_conversation(self):
+        self.fresh_seed()
+        self.assertIsNone(self.pre("yes"))                                                  # 답 없이: 평소 승인 창
+        self.assertIsNone(self.pre("예"))
+        self.assertEqual(self.pre(None), "allow")                                            # 확인만 · 아니오 · 나중에는 설치가 아니다
+        self.assertEqual(self.pre("no"), "allow")
+        self.assertEqual(self.pre("later"), "allow")
+        self.start()
+        self.assertIsNone(self.pre("yes"))                                                  # 카드만 보였고 답은 아직
+        self.say("예")
+        self.assertEqual(self.pre("yes"), "allow")
+        self.assertEqual(self.pre("Yes"), "allow")
+        self.assertIsNone(self.pre("yes", sid="s2"))                                        # 다른 대화
+        st = self.state()
+        st["consent"]["at"] -= U.CONSENT_TTL + 1
+        U.save(self.data(), st)
+        self.assertIsNone(self.pre("yes"))                                                  # 오래된 답
+
+    def test_no_or_later_or_a_work_request_is_not_a_yes(self):
+        for said in ("아니오", "나중에", "결제 화면부터 봐줘"):
+            shutil.rmtree(self.data(), ignore_errors=True)
+            self.fresh_seed()
+            self.start()
+            self.say(said)
+            self.assertIsNone(self.pre("yes"), said)
+
+    def test_the_desktop_answer_is_recorded_by_the_hook_too(self):
+        self.fresh_seed()
+        self.start(CLAUDE_CODE_ENTRYPOINT="claude-desktop")
+        self.say("결제 화면부터 봐줘", CLAUDE_CODE_ENTRYPOINT="claude-desktop")
+        self.assertIsNone(self.pre("yes"))
+        self.say("네", CLAUDE_CODE_ENTRYPOINT="claude-desktop")
+        self.assertEqual(self.pre("yes"), "allow")
+        self.assertIsNone(self.pre("yes", sid="s9"))
+
+
+class _Serve:
+    """127.0.0.1 의 빈 자리(운영체제가 고름)에 잠깐 띄우는 시험용 응답기 — hang: 답 없음 · trickle: 본문을 gap 초마다 1바이트 ·
+    slowhead: 응답 머리부터 gap 초마다 1바이트(본문 읽기 전에 막힘) · ok: 바로."""
+
+    def __init__(self, mode, body=b'{"version": "9.9.9"}', gap=0.3):
+        self.mode, self.body, self.gap, self.seen = mode, body, gap, []
+        self.stop = threading.Event()
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(5)
+        self.sock.settimeout(0.2)
+        self.port = self.sock.getsockname()[1]
+        threading.Thread(target=self.loop, daemon=True).start()
+
+    def loop(self):
+        while not self.stop.is_set():
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                continue
+            threading.Thread(target=self.one, args=(c,), daemon=True).start()
+
+    def one(self, c):
+        try:
+            c.settimeout(5)
+            data = b""
+            while b"\r\n\r\n" not in data:
+                chunk = c.recv(4096)
+                if not chunk:
+                    return
+                data += chunk
+            self.seen.append(data.decode("latin-1"))
+            if self.mode == "hang":
+                self.stop.wait(10)
+                return
+            head = (b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n"
+                    % len(self.body))
+            if self.mode == "slowhead":
+                for i in range(len(head)):
+                    if self.stop.is_set():
+                        return
+                    c.sendall(head[i:i + 1])
+                    time.sleep(self.gap)
+                c.sendall(self.body)
+                return
+            c.sendall(head)
+            if self.mode == "trickle":
+                for i in range(len(self.body)):
+                    if self.stop.is_set():
+                        return
+                    c.sendall(self.body[i:i + 1])
+                    time.sleep(self.gap)
+            else:
+                c.sendall(self.body)
+        except OSError:
+            pass
+        finally:
+            c.close()
+
+    def url(self):
+        return "http://127.0.0.1:%d/o/n/HEAD/plugins/issue-tracker/.claude-plugin/plugin.json" % self.port
+
+    def close(self):
+        self.stop.set()
+        self.sock.close()
+
+
+class Limits(unittest.TestCase):
+    """반증 ⑧: 3초마다 1바이트 주는 서버에서 25초 넘게 돌았다(한 번 기다림 상한만 있고 총 시간 상한이 없음).
+    반증 ③: 요청 머리에 폴더 경로를 실어도 · 두 시간 상한을 지워도 시험이 몰랐다."""
+
+    def serve(self, mode, **kw):
+        srv = _Serve(mode, **kw)
+        self.addCleanup(srv.close)
+        return srv
+
+    def test_a_server_that_trickles_one_byte_at_a_time_is_cut_at_the_total_limit(self):
+        need()
+        srv = self.serve("trickle", body=b'{"version": "9.9.9", "pad": "xxxxxxxxxxxxxxxx"}')
+        t = time.time()
+        with self.assertRaises(U.Unreachable) as e:
+            U._raw_get(srv.url(), 1.0)
+        self.assertEqual(e.exception.why, "slow")
+        self.assertLess(time.time() - t, 3)
+
+    def test_a_server_that_trickles_its_headers_is_cut_too(self):
+        """응답 머리를 1바이트씩 흘리면 본문 읽기 전에 막힌다 — 받기를 따로 돌리고 총 상한만 기다리는 것만이 자른다."""
+        need()
+        srv = self.serve("slowhead")
+        t = time.time()
+        with self.assertRaises(U.Unreachable) as e:
+            U._raw_get(srv.url(), 1.0)
+        self.assertEqual(e.exception.why, "slow")
+        self.assertLess(time.time() - t, 3)
+
+    def test_a_server_that_never_answers_is_cut_too(self):
+        need()
+        srv = self.serve("hang")
+        t = time.time()
+        with self.assertRaises(U.Unreachable) as e:
+            U._raw_get(srv.url(), 1.0)
+        self.assertEqual(e.exception.why, "slow")
+        self.assertLess(time.time() - t, 3)
+
+    def test_an_abandoned_read_ends_soon_after(self):
+        """총 상한으로 돌아온 뒤 버린 받기 실도 곧 스스로 끝난다(도구 서버에 실이 쌓이지 않게) — 답 없는 서버는 한 번 기다림 상한(timeout)이,
+        1바이트씩 흘리는 서버는 받기 안의 마감 확인이 끝낸다."""
+        need()
+        for mode in ("hang", "trickle"):
+            srv = self.serve(mode, body=b'{"version": "9.9.9", "pad": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}')
+            before = {t.ident for t in threading.enumerate()}
+            with self.assertRaises(U.Unreachable):
+                U._raw_get(srv.url(), 0.5, 1.0)
+            left = []
+            for _ in range(40):
+                left = [t for t in threading.enumerate() if t.ident not in before and t.name == "issue-tracker-update-check"]
+                if not left:
+                    break
+                time.sleep(0.1)
+            self.assertEqual(left, [], mode)
+
+    def test_the_whole_fetch_has_one_total_limit(self):
+        need()
+        def slow(url, total=None):
+            time.sleep(min(total or 0, 5))
+            raise U.Unreachable("slow")
+        real = U.find_gh
+        U.find_gh = lambda env: None                                                        # 진짜 gh 는 부르지 않는다
+        try:
+            t = time.time()
+            with self.assertRaises(U.Unreachable) as e:
+                U.fetch({"repo": "a/b", "ref": "HEAD", "path": ""}, {"PATH": ""}, raw=slow, total=1.5)
+            self.assertEqual(e.exception.why, "slow")
+            self.assertLess(time.time() - t, 3)
+        finally:
+            U.find_gh = real
+
+    def test_a_gh_that_hangs_is_cut(self):
+        need()
+        d = F.tmpdir("it-gh-", self)
+        F.write(os.path.join(d, "gh"), "#!%s\nimport time\ntime.sleep(8)\n" % PY)
+        os.chmod(os.path.join(d, "gh"), 0o755)
+        real = U.find_gh
+        U.find_gh = lambda env: os.path.join(d, "gh")
+        try:
+            t = time.time()
+            with self.assertRaises(U.Unreachable) as e:
+                U._gh_get({"repo": "a/b", "ref": "HEAD", "path": ""}, {"PATH": d}, total=1.0)
+            self.assertEqual(e.exception.why, "slow")
+            self.assertLess(time.time() - t, 4)
+        finally:
+            U.find_gh = real
+
+    def test_the_request_carries_no_folder_or_user_data(self):
+        need()
+        srv = self.serve("ok")
+        cwd = os.getcwd()
+        self.assertEqual(U._raw_get(srv.url()), '{"version": "9.9.9"}')
+        req = srv.seen[0]
+        first, *heads = [l for l in req.split("\r\n") if l]
+        self.assertEqual(first, "GET /o/n/HEAD/plugins/issue-tracker/.claude-plugin/plugin.json HTTP/1.1")
+        names = sorted(h.split(":", 1)[0].lower() for h in heads)
+        self.assertEqual(names, ["accept-encoding", "connection", "host", "user-agent"])
+        self.assertIn("user-agent: " + U.UA.lower(), req.lower())
+        for private in (cwd, os.path.expanduser("~"), os.environ.get("USER") or "\0"):
+            self.assertNotIn(private, req)
+        argv = []
+
+        def run(a, **kw):
+            argv.extend(a)
+            return subprocess.CompletedProcess(a, 4, "", "gh auth login")
+        real = U.find_gh
+        U.find_gh = lambda env: "/x/gh"
+        try:
+            with self.assertRaises(U.Unreachable):
+                U._gh_get({"repo": "a/b", "ref": "HEAD", "path": "plugins/issue-tracker"}, {"PATH": ""}, run=run)
+        finally:
+            U.find_gh = real
+        self.assertEqual([a for a in argv if a.startswith(("o=", "n=", "a=", "b="))],
+                         ["o=a", "n=b", "a=HEAD:plugins/issue-tracker/.claude-plugin/plugin.json",
+                          "b=HEAD:plugins/issue-tracker/CHANGELOG.md"])
+        self.assertFalse([a for a in argv if cwd in a])
 
 
 if __name__ == "__main__":

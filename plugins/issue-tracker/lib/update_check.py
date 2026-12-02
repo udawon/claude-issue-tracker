@@ -10,21 +10,30 @@
 이 파일은 훅에 묶지 않는다(훅·도구 서버 둘 다 부른다 · 앞으로 일반 대화용 서버도 부를 수 있게). 표준 라이브러리만 · 파이썬 3.9 호환 ·
 맥 전용 명령·셸 문법을 쓰지 않는다(윈도우를 막지 않게 · 하위 프로세스는 목록 인자 · 파이썬은 sys.executable).
 
-네트워크(이 플러그인에서 urllib 을 쓰는 곳은 여기 한 곳 · 시험이 지킴): 새 판 확인 때만, 원본 저장소의 파일 둘
-(plugins/issue-tracker/.claude-plugin/plugin.json · CHANGELOG.md)을 읽는다. 하루 한 번 · 세션 시작을 기다리게 하지 않음(뒤에서 받음).
-  ① 로그인 없이 공개 주소(raw.githubusercontent.com)로 받는다 — 저장소가 공개일 때의 기본 길
-  ② 안 되면(비공개 저장소 404 등) gh 가 있고 로그인돼 있을 때만 gh api 로 한 번 더. 그것도 안 되면 묻지 않고 까닭만 적는다
-  끄기: ISSUE_TRACKER_UPDATE_CHECK=0 (확인도 카드도 안 함)
+네트워크(이 플러그인에서 urllib 을 쓰는 곳은 여기 한 곳 · 시험이 지킴): 두 때만 쓴다.
+  확인 — 원본 저장소의 파일 둘(plugins/issue-tracker/.claude-plugin/plugin.json · CHANGELOG.md)을 읽는다. 그 사람 달력으로 하루 한 번
+         (그날 처음 새로 연 대화) · 세션 시작을 기다리게 하지 않음(뒤에서 받음) · /issue-tracker:update 는 그 자리에서 한 번.
+    ① 로그인 없이 공개 주소(raw.githubusercontent.com)로 받는다 — 저장소가 공개일 때의 기본 길
+    ② 공개 주소로 못 받으면(404 · 연결 실패 · 시간 초과) gh 가 있고 로그인돼 있을 때만 gh api 로 한 번 더. 그것도 안 되면 묻지 않고
+       까닭만 적는다. 둘을 합쳐 FETCH_TOTAL 초 안에 끝난다(1바이트씩 흘리는 서버도 RAW_TOTAL 초에 자른다 · 반증 2026-12-02 ⑧)
+  받기 — 사용자가 「예」라고 했을 때 claude plugin marketplace update · plugin update 가 장터 저장소를 받는다(Claude Code 가 함).
+  끄기: ISSUE_TRACKER_UPDATE_CHECK=0 이면 위 둘 다 하지 않는다(세션 시작 · /issue-tracker:update · 도구 직접 호출 모두 · 반증 ④).
 
 카드(터미널 · IDE 안 터미널): 연결 카드와 같은 약속(README 「처음 켤 때」) — 새로 연 세션에서만 띄우고, 카드 뒤 첫 사람 말 하나만 답으로
 받는다(이어 열기·갈래·/clear·대화 요약·헤드리스·담당 세션은 안 띄움). 「예」면 Claude 에게 plugin_update 도구를 부르라고 넘긴다(설치는 도구가).
+늦은 카드: 확인은 뒤에서 돌아 그 세션 시작 카드에 못 맞춘다. 그래서 세션 시작에 물을 것이 없었던 그 대화(watch)에서 확인이 끝나 새 판을
+알게 되면, 그 대화의 다음 사람 말 때 같은 카드를 띄운다(답은 또 그다음 말 하나). 하루 한 번만 여는 사람도 내보낸 다음 날 첫 대화에서
+묻는다(반증 2026-12-02 ①: 24시간 간격 + 다음 세션 카드라 12/7 15:00 에 내보내면 12/10 에야 물었다).
 앱(Code 화면): 사람 화면 글이 접히므로 Claude 가 첫 답 끝에 묻고, 답은 Claude 가 plugin_update 도구로 넘긴다(몇 번째 말이든).
 같은 세션에 연결 카드가 뜨면 새 판 카드는 그 세션에 안 띄운다(다음 새 세션 · 기록도 안 남김).
 답: 예 = 지금 설치 · 아니오 = 그 판은 다시 묻지 않음(더 새 판이 나오면 다시) · 나중에 = 다음 날 첫 새 대화에서 다시 ·
 답이 없거나 다른 말 = 나중에와 같음(하루에 한 번만 묻는다 — 카드를 띄운 순간 「다음 날까지 안 묻기」를 먼저 적는다).
+「예」 기록(consent): 훅이 카드 답 「예」를 받으면 그 대화 번호와 시각을 적는다. plugin_update 의 설치(choice=yes)는 이 기록이 그 대화에
+CONSENT_TTL 안에 있을 때만 승인 창 없이 돌고(훅 PreToolUse · auto_ok), 도구가 받은 뒤 지운다. 기록이 없으면 평소 승인 창이다
+(/issue-tracker:update 로 직접 받을 때 포함 · 반증 ⑤). 확인만 · 아니오 · 나중에는 설치가 아니라 기록과 상관없이 승인 창 없이 돈다.
 
 남기는 것(기록 폴더의 update.json · 600): 마지막 확인 시각과 까닭 · 새 판 번호와 바뀐 점 몇 줄 · 아니오 한 판 · 다시 물을 날 ·
-답을 기다리는 세션 번호 · 마지막 설치 결과. 프롬프트는 남기지 않는다.
+답을 기다리는 세션 번호 · 늦은 카드를 기다리는 세션 번호 · 「예」 기록 · 마지막 설치 결과. 프롬프트는 남기지 않는다.
 """
 import datetime as dt
 import json
@@ -33,6 +42,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 TOOL_NAME = "plugin_update"
@@ -40,10 +50,13 @@ STATE = "update.json"
 LOCK = "update.lock"
 NOTES_FILE = "CHANGELOG.md"
 MANIFEST = os.path.join(".claude-plugin", "plugin.json")
-CHECK_EVERY = 24 * 3600          # 하루 한 번(PM 원칙 2 · 바로 보려면 /issue-tracker:update)
 LOCK_AGE = 120                   # 이보다 오래된 확인 자물쇠는 버린다(받는 쪽이 죽었을 때)
-RAW_TIMEOUT = 8                  # 공개 주소 한 번
-GH_TIMEOUT = 15                  # gh 한 번
+RAW_TIMEOUT = 5                  # 공개 주소: 연결·한 번 기다림
+RAW_TOTAL = 8                    # 공개 주소: 파일 하나 받기 전체(1바이트씩 흘리는 서버도 여기서 자른다 · 반증 ⑧)
+RAW_MAX = 200000                 # 받는 글 크기 상한
+GH_TIMEOUT = 15                  # gh 한 번 전체
+FETCH_TOTAL = 20                 # 확인 한 번 전체(공개 주소 둘 + gh) — /issue-tracker:update 가 기다리는 가장 긴 시간
+CONSENT_TTL = 15 * 60            # 카드 「예」 기록이 승인 창 없이 설치를 여는 시간
 INSTALL_TIMEOUT = 180            # claude plugin … 한 번(Claude Code 의 복제 상한 120초 + 여유)
 NOTES_MAX = 3                    # 카드에 보이는 바뀐 점 줄 수
 NOTE_LEN = 120
@@ -237,22 +250,65 @@ def _local_date(now):
     return now.astimezone().date() if isinstance(now, dt.datetime) else dt.date.today()
 
 
+def _day(ts):
+    """시각(초) → 그 사람 시간대의 날짜(하루 한 번 확인은 이 달력으로 센다)."""
+    return _local_date(dt.datetime.fromtimestamp(ts, dt.timezone.utc))
+
+
+OFF_TEXT = ("이슈 추적기: 새 판 확인이 꺼져 있습니다(%s=0). 이 값이 있는 동안에는 새 판을 확인하지도 받지도 않습니다. "
+            "켜려면 그 값을 지우거나 1 로 바꾸고 Claude Code 를 다시 여세요." % OFF_ENV)
+
+
 # ─── 확인(네트워크) ───────────────────────────────────────────────
 class Unreachable(Exception):
-    """받지 못함 · why = 짧은 낱말(private · login · nogh · net · slow · shape · noversion · other)."""
+    """받지 못함 · why = 짧은 낱말(private · login · nogh · net · slow · shape · noversion · off · other)."""
 
     def __init__(self, why):
         super().__init__(why)
         self.why = why
 
 
-def _raw_get(url, timeout=RAW_TIMEOUT):
+def _raw_get(url, total=RAW_TOTAL, timeout=RAW_TIMEOUT):
+    """공개 주소 한 파일 → 글 · 없으면(404) None · 못 받으면 Unreachable. 연결·머리·본문을 합쳐 total 초 안에 끝난다.
+    한 번 기다림 상한(timeout)만으로는 1바이트씩 흘리는 서버를 못 자른다(반증 ⑧: 25초 넘게 돎) — 받기를 따로 돌리고 total 초만 기다린다.
+    다 못 받고 돌아오면 그 받기는 버린다(데몬 실 · 다음 낱 바이트 때 스스로 끝난다)."""
+    total = max(0.05, float(total))
+    end = time.monotonic() + total
+    box = {}
+
+    def work():
+        try:
+            box["v"] = _raw_once(url, min(timeout, total), end)
+        except BaseException as e:  # noqa: BLE001 — 받는 실의 실패는 부르는 쪽에서 다시 던진다
+            box["e"] = e
+    t = threading.Thread(target=work, name="issue-tracker-update-check", daemon=True)
+    t.start()
+    t.join(total)
+    if t.is_alive():
+        raise Unreachable("slow")
+    if "e" in box:
+        raise box["e"]
+    return box.get("v")
+
+
+def _raw_once(url, timeout, end):
     import urllib.request
     import urllib.error
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.read(200000).decode("utf-8", "replace")
+            got, size = [], 0
+            while size < RAW_MAX:
+                if time.monotonic() > end:
+                    raise Unreachable("slow")
+                b = r.read1(65536)
+                if not b:
+                    break
+                got.append(b)
+                size += len(b)
+            return b"".join(got)[:RAW_MAX].decode("utf-8", "replace")
+    except Unreachable:
+        raise
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return None                      # 파일 없음(또는 비공개 저장소 — 로그인 없이는 404 · 2026-12-02 실측)
@@ -280,7 +336,7 @@ def find_gh(env):
     return None
 
 
-def _gh_get(spec, env, run=None):
+def _gh_get(spec, env, run=None, total=GH_TIMEOUT):
     gh = find_gh(env)
     if not gh:
         raise Unreachable("nogh")
@@ -291,8 +347,8 @@ def _gh_get(spec, env, run=None):
     genv = dict(env)
     genv["GH_PROMPT_DISABLED"] = "1"
     try:
-        r = (run or subprocess.run)(argv, capture_output=True, text=True, timeout=GH_TIMEOUT, stdin=subprocess.DEVNULL,
-                                    env=genv)
+        r = (run or subprocess.run)(argv, capture_output=True, text=True, timeout=max(0.05, float(total)),
+                                    stdin=subprocess.DEVNULL, env=genv)
     except subprocess.TimeoutExpired:
         raise Unreachable("slow")
     except OSError:
@@ -311,8 +367,11 @@ def _gh_get(spec, env, run=None):
     return ((repo.get("m") or {}).get("text"), (repo.get("c") or {}).get("text"))
 
 
-def fetch(spec, env, raw=None, run=None):
-    """→ (판, CHANGELOG 글) · 못 받으면 Unreachable. 공개 주소 먼저(로그인 없음) → 안 되면 gh(로그인돼 있을 때만)."""
+def fetch(spec, env, raw=None, run=None, total=FETCH_TOTAL):
+    """→ (판, CHANGELOG 글) · 못 받으면 Unreachable. 공개 주소 먼저(로그인 없음) → 못 받으면 gh(로그인돼 있을 때만).
+    끄는 값이면 아무 데도 묻지 않는다(off) · 전체 total 초 안에 끝난다(남은 시간을 단계마다 나눠 준다)."""
+    if is_off(env):
+        raise Unreachable("off")
     feed = env.get(FEED_ENV)
     if feed:                                     # 시험·손 시험: 이 폴더의 파일이 원격 대신
         man = _read_json(os.path.join(feed, "plugin.json"))
@@ -324,21 +383,28 @@ def fetch(spec, env, raw=None, run=None):
         except OSError:
             notes = ""
         return man.get("version"), notes
+    end = time.monotonic() + total
+
+    def left(cap):
+        rest = end - time.monotonic()
+        if rest <= 0:
+            raise Unreachable("slow")
+        return min(cap, rest)
     raw = raw or _raw_get
     try:
-        man_text = raw(_raw_url(spec, ".claude-plugin/plugin.json"))
-    except Unreachable as e:              # 네트워크·인증서 등: gh 로 한 번 더(gh 는 프록시·열쇠고리를 따로 쓴다)
+        man_text = raw(_raw_url(spec, ".claude-plugin/plugin.json"), left(RAW_TOTAL))
+    except Unreachable as e:              # 연결 실패·시간 초과 등: gh 로 한 번 더(gh 는 프록시·열쇠고리를 따로 쓴다)
         first, man_text = e.why, None
     else:
         if man_text is not None:          # 받았으면 그 내용으로 정한다(판 번호가 없거나 모양이 틀려도 gh 로 넘어가지 않는다)
             try:
-                notes = raw(_raw_url(spec, NOTES_FILE)) or ""
+                notes = raw(_raw_url(spec, NOTES_FILE), left(RAW_TOTAL)) or ""
             except Unreachable:
                 notes = ""                # 바뀐 점을 못 받으면 그 줄만 뺀다
             return _manifest_version(man_text), notes
         first = "private"                 # 로그인 없이 404 = 파일이 없거나 비공개 저장소
     try:
-        man_text, notes = _gh_get(spec, env, run=run)
+        man_text, notes = _gh_get(spec, env, run=run, total=left(GH_TIMEOUT))
     except Unreachable as e:
         raise Unreachable(first if e.why == "nogh" else e.why)
     if man_text is None:
@@ -358,27 +424,37 @@ def _manifest_version(text):
 
 
 def check(data_dir, root, env, now=None, raw=None, run=None):
-    """지금 확인한다(기다림 · 도구 서버의 「지금 확인」과 뒤에서 받는 쪽이 부른다) → 기록(dict). 실패해도 예외 없이 까닭만 적는다."""
+    """지금 확인한다(기다림 · 도구 서버의 「지금 확인」과 뒤에서 받는 쪽이 부른다) → 기록(dict). 실패해도 예외 없이 까닭만 적는다.
+    받는 동안 훅이 적은 것(늦은 카드 자리 등)을 덮지 않게, 받은 뒤 기록을 다시 읽어 확인 칸만 바꾼다."""
     now_ts = time.time() if now is None else now
-    st = load(data_dir)
-    spec = remote_spec(install_info(root))
-    st["checked"] = now_ts
-    if not spec and not env.get(FEED_ENV):
-        st["why"] = "notinstalled"
+    if is_off(env):
+        res = {"why": "off"}
     else:
-        try:
-            ver, notes = fetch(spec or {"repo": "", "ref": "HEAD", "path": ""}, env, raw=raw, run=run)
-            st["remote"] = {"version": ver, "sections": parse_notes(notes)}
-            st["why"] = None
-        except Unreachable as e:
-            st["why"] = e.why
+        spec = remote_spec(install_info(root))
+        if not spec and not env.get(FEED_ENV):
+            res = {"why": "notinstalled"}
+        else:
+            try:
+                ver, notes = fetch(spec or {"repo": "", "ref": "HEAD", "path": ""}, env, raw=raw, run=run)
+                res = {"remote": {"version": ver, "sections": parse_notes(notes)}, "why": None}
+            except Unreachable as e:
+                res = {"why": e.why}
+    st = load(data_dir)
+    st.update(res)
+    st["checked"] = now_ts
     save(data_dir, st)
     return st
 
 
 def due(st, now_ts):
+    """확인할 때인가 — 그 사람 달력으로 오늘 아직 안 했으면(시계가 뒤로 갔어도) 한다."""
     c = st.get("checked")
-    return not isinstance(c, (int, float)) or now_ts - c >= CHECK_EVERY or now_ts < c
+    if not isinstance(c, (int, float)) or now_ts < c:
+        return True
+    try:
+        return _day(c) != _day(now_ts)
+    except (OverflowError, OSError, ValueError):
+        return True
 
 
 def spawn_check(data_dir, root, env, now_ts=None):
@@ -476,8 +552,12 @@ def session_start(data_dir, root, env, session_id, source=None, human=True, now=
     st = load(data_dir)
     pend = st.get("pending") if isinstance(st.get("pending"), dict) else None
     if source not in FRESH:
-        if source in ("resume", "fork") and pend and pend.get("session") == session_id:
-            st["pending"] = None          # 카드를 띄운 세션을 이어 열면 그 세션의 답 받기를 닫는다(연결 카드와 같은 약속)
+        w = st.get("watch") if isinstance(st.get("watch"), dict) else None
+        if source in ("resume", "fork") and (pend and pend.get("session") == session_id or w and w.get("session") == session_id):
+            if pend and pend.get("session") == session_id:
+                st["pending"] = None      # 카드를 띄운 세션을 이어 열면 그 세션의 답 받기를 닫는다(연결 카드와 같은 약속)
+            if w and w.get("session") == session_id:
+                st["watch"] = None        # 늦은 카드도 이어 연 대화에는 안 띄운다
             save(data_dir, st)
         return None
     if not human or is_off(env):
@@ -487,16 +567,50 @@ def session_start(data_dir, root, env, session_id, source=None, human=True, now=
         return None
     today = _local_date(now)
     o = offer(st, own, today)
-    if not o:
-        return None
     via = VIA_TOOL if (entry if entry is not None else env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip() in ASK_VIA_CLAUDE else VIA_HOOK
+    if not o:                             # 지금은 물을 것이 없다: 뒤에서 도는 확인이 새 판을 찾으면 이 대화의 다음 말에 묻는다(늦은 카드)
+        if session_id:
+            st["watch"] = {"session": session_id, "via": via, "at": time.time()}
+            save(data_dir, st)
+        return None
+    return _show(data_dir, st, o, session_id, via, today, card_context)
+
+
+def _show(data_dir, st, o, session_id, via, today, ctx_for):
     st["later"] = (today + dt.timedelta(days=1)).isoformat()   # 답이 없어도 하루에 한 번만(먼저 적는다)
     st["pending"] = {"version": o["version"], "session": session_id, "via": via, "at": time.time()}
+    st["watch"] = None
     save(data_dir, st)
     if via == VIA_TOOL:
         return {"system": None, "context": desk_context(o)}
     card = card_text(o)
-    return {"system": card, "context": card_context(o, card)}
+    return {"system": card, "context": ctx_for(o, card)}
+
+
+def late_context(o, card):
+    return ("[이슈 추적기 · 새 판 카드] 대화를 연 뒤 새 판 확인이 끝나, 아래 카드를 방금 사용자 화면에 보였습니다. 사용자의 이번 말은 "
+            "카드의 답이 아닙니다. 평소대로 사용자가 시킨 일을 하세요. 카드는 사용자의 바로 다음 말 하나만 답으로 받고, 그 답은 이슈 "
+            "추적기가 처리합니다. 당신이 대신 고르거나 %s 도구를 먼저 부르지 마세요. 카드 이야기는 꺼내지 않아도 됩니다.\n\n%s"
+            % (TOOL_NAME, card))
+
+
+def late_card(data_dir, root, env, session_id, human=True, now=None):
+    """사람 말(UserPromptSubmit) → 세션 시작 때 물을 것이 없었던 이 대화에서 확인이 새 판을 찾았으면 지금 카드
+    {"system", "context"} · 아니면 None. 세션 시작 카드와 같은 기록(하루 한 번 · 아니오 한 판 · 나중에)을 따른다."""
+    if not human or not session_id or is_off(env):
+        return None
+    st = load(data_dir)
+    w = st.get("watch") if isinstance(st.get("watch"), dict) else None
+    if not w or w.get("session") != session_id:
+        return None
+    own = own_version(root)
+    now = now or dt.datetime.now(dt.timezone.utc)
+    today = _local_date(now)
+    o = offer(st, own, today) if own else None
+    if not o:
+        return None
+    return _show(data_dir, st, o, session_id, w.get("via") if w.get("via") in (VIA_TOOL, VIA_HOOK) else VIA_HOOK, today,
+                 late_context)
 
 
 # ─── 답(터미널: 훅이 다음 말 하나를 받는다) ─────────────────────────────
@@ -555,11 +669,21 @@ def answer_text(choice, version):
     return ""
 
 
-def user_prompt(data_dir, session_id, prompt, human=True, now=None):
-    """터미널 카드에 대한 답 → {"context": Claude 에게 넘길 글, "folded": bool} · 이 세션 카드가 없으면 None."""
+def user_prompt(data_dir, session_id, prompt, human=True, now=None, env=None):
+    """터미널 카드에 대한 답 → {"context": Claude 에게 넘길 글, "folded": bool} · 이 세션 카드가 없으면 None.
+    「예」면 그 대화 번호로 「예」 기록(consent)을 적는다. 앱 길(Claude 가 묻는 쪽)은 글을 넘기지 않고 「예」 기록만 적는다."""
+    if not human or is_off(env or {}):
+        return None
     st = load(data_dir)
     p = st.get("pending") if isinstance(st.get("pending"), dict) else None
-    if not p or p.get("session") != session_id or p.get("via") != VIA_HOOK or p.get("folded") or not human:
+    if not p or p.get("session") != session_id or not session_id:
+        return None
+    if p.get("via") == VIA_TOOL:          # 앱: 몇 번째 말이든 짧은 「예」면 기록만(도구 호출은 Claude 가 · 승인 창 없이 받게)
+        if reply(prompt) == "yes":
+            _consent(st, session_id, p.get("version"))
+            save(data_dir, st)
+        return None
+    if p.get("via") != VIA_HOOK or p.get("folded"):
         return None
     now = now or dt.datetime.now(dt.timezone.utc)
     ver = p.get("version")
@@ -574,6 +698,7 @@ def user_prompt(data_dir, session_id, prompt, human=True, now=None):
             "(지금 받으려면 /issue-tracker:update). 아니면 카드 이야기는 꺼내지 말고 시킨 일만 하세요.")}
     if choice == "yes":
         st["pending"] = None
+        _consent(st, session_id, ver)
         save(data_dir, st)
         return {"folded": False, "context": (
             "[이슈 추적기 · 새 판] 사용자가 새 판(%s) 카드에 「예」라고 답했습니다. 지금 %s 도구를 choice=\"yes\" 로 한 번 부르고, "
@@ -582,6 +707,35 @@ def user_prompt(data_dir, session_id, prompt, human=True, now=None):
     save(data_dir, st)
     return {"folded": False, "context": "[이슈 추적기 · 새 판] 사용자가 카드에 「%s」라고 답했습니다. 아래 한 줄을 그대로 알리세요.\n%s"
             % ("아니오" if choice == "no" else "나중에", answer_text(choice, ver))}
+
+
+# ─── 「예」 기록(승인 창 없이 받기는 이것이 있을 때만 · 반증 ⑤) ───────────────────────
+CHOICES = {"예": "yes", "네": "yes", "y": "yes", "아니오": "no", "아니요": "no", "n": "no", "나중에": "later"}
+
+
+def norm_choice(c):
+    """도구 choice 칸 → "yes" · "no" · "later" · "" · 그 밖의 글(그대로 · 도구가 거절)."""
+    c = str(c if isinstance(c, str) else "" if c is None else c).strip().lower()
+    return CHOICES.get(c, c)
+
+
+def _consent(st, session_id, version):
+    st["consent"] = {"session": session_id, "version": version, "at": time.time()}
+
+
+def consented(data_dir, session_id, now_ts=None):
+    """이 대화에서 카드에 「예」라고 답한 기록이 CONSENT_TTL 안에 있나."""
+    c = load(data_dir).get("consent")
+    if not isinstance(c, dict) or not session_id or c.get("session") != session_id or not isinstance(c.get("at"), (int, float)):
+        return False
+    now_ts = time.time() if now_ts is None else now_ts
+    return 0 <= now_ts - c["at"] <= CONSENT_TTL
+
+
+def auto_ok(data_dir, session_id, tool_input, now_ts=None):
+    """훅 PreToolUse: plugin_update 를 승인 창 없이 돌려도 되나. 설치(choice=yes)는 「예」 기록이 있을 때만 · 확인·아니오·나중에는 늘."""
+    choice = norm_choice((tool_input or {}).get("choice") if isinstance(tool_input, dict) else None)
+    return choice != "yes" or consented(data_dir, session_id, now_ts)
 
 
 # ─── 설치(도구 서버가 부른다 · 사용자가 「예」라고 했을 때만) ─────────────────────
@@ -621,6 +775,8 @@ def install(info, env, run=None, launch=None):
     """claude plugin marketplace update <장터> → claude plugin update <플러그인>@<장터> (둘 다 --json)
     → {"kind": updated · same · fail, "version": 새 판, "text": 실패 글}.
     장터를 먼저 새로 받아야 한다(2026-12-02 격리 실측: plugin update 만으로는 「already at the latest version」)."""
+    if is_off(env):
+        return {"kind": "fail", "version": None, "text": OFF_TEXT}
     argv0 = claude_argv(env, launch)
     manual = ("터미널에서 아래 두 줄을 차례로 입력하면 받을 수 있습니다:\n  claude plugin marketplace update %s\n"
               "  claude plugin update %s@%s" % (info["marketplace"], info["plugin"], info["marketplace"]))
@@ -672,14 +828,15 @@ def status_text(st, own, today):
 
 WHY = {"private": "저장소를 로그인 없이 읽을 수 없음", "login": "gh 로그인 안 됨", "nogh": "gh 명령 없음", "net": "네트워크 연결 안 됨",
        "slow": "시간 안에 답 없음", "shape": "받은 내용 모양이 다름", "noversion": "원본에 판 번호가 없음", "access": "저장소에 접근 못 함",
-       "notinstalled": "장터에서 설치한 사본이 아님(늘 원본 그대로 돎)", "other": "까닭 모름"}
+       "notinstalled": "장터에서 설치한 사본이 아님(늘 원본 그대로 돎)", "off": "새 판 확인이 꺼져 있음", "other": "까닭 모름"}
 
 
 def tool(data_dir, root, env, choice=None, now=None, run=None, launch=None, raw=None):
     """도구 plugin_update → (됐나, 글). choice: 비움 = 지금 확인 · yes = 설치 · no = 이 판 안 묻기 · later = 내일 다시."""
     now = now or dt.datetime.now(dt.timezone.utc)
-    choice = str(choice or "").strip().lower()
-    choice = {"예": "yes", "네": "yes", "y": "yes", "아니오": "no", "아니요": "no", "n": "no", "나중에": "later"}.get(choice, choice)
+    choice = norm_choice(choice)
+    if is_off(env):                       # 끄는 값: 확인·받기 모두 하지 않는다(네트워크 0 · 반증 ④)
+        return choice != "yes", OFF_TEXT
     own = own_version(root)
     info = install_info(root)
     if choice in ("", "check"):
@@ -699,6 +856,7 @@ def tool(data_dir, root, env, choice=None, now=None, run=None, launch=None, raw=
         return False, "이슈 추적기: 이 사본은 장터에서 설치한 것이 아니라(내 맥 폴더에서 그대로 돎) 받을 새 판이 없습니다."
     res = install(info, env, run=run, launch=launch)
     st = load(data_dir)
+    st["consent"] = None                  # 한 번 「예」 = 한 번 받기
     st["last_install"] = {"at": time.time(), "kind": res["kind"], "version": res["version"]}
     if res["kind"] == "fail":
         st["later"] = (_local_date(now) + dt.timedelta(days=1)).isoformat()   # 실패하면 내일 다시 묻는다

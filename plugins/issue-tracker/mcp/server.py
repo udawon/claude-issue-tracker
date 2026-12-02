@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""issue-tracker 도구 서버(MCP · stdio · 줄마다 JSON-RPC 2.0). 표준 라이브러리만 · python3.9 호환 · 네트워크 0.
+"""issue-tracker 도구 서버(MCP · stdio · 줄마다 JSON-RPC 2.0). 표준 라이브러리만 · python3.9 호환 · 네트워크는 plugin_update 만
+(새 판 확인 = lib/update_check 의 공개 주소·gh 읽기 · 받기 = 이 맥의 claude plugin 명령 · ISSUE_TRACKER_UPDATE_CHECK=0 이면 둘 다 안 함).
 
 도구 셋: issue_new · issue_update · issue_list · issue_window · issue_connect · schedule_note · plugin_update.
 plugin_update 는 이슈 추적기 새 판을 확인하거나(choice 비움) 사용자가 고른 대로 받는다(yes = 이 맥의 claude plugin 명령 · lib/update_check). 기록은 lib/issues_core.Store(이 컴퓨터 안 한 파일)에만 쓴다.
