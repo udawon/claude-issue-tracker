@@ -1,6 +1,6 @@
 """이슈 창 「예약」 칸 시험 — lib/schedules.py · 훅(PostToolUse·Stop·UserPromptSubmit) · 도구 schedule_note · 창 자료 입구(feed).
 
-ISS-2026-12-01-tracker-schedules 2단계 시제품. 지시 글·이름은 모두 지어낸 것이다(개인정보 없음).
+예약 칸 2단계 시제품. 지시 글·이름은 모두 지어낸 것이다(개인정보 없음).
 훅 입력 모양은 2026-12-01 격리 claude 2.1.332 실측(가상 터미널 1회 · 이어 열기 1회)을 그대로 옮겼다:
   CronCreate 응답 {id, humanSchedule, recurring, durable, nextFireAt(ms), maxAgeMs(반복만)} · CronList {jobs:[…]} ·
   Stop 의 session_crons [{id, schedule, recurring, prompt}] · 예약이 돌면 UserPromptSubmit 의 prompt 가 예약 글과 똑같다(머리표 없음) ·
@@ -20,7 +20,7 @@ ISS-2026-12-01-tracker-schedules 2단계 시제품. 지시 글·이름은 모두
               빠지면 끝남(울림 / 울리기 전에 멈춤) · 세션이 닫히면 「멈춤(다시 열어도 안 이어짐)」 · 같은 세션에서 명령 속 같은 알릴 글을 같은 길이로 울린 뒤 15분 안에 다시 걸 때만 한 줄 ·
               제목은 알릴 글(echo 등) · 없으면 Bash 설명 · 없으면 길이 ·
               폴링 반복·빌드 기다리기·전경·담당 세션·번호 없는 응답은 줄을 안 만든다
-  Folder*     줄마다 건 폴더 이름(DEC-20261201-245): 모르면 빈칸(짐작 안 함) · 합친 꼴(NFC) · 앱 예약은 도는 폴더 다음 만든 폴더 ·
+  Folder*     줄마다 건 폴더 이름(원님 결정 2026-12-01): 모르면 빈칸(짐작 안 함) · 합친 꼴(NFC) · 앱 예약은 도는 폴더 다음 만든 폴더 ·
               클라우드는 만든 동작의 폴더만 · 창 둘째 줄 오른쪽에 따로(지금 폴더 줄에도 · 40% 까지 말줄임)
 """
 import datetime as dt
@@ -153,11 +153,11 @@ class Private(Base):
     def test_head_tag_keeps_its_words_when_the_issue_number_is_taken_out(self):
         """실측(2026-12-01 이 맥 PMCC 세션 예약 52건): 머리표 안 이슈 번호를 빼면 「[긴 작업 점검 · ]」·「[PM 한도 재개」로 남았다."""
         s = S()
-        self.assertEqual(s.summarize("[긴 작업 점검 · ISS-2026-11-30-issue-tracker-plugin] 마지막 보고 뒤 25분이 지났으면 짧게 보고"),
+        self.assertEqual(s.summarize("[긴 작업 점검 · ISS-2026-01-15-sample-plugin-work] 마지막 보고 뒤 25분이 지났으면 짧게 보고"),
                          "[긴 작업 점검] 마지막 보고 뒤 25분이 지났으면 짧게 보고")
-        t = s.summarize("[PM 한도 재개 · ISS-2026-10-23-biz-cert-verify-failure-root-cause · 15:00] 끊긴 작업을 이어서 진행")
+        t = s.summarize("[PM 한도 재개 · ISS-2026-01-23-app-form-verify-failure-root-cause · 15:00] 끊긴 작업을 이어서 진행")
         self.assertTrue(t.startswith("[PM 한도 재개 · 15:00] 끊긴 작업"), t)   # 번호를 빼고 20자 안이면 그대로
-        self.assertEqual(s.summarize("[PMCC 진행 점검 · ISS-2026-11-30-issue-tracker-plugin / ISS-2026-12-01-tracker-schedules] 보고"),
+        self.assertEqual(s.summarize("[PMCC 진행 점검 · ISS-2026-01-15-sample-plugin-work / ISS-2026-01-16-sample-schedules] 보고"),
                          "[PMCC 진행 점검] 보고")
         self.assertEqual(s.summarize("[점검 / ISS-261201-login-error-fix / 2차] 다시 확인"), "[점검 · 2차] 다시 확인")
         self.assertEqual(s.summarize("# 빌드 상태 점검\n#마케팅 채널에 결과 올리기"), "빌드 상태 점검")
@@ -784,13 +784,13 @@ class QuietFolders(Base):
             self.hook("PostToolUse", folder, {"tool_name": "CronCreate", "tool_input": {"cron": "*/30 * * * *", "prompt": REC_PROMPT},
                                               "tool_response": {"id": "b0b0b0b%d" % i, "nextFireAt": 1796112620960.0}})
         self.hook("PostToolUse", pm, {"tool_name": "CronCreate",
-                                      "tool_input": {"cron": "0 9 * * *", "prompt": "[점검 · ISS-2026-12-01-tracker-schedules] 빌드 확인"},
+                                      "tool_input": {"cron": "0 9 * * *", "prompt": "[점검 · ISS-2026-01-16-sample-schedules] 빌드 확인"},
                                       "tool_response": {"id": "b0b0b0c0", "nextFireAt": 1796112620960.0}})
         got = {r["proj"] + ":" + r["title"][:7]: r["issue"] for r in rows(self.data, T0, _start=DEAD)}
         self.assertEqual(got["pm:[점검] 시험"], "")
         self.assertEqual(got["ms:[점검] 시험"], "")
         self.assertEqual(got["plain:[점검] 시험"], "")                      # 보통 폴더도 짐작하지 않는다(반증 S3ⓐ)
-        self.assertEqual(got["pm:[점검] 빌드"], "ISS-2026-12-01-tracker-schedules")
+        self.assertEqual(got["pm:[점검] 빌드"], "ISS-2026-01-16-sample-schedules")
 
 
 class IssueLine(unittest.TestCase):
@@ -1009,7 +1009,7 @@ class OutsideNudgeHead(Base):
             self.assertTrue(self.nudged(cmd), cmd)
 
 
-# ─── 줄마다 건 폴더 이름(원님 손 시험 2026-12-01 22:36 · DEC-20261201-245 「추천대로」) ─────────────
+# ─── 줄마다 건 폴더 이름(원님 손 시험 2026-12-01 22:36 · 원님 결정 「추천대로」) ─────────────
 def nfc(s):
     return unicodedata.normalize("NFC", s)
 

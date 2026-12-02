@@ -16,7 +16,7 @@
                       md 폴더·할 일 파일·GitHub 에 연결한 폴더에서는 additionalContext 가 「이슈가 어디 있고 어떻게 적는지」로 바뀐다
   UserPromptSubmit  : 따라가기 신호(follow.json · 사람 말일 때만 · PM 폴더에서도) · 연결 카드에 대한 짧은 답(번호·예·나중에)과
                       「고쳐서 …」를 훅이 받아 정함(그 밖의 말은 카드 답이 아님) · (GUIDE 에 turn 이 있을 때만) 짧은 알림 + 이 폴더의 열린 이슈
-  PostToolUse·Stop  : 「예약」 칸(lib/schedules · ISS-2026-12-01-tracker-schedules)만 — 세션 예약(CronCreate·CronDelete·CronList·
+  PostToolUse·Stop  : 「예약」 칸(lib/schedules)만 — 세션 예약(CronCreate·CronDelete·CronList·
                       ScheduleWakeup)·클라우드 예약(RemoteTrigger)·앱 예약 도구·맥 정기 작업(Bash 의 launchctl·crontab)·타이머(백그라운드
                       Bash 의 기다리기·알리기만 1분 이상)를 적고, Stop 의 session_crons(그 세션의 진짜 목록)·background_tasks(진행 중 목록)와 맞춘다. 바깥 예약처럼 보이는 Bash·연결 도구 뒤에는 「schedule_note 로 적어
                       주세요」 한 줄, 세션 예약(CronCreate·ScheduleWakeup)을 건 순간에는 「요약 제목을 지어 그 id 로 적어 주세요」 한 줄

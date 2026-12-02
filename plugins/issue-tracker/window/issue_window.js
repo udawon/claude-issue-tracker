@@ -1,12 +1,12 @@
-// 이슈 창 — 늘 위에 뜨는 작은 창(340×500). ISS-2026-11-27-issue-sticky-tracker 본 구현 A.
-// ★정본은 이 플러그인의 window/ 다(2026-12-01 ISS-2026-11-30-issue-tracker-plugin 「이슈 창 넣기」 · PMCC 저장소
+// 이슈 창 — 늘 위에 뜨는 작은 창(340×500). 본 구현 A.
+// ★정본은 이 플러그인의 window/ 다(2026-12-01 「이슈 창 넣기」 · PMCC 저장소
 //   command-center/sticky/ 의 f6d7422 판을 옮겨 왔다). 바꾼 것: 머리 설명 · --data(창 입구에 줄 기록 자리) · --python ·
 //   자료 입구 파일이 사라지면 스스로 닫기(반증 1차 크리티컬 2 · 아래 「입구가 사라지면」).
 //
 // 맥 기본 도구만 쓴다: osascript(JavaScript) + AppKit 창(NSPanel) + 웹 보기(WKWebView). 설치할 것 없음.
 // 서버·포트를 쓰지 않는다 — 자료 입구 파이썬(--tree)을 10초마다 부르고, 바뀐 것만 화면에 넣는다.
 // 자료 입구는 이슈 추적기 플러그인의 lib/connect/feed.py(「지금 쓰는 프로젝트」를 따라감)이고, PMCC 는 그것을 감싼
-// command-center/lib/issue_window_feed.py 를 준다(플러그인이 없거나 실패하면 PMCC 만 · DEC-20261130-230).
+// command-center/lib/issue_window_feed.py 를 준다(플러그인이 없거나 실패하면 PMCC 만 · 원님 결정 2026-11-30).
 //
 // 띄우는 법(보통은 플러그인 lib/window_launch.py 가 띄운다 — 세션 시작 훅 · /issue-tracker:window · 터미널 window):
 //   osascript -l JavaScript issue_window.js --root <폴더> [--state <상태 폴더>] [--html <화면>] [--tree <자료 입구>]

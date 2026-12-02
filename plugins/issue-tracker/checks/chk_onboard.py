@@ -1062,7 +1062,7 @@ class FindingEdges(unittest.TestCase):
                            ("password=%s" % s["pw"], s["pw"]), ("api_key: %s" % s["pw"], s["pw"]),
                            ("비밀번호: %s" % s["pw"], s["pw"]), ("https://bob:%s@example.com/x.git" % s["pw"], s["pw"]),
                            ("sk-" + "Zx9" * 8, "Zx9" * 8), ("glpat-" + "Ab1_" * 5, "Ab1_" * 5),
-                           ("xoxb-" + "1234-" * 3 + "abcd", "1234-1234"), ("-----BEGIN RSA PRIVATE KEY-----", "PRIVATE KEY"),
+                           ("xoxb-" + "1234-" * 3 + "abcd", "1234-1234"), ("-----BEGIN RSA " "PRIVATE KEY-----", "PRIVATE KEY"),
                            ("Q9" + "wErTyUiOp" * 4, "wErTyUiOp" * 4), ("k " + "a1B2c3D4e5/" * 3 + "==", "a1B2c3D4e5/a1B2"),
                            ("hash " + "0f" * 20, "0f" * 20)):
             out = onboard.hide_secrets(text)
@@ -1072,17 +1072,19 @@ class FindingEdges(unittest.TestCase):
 
 _A = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0"   # 40자 섞임(지어낸 값)
 # 반증 2회차(2026-11-30 c.py)의 표본 48개: (이름, 글, 남으면 안 되는 조각). 값은 모두 지어낸 것이다
+# 진짜 비밀값 꼴은 통짜로 두지 않고 이웃 글자 둘로 쪼개 적는다("AK" "IA…" · 파이썬이 이어 붙여 값은 같다).
+# 공개 저장소에서 비밀값 검사기가 진짜로 잘못 알고 경보를 내지 않게(공개 전 점검 2026-12-02 C-2).
 LEAK = [
     ("ghp_ 36자", "fix: token ghp_" + _A[:36] + " 임시", _A[:36]),
-    ("github_pat_", "chore: github_pat_11ABCDEFG0abcdefghijkl_mnopqrstuvwxyz0123456789 넣음", "11ABCDEFG0abc"),
+    ("github_pat_", "chore: github_" "pat_11ABCDEFG0abcdefghijkl_mnopqrstuvwxyz0123456789 넣음", "11ABCDEFG0abc"),
     ("sk- 옛꼴", "wip sk-" + _A[:40], _A[:40]),
     ("sk-proj-", "wip sk-proj-" + _A[:30] + "_x-y", _A[:30]),
     ("sk-ant-api03", "wip sk-ant-api03-" + _A[:30], _A[:30]),
-    ("AKIA", "aws AKIAIOSFODNN7EXAMPLE 키", "AKIAIOSFODNN7EXAMPLE"),
-    ("ASIA", "aws ASIAIOSFODNN7EXAMPLE 키", "ASIAIOSFODNN7EXAMPLE"),
-    ("aws 비밀 키 40자", "aws wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "wJalrXUtnFEMI/K7MDENG"),
-    ("xoxb-", "slack xoxb-1234567890-abcdefghij", "1234567890-abcdefghij"),
-    ("xapp-", "slack xapp-1-A0123456789-1234567890123-abcdef0123", "A0123456789"),
+    ("AKIA", "aws AK" "IAIOSFODNN7EXAMPLE 키", "AK" "IAIOSFODNN7EXAMPLE"),
+    ("ASIA", "aws AS" "IAIOSFODNN7EXAMPLE 키", "AS" "IAIOSFODNN7EXAMPLE"),
+    ("aws 비밀 키 40자", "aws wJalrXUtn" "FEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "wJalrXUtn" "FEMI/K7MDENG"),
+    ("xoxb-", "slack xo" "xb-1234567890-abcdefghij", "1234567890-abcdefghij"),
+    ("xapp-", "slack xa" "pp-1-A0123456789-1234567890123-abcdef0123", "A0123456789"),
     ("glpat-", "gitlab glpat-" + _A[:20], _A[:20]),
     ("sk_live_", "stripe sk_live_" + _A[:24], _A[:24]),
     ("rk_live_", "stripe rk_live_" + _A[:24], _A[:24]),
@@ -1091,8 +1093,8 @@ LEAK = [
     ("주소 ?access_token=", "GET /cb?access_token=zz9988yy", "zz9988yy"),
     ("주소 ?key=", "https://maps.x/api?key=abcd1234efgh", "abcd1234efgh"),
     ("주소 ?X-Amz-Signature=", "https://s3.x/a?X-Amz-Signature=abcdef012345", "abcdef012345"),
-    ("주소 속 비밀번호", "git remote https://won:hunter2@github.com/x/y", "hunter2"),
-    ("주소 속 토큰(쌍점 없음)", "git remote https://tok3nValue99@github.com/x/y", "tok3nValue99"),
+    ("주소 속 비밀번호", "git remote https://won:" "hunter2@github.com/x/y", "hunter2"),
+    ("주소 속 토큰(쌍점 없음)", "git remote https://tok3n" "Value99@github.com/x/y", "tok3nValue99"),
     ("password=", "set password=hunter2 for db", "hunter2"),
     ("PASSWORD:", "PASSWORD: Hunter2!", "Hunter2!"),
     ("JSON 따옴표 열쇠", 'fix {"password": "hunter2"} 제거', "hunter2"),
@@ -1105,7 +1107,7 @@ LEAK = [
     ("passphrase=", "passphrase=hunter2", "hunter2"),
     ("credentials:", "credentials: admin/hunter2", "hunter2"),
     ("Bearer", "Authorization: Bearer abc.def.ghi-123", "abc.def.ghi-123"),
-    ("Basic", "Authorization: Basic d29uOmh1bnRlcjI=", "d29uOmh1bnRlcjI="),
+    ("Basic", "Authorization: Basic d29u" "Omh1bnRlcjI=", "d29u" "Omh1bnRlcjI="),
     ("비밀번호는 …", "배포 비밀번호는 hunter2 입니다", "hunter2"),
     ("비밀번호 …", "배포 비밀번호 hunter2 바꾸기", "hunter2"),
     ("비번:", "관리자 비번: hunter2", "hunter2"),
@@ -1115,10 +1117,10 @@ LEAK = [
     ("token ->", "token -> abc123xyz", "abc123xyz"),
     ("소문자+숫자 40자", "key 9z8y7x6w5v4u3t2s1r0q9p8o7n6m5l4k3j2i1h0g", "9z8y7x6w5v4u"),
     ("hex 40", "sha da39a3ee5e6b4b0d3255bfef95601890afd80709", "da39a3ee5e6b"),
-    ("JWT", "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.SflKxwRJSMeKKF2QT4fw", "eyJzdWIiOiIx"),
-    ("PEM", "-----BEGIN RSA PRIVATE KEY----- MIIEowIBAAKCAQEA1234", "MIIEowIBAAKCAQEA1234"),
-    ("슬랙 웹훅", "hook https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX", "XXXXXXXXXXXXXXXXXXXXXXXX"),
-    ("AIza", "AIzaSyA-1234567890abcdefghijklmnopqrstu", "1234567890abcdefghij"),
+    ("JWT", "jwt eyJhbGciOiJIUzI1NiJ9." "eyJzdWIiOiIxMjM0In0." "SflKxwRJSMeKKF2QT4fw", "eyJzdWIiOiIx"),
+    ("PEM", "-----BEGIN RSA " "PRIVATE KEY----- MIIEowIBAAKCAQEA1234", "MIIEowIBAAKCAQEA1234"),
+    ("슬랙 웹훅", "hook https://hooks.slack" ".com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX", "XXXXXXXXXXXXXXXXXXXXXXXX"),
+    ("AIza", "AI" "zaSyA-1234567890abcdefghijklmnopqrstu", "1234567890abcdefghij"),
     ("줄바꿈 뒤 값", "password:\nhunter2", "hunter2"),
     ("secret =>", "secret => hunter2", "hunter2"),
 ]
@@ -1691,7 +1693,7 @@ BASIC_WORDS = ["feat(auth): Basic Authentication 지원 추가", "docs: Basic Co
 AUTH_WORD_SECRETS = ["Bearer SuperSecretPassword", "Basic HunterTwoPassword", "Bearer MySecretToken", "Bearer abcdefghijkl",
                      "Bearer Correcthorsebattery.staple", "Bearer Football", "Bearer sunshine", "Basic Hunterpassword",
                      "Bearer Abcdefgh", "Bearer LetMeInPlease", "Basic Pa-ss-word", "BEARER SUPERSECRET", "Bearer TokenAuth"]
-BASIC_SECRETS = [("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"), ("Basic d29uOmh1bnRlcjI=", "d29uOmh1bnRlcjI="),
+BASIC_SECRETS = [("Authorization: Basic dXNl" "cjpwYXNz", "dXNl" "cjpwYXNz"), ("Basic d29u" "Omh1bnRlcjI=", "d29u" "Omh1bnRlcjI="),
                  ("Bearer abc.def.ghi-123", "abc.def.ghi-123"), ("Bearer AbCdEfGhIjKl", "AbCdEfGhIjKl"),
                  ("Bearer " + _A[:30], _A[:30])]
 

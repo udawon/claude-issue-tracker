@@ -5,7 +5,7 @@
 <meta name="color-scheme" content="light dark">
 <title>이슈</title>
 <!--
-  이슈 창 — 늘 위에 뜨는 작은 창(처음 340×500 · 좌우·대각선으로 늘릴 수 있음)의 안쪽 화면. ISS-2026-11-27-issue-sticky-tracker 본 구현 A.
+  이슈 창 — 늘 위에 뜨는 작은 창(처음 340×500 · 좌우·대각선으로 늘릴 수 있음)의 안쪽 화면. 본 구현 A.
   ★정본은 이슈 추적기 플러그인의 window/ 다(2026-12-01 · PMCC 저장소 command-center/sticky/ f6d7422 판을 옮겨 옴 · 바꾼 것은 첫 줄의 「PMCC」 빼기와 이 두 줄뿐).
   아래 경로(design-system/… · command-center/…)는 PMCC 저장소 안의 자리다.
   정본: 그 이슈 「원님 의도 확정」 1~14 · 시안 design-system/pmcc/mockups/issue-sticky/v6.html(목록 「다 · 잊힌 줄만
@@ -14,14 +14,14 @@
   ★창 부분은 v6.html 에서 기계로 옮겼다(CSS 9~40·91~324줄 · JS 500~899줄). 바꾼 곳은 맥 창과 잇는 자리뿐이다:
     ① 제목 막대(신호등·「이슈」·목록|방사형)는 맥 창이 직접 그린다(issue_window.js) — 시안의 그림 신호등을 뺐다
     ② 자료는 맥 창이 넣는다 — PMCC.setData(나무 자료). 자료 = command-center/lib/issue_window_feed.py 의 출력
-       (이슈 추적기 플러그인 feed.py — 지금 쓰는 프로젝트를 따라감 · 없으면 issue_tree.py 로 PMCC 만 · DEC-20261130-230)
+       (이슈 추적기 플러그인 feed.py — 지금 쓰는 프로젝트를 따라감 · 없으면 issue_tree.py 로 PMCC 만 · 원님 결정 2026-11-30)
        그리면 {type:'drawn', sig} · 그리다 실패하면 {type:'error', draw:true} 를 보낸다 — 맥 창은 「그렸음」을 받아야 그 지문을
        적고, 실패면 띠를 띄워 다음 차례에 같은 자료로 다시 그린다(verifier 2026-11-30 깨짐 1)
     ⑤ 창 위 프로젝트 탭(「자동」 + 프로젝트 이름) — 누르면 맥 창에 {type:'pin', key} 를 보낸다(PMCC.afterPin 으로 결과)
     ③ 누르면 복사 = 맥 창이 클립보드에 넣는다(PMCC.afterCopy 로 결과를 받는다)
     ④ 창 크기를 따른다(세로로 늘리면 줄이 더 보이고, 넓히면 방사형 고리가 커진다 · 목록 한 줄은 640px 까지) · 끄는 동안은
        다시 그리지 않고 놓은 뒤 한 번(PMCC.live) · 맥 밝게/어둡게 · 움직임 줄이기 설정을 따른다
-    ⑥ 「예약」 칸(ISS-2026-12-01-tracker-schedules) — 이슈 목록과 바닥줄 사이에 따로 둔 칸. 자료 meta.schedules(lib/schedules.view).
+    ⑥ 「예약」 칸 — 이슈 목록과 바닥줄 사이에 따로 둔 칸. 자료 meta.schedules(lib/schedules.view).
        Claude 를 통해 건 예약마다 상태 점 · 요약 한 줄 · 다음 시각 / 종류 · 언제 · 까닭 · 건 폴더(오른쪽) / 이슈. 예약이 없으면 칸을 숨긴다.
        보기만 한다(끄기·지우기 없음) — 누를 수 있는 것은 칸 접기·펼치기(<details>)뿐
   관측 전용(헌법 §8) — 이슈 상태를 바꾸는 단추는 없다. 누르는 것은 접기·펼치기·복사·보기 바꾸기·볼 프로젝트 고르기뿐이다.
@@ -327,7 +327,7 @@ button{font:inherit;color:inherit}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 #app{height:100%}
 
-/* ── 프로젝트 탭 (DEC-20261130-230) ──
+/* ── 프로젝트 탭 (원님 결정 2026-11-30) ──
    「자동」 = 마지막으로 말을 건 프로젝트를 따라감 · 이름 = 누르면 그 프로젝트로 고정 · 눌린 이름 = 지금 보이는 프로젝트.
    넘치면 가로로 밀지 않는다(MASTER 「가로 스크롤 없음」): 이름을 줄임표로 줄이고, 그래도 넘치면 「외 N」 고르기로 모은다 */
 .ptabs{flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:5px 8px;border-bottom:1px solid var(--line);min-width:0;overflow:hidden}
@@ -387,7 +387,7 @@ html[data-theme="dark"] .wsched .skd.unk{background:#FF9F0A}
 .wsched .skn{flex:0 0 auto;font-size:11px;color:var(--text-2);font-variant-numeric:tabular-nums}
 .wsched .skn.w{color:var(--forg-ink);font-weight:600}
 /* 둘째 줄 = 왼쪽(까닭·종류·언제 · 넘치면 말줄임) + 오른쪽 건 폴더(첫 줄 「다음 시각」 아래 · 줄의 40% 까지 · 넘치면 폴더 이름만 말줄임 · 왼쪽 살펴볼 것의 까닭에 60% 는 남김).
-   폴더를 왼쪽 글 끝에 이어 붙이면 살펴볼 것의 까닭이 길 때 통째로 잘린다(DEC-20261201-245 · 원님 「줄마다 건 폴더 이름」) */
+   폴더를 왼쪽 글 끝에 이어 붙이면 살펴볼 것의 까닭이 길 때 통째로 잘린다(원님 결정 2026-12-01 「줄마다 건 폴더 이름」) */
 .wsched .sk2{display:flex;align-items:baseline;gap:6px;min-width:0;font-size:11px;color:var(--text-2)}
 .wsched .sk2t{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wsched .skf{flex:0 0 auto;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -880,7 +880,7 @@ Sticky.prototype.bind=function(){
 };
 
 
-/* ───── 프로젝트 탭 (DEC-20261130-230 · 자료 = 이슈 추적기 플러그인 feed.py 의 meta.source · meta.tabs) ─────
+/* ───── 프로젝트 탭 (원님 결정 2026-11-30 · 자료 = 이슈 추적기 플러그인 feed.py 의 meta.source · meta.tabs) ─────
    「자동」(기본) = 마지막으로 말을 건 프로젝트를 따라감 · 이름을 누르면 그 프로젝트로 고정 · 「자동」을 누르면 풀림.
    눌린 이름 = 지금 보이는 프로젝트(늘 보임) · 고정이면 그 이름 앞에 핀 표시. 고정은 맥 창이 한다(issue_window_feed.py --set-pin
    → 플러그인 feed.set_pin) — 화면은 {type:'pin', key} 를 보내고 결과를 PMCC.afterPin 으로 받는다.
@@ -905,7 +905,7 @@ function levelPick(prevKey,rootId,vw,vh,sizing){var k=rootId+'@'+vw+'x'+vh;
   if(prevKey===k)return {key:k,pick:false};
   if(sizing&&typeof prevKey==='string'&&prevKey.indexOf(rootId+'@')===0)return {key:prevKey,pick:false};
   return {key:k,pick:true};}
-/* 예약 칸 줄의 건 폴더 이름(2026-12-01 원님 손 시험 · DEC-20261201-245 「추천대로」). 지금 보는 폴더의 줄에도 붙인다 — 이름이 없는 줄을
+/* 예약 칸 줄의 건 폴더 이름(2026-12-01 원님 손 시험 · 원님 결정 「추천대로」). 지금 보는 폴더의 줄에도 붙인다 — 이름이 없는 줄을
    「지금 폴더 것」으로 읽게 두면 따라가기·탭으로 보는 폴더가 바뀔 때마다 그 뜻이 뒤집힌다. 모르면 「폴더 모름」(빈칸도 같은 오해).
    맥이 분해형(NFD)으로 넘긴 한글은 합친 꼴로(자료 입구도 합쳐 보내지만 한 번 더) · 줄바꿈·탭은 빈칸 하나로(말줄임이 한 줄에서 돈다) */
 function schedFolderName(r){var p=r&&typeof r.proj==='string'?r.proj:'';if(p.normalize)p=p.normalize('NFC');

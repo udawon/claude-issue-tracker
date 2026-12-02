@@ -101,7 +101,7 @@ class _Rows(unittest.TestCase):
 LONG = ("[N('IT-1','ISS-261201-login-error-fix','로그인 오류 고치기','진행',0),"
         "N('IT-2','ISS-261201-pay-screen','결제 화면 정리','잊혀진',1,16),"
         "N('IT-3','ISS-261201-copy-tone','문구 다듬기','끝남',1)]")
-SHORT = ("[N('ISS-2026-11-30-issue-tracker-plugin','A','범용 이슈 추적기','진행',0),"
+SHORT = ("[N('ISS-2026-01-15-sample-plugin-work','A','범용 이슈 추적기','진행',0),"
          "N('ISS-2026-11-27-x','A-1','이슈 창 고치기','잊혀진',1,16)]")
 MIXED = ("[N('IT-1','A','옛 메인','진행',0),N('IT-4','ISS-261201-new-sub-work','새 서브','진행',1),"
          "N('IT-2','A-1','옛 서브','보류',1)]")

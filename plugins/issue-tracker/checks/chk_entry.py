@@ -1,6 +1,6 @@
 """이슈 추적기 입구 시험 — 훅(hooks/hook.py · hooks.json) · 도구 서버(mcp/server.py) · 터미널 명령(bin/issue-tracker).
 
-ISS-2026-11-30-issue-tracker-plugin 4단계. 플러그인 폴더만 떼어 내도 돈다.
+범용 이슈 추적기 4단계. 플러그인 폴더만 떼어 내도 돈다.
 README 의 약속을 시험이 지킨다: 훅은 어떤 경우에도 종료 0 · 파일 권한 600 · 폴더 이름만 저장 · 제목 200자.
 """
 import json
@@ -567,7 +567,7 @@ class ToolServer(unittest.TestCase):
         names = sorted(t["name"] for t in out[1]["result"]["tools"])
         self.assertEqual(names, ["issue_connect", "issue_list", "issue_new", "issue_update", "issue_window", "plugin_update",
                                  "schedule_note"])   # plugin_update: 새 판 확인·받기(2026-12-02)   # issue_window: 맥 이슈 창 ·
-        # issue_connect: 이 폴더의 이슈를 어디와 이어 볼지 고르기(둘 다 2026-12-01) · schedule_note: 예약 칸에 바깥 예약 적기(ISS-2026-12-01-tracker-schedules)
+        # issue_connect: 이 폴더의 이슈를 어디와 이어 볼지 고르기(둘 다 2026-12-01) · schedule_note: 예약 칸에 바깥 예약 적기(2026-12-01)
         for t in out[1]["result"]["tools"]:
             self.assertEqual(t["inputSchema"]["type"], "object")
 

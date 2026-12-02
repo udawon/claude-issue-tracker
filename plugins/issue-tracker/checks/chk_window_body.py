@@ -1,11 +1,11 @@
 """이슈 창 맥 JS·화면의 판단 시험 — 다시 그리기 억제 · 그리기 실패 뒤 다시 시도 · 고정 뒤 새로 읽기 · 프로젝트가 바뀌면 접기 새로.
 
-창 본체(window/issue_window.js · window/issue_window.html)의 정본이 이 플러그인으로 옮겨 오며(2026-12-01 · ISS-2026-11-30-issue-tracker-plugin
+창 본체(window/issue_window.js · window/issue_window.html)의 정본이 이 플러그인으로 옮겨 오며(2026-12-01 · 범용 이슈 추적기
 「이슈 창 넣기」) PMCC 저장소의 command-center/tests/test_issue_window_js.py(f6d7422)를 그대로 옮겨 왔다. 바꾼 것은 파일 자리와
 임시 폴더(support.tmpdir)뿐이고, 시나리오·기대값은 한 글자도 안 바꿨다.
 덧붙인 것: FeedGone*(반증 1차 크리티컬 2 · 자료 입구 파일이 사라진 창은 두 차례 연달아 확인한 뒤 스스로 닫는다 · 알림을 받으면 한 번 보고 닫는다).
 
-ISS-2026-11-27-issue-sticky-tracker · DEC-20261130-230. verifier 2026-11-30: 이 판단들은 손으로 돌리는 점검 도구에만 있고
+이슈 창 본 구현 · 원님 결정 2026-11-30. verifier 2026-11-30: 이 판단들은 손으로 돌리는 점검 도구에만 있고
 전체 시험에는 한 건도 없었다(변이 M9~M12 가 안 잡힘). 실제 창(osascript + 웹 보기)은 화면이 있어야 떠서 전체 시험에 못 넣는다.
 그래서 판단만 ObjC·DOM 없이 한 덩어리로 모아 두고, 이 시험이 그 덩어리를 잘라 맥 기본 JavaScript(osascript -l JavaScript ·
 화면 없이 돈다 · 설치할 것 없음)로 그대로 부른다:
@@ -26,7 +26,7 @@ ISS-2026-11-27-issue-sticky-tracker · DEC-20261130-230. verifier 2026-11-30: �
                     옮겨 와 맞대 본다) · 작은 나무가 큰 창에서 끝없이 커지지 않는다 · 빨라진 겹침 검사가 옛 검사와 같은 답
   SizeGate*         창을 끄는 동안에는 다시 그리지 않고, 놓으면 한 번만 그린다(끄는 동안 버벅임 방지)
 
-예약 칸(DEC-20261201-245): ScheduleFolderLabel* 줄마다 건 폴더 이름 · 모르면 「폴더 모름」 · 분해형 한글은 합친 꼴 · 풍선은 「폴더 이름」 한 번
+예약 칸(원님 결정 2026-12-01): ScheduleFolderLabel* 줄마다 건 폴더 이름 · 모르면 「폴더 모름」 · 분해형 한글은 합친 꼴 · 풍선은 「폴더 이름」 한 번
 """
 from __future__ import annotations
 
@@ -328,7 +328,7 @@ SC.size_gate = function () {
 };
 '''
 
-# ── 예약 칸 줄의 폴더 이름(⟦화면 판단⟧ 덩어리의 schedFolder · DEC-20261201-245) ──
+# ── 예약 칸 줄의 폴더 이름(⟦화면 판단⟧ 덩어리의 schedFolder · 원님 결정 2026-12-01) ──
 SCHED_DRIVER = r'''
 SC.sched_folder = function (rows) { return JSON.stringify(rows.map(function (r) { return schedFolder(r); })); };
 SC.sched_folder_tip = function (rows) { return JSON.stringify(rows.map(function (r) { return schedFolderTip(r); })); };
@@ -607,7 +607,7 @@ class FeedGoneClosesWindow(_JS):
 
 
 class ScheduleFolderLabel(_JS):
-    """원님 손 시험(2026-12-01 22:36 · DEC-20261201-245 「추천대로」): 예약 칸 줄마다 건 폴더 이름을 보인다.
+    """원님 손 시험(2026-12-01 22:36 · 원님 결정 「추천대로」): 예약 칸 줄마다 건 폴더 이름을 보인다.
     폴더를 모르면(빈칸·없음·빈칸뿐) 「폴더 모름」 — 비워 두면 지금 보는 폴더 것처럼 읽힌다(원님 헷갈림과 같은 꼴).
     맥이 분해형(NFD)으로 넘긴 한글은 합친 꼴(NFC)로 · 줄바꿈·탭은 빈칸 하나로(말줄임이 한 줄에서 돈다)."""
 

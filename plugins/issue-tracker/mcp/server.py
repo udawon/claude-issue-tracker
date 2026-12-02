@@ -5,7 +5,7 @@
 도구 셋: issue_new · issue_update · issue_list · issue_window · issue_connect · schedule_note · plugin_update.
 plugin_update 는 이슈 추적기 새 판을 확인하거나(choice 비움) 사용자가 고른 대로 받는다(yes = 이 맥의 claude plugin 명령 · lib/update_check). 기록은 lib/issues_core.Store(이 컴퓨터 안 한 파일)에만 쓴다.
 schedule_note 는 이슈 창 「예약」 칸에 바깥 예약(aside·Slack·메일·맥 정기 작업 등 저절로 안 잡히는 것)을 적는다(lib/schedules · 따로 한 파일 ·
-이슈 체계가 아니라서 PM 폴더·연결된 폴더에서도 된다 · ISS-2026-12-01-tracker-schedules). 도구 설명에 언제 쓰는지 적어 두지만, 연결 도구는
+이슈 체계가 아니라서 PM 폴더·연결된 폴더에서도 된다). 도구 설명에 언제 쓰는지 적어 두지만, 연결 도구는
 처음에 이름만 보이고 설명은 Claude 가 찾아볼 때 읽힌다(2026-12-01 격리 실측 · ToolSearch) — 그래서 훅이 예약 발송 꼴 명령 뒤에 도구 이름을 알려 준다.
 예약 칸 부분(lib/schedules)을 못 읽어도 이슈 도구는 돈다(이 도구만 목록에서 빠짐).
 issue_window 는 맥 이슈 창을 띄운다(lib/window_launch · 이미 떠 있으면 앞으로 · 맥이 아니면 안내 한 줄 · 기록은 안 바꿈).
