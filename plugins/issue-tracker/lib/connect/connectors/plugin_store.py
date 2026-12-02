@@ -26,7 +26,7 @@ def _detached_from(it):
     try:
         import issues_core as ic          # registry 가 lib 를 경로에 올린다(follow · onboard 와 같은 길)
         return ic.detached_from(it) or ""
-    except Exception:  # noqa: BLE001 — 옛 부모를 못 읽어도 나무는 그린다(창은 「(떼어 냄)」만)
+    except Exception:  # noqa: BLE001 — 옛 부모를 못 읽어도 나무는 그린다(창은 「(파생)」만)
         return ""
 
 
@@ -76,6 +76,6 @@ def read(cfg, today):
             else:
                 r["stalled"] = "나중에(조건 없음)"
         if it.get("det"):
-            r["detached_from"] = _detached_from(it)      # 목록 글 「(… 에서 떼어 냄)」과 같은 옛 부모
+            r["detached_from"] = _detached_from(it)      # 목록 글 「(…로부터 파생)」과 같은 옛 부모
         out.append(r)
     return {"records": out, "warnings": [], "native_codes": True}

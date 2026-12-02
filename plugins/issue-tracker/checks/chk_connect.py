@@ -103,7 +103,7 @@ class Mindshare(unittest.TestCase):
 
 class MindshareDetached(unittest.TestCase):
     """Mindshare 장부는 부모가 닫히면 아직 열린 파생 하위를 맨 위 메인으로 떼어 내고 새 번호를 붙인다(Mindshare storage.py _promote ·
-    split_at · origin_parent_id). 창은 그 일을 진짜 메인과 갈라 「(옛 부모 에서 떼어 냄)」으로 보인다 · 장부는 읽기만 · 다시 잇지 않는다."""
+    split_at · origin_parent_id). 창은 그 일을 진짜 메인과 갈라 「(옛 부모로부터 파생)」으로 보인다 · 장부는 읽기만 · 다시 잇지 않는다."""
 
     def ledger(self, d, extra):
         db = F.mindshare_db(os.path.join(d, "book.sqlite"))
@@ -127,7 +127,7 @@ class MindshareDetached(unittest.TestCase):
             p = PL.build(res["records"], T, {"kind": "mindshare_ledger", "key": "ms"}, "sig")
             nodes = {n["id"]: n for t in p["trees"] for n in t["nodes"]}
             self.assertEqual(nodes["EQ"].get("detached_from"), "AB")              # 장부의 옛 부모 번호
-            self.assertEqual(nodes["ER"].get("detached_from"), "")                # 모르면 빈 글(창은 「(떼어 냄)」만)
+            self.assertEqual(nodes["ER"].get("detached_from"), "")                # 모르면 빈 글(창은 「(파생)」만)
             self.assertNotIn("detached_from", nodes["AB-2"])                     # 다시 이어진 일은 표시 없음(플러그인 규칙과 같음)
             self.assertNotIn("detached_from", nodes["ES"])
             self.assertEqual(nodes["EQ"]["depth"], 0)                            # 다시 잇지 않는다(장부가 정본)

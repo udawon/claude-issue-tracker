@@ -9,6 +9,8 @@
   OldCodes      옛 글자 번호(A · A-1) 이슈는 그대로 읽고 바꾼다 · 옛 메인 밑 새 서브도 새 이름 · 새 이름은 글자 번호를 안 씀
   FindByName    전체 이름(대소문자 무시) · 코드명만(같은 이름이 하나일 때) · 여럿이면 후보를 알려 거절
   Detached      떼어 낸 이슈는 옛 부모 이름을 따로 적어 둔다(새 이름에서는 부모를 읽을 수 없다)
+  DerivedWording 떼어 낸 이슈의 출처 표시는 「<옛 부모>로부터 파생」(2026-12-02 원님) · 로/으로는 읽는 소리의 끝 받침 ·
+                정할 수 없으면 「에서 파생」 · 글 화면 세 곳(보기 · Claude 목록 · 열린 이슈 줄)이 같은 문구 · 「떼어 냄」 글이 안 남음
   Entries       이슈를 만드는 길 넷(도구 · 터미널 명령 · 카드 「예」 · 연결 도구 「예」)이 모두 새 이름을 쓴다
                 (기본값 = 옛 꼴은 시험·옛 자료용 · 제품 코드는 name= 을 반드시 준다)
   WindowNames   창: 목록·방사형은 코드명만 보이고(340 폭) · 마우스를 올리면 뜨는 풍선에 전체 이름 · 누르면 전체 이름을 복사
@@ -216,7 +218,7 @@ class Detached(unittest.TestCase):
         ic.update_issue(db, a["code"], AT, status=ic.ST_DONE, subs="detach")
         for it in (s, x):
             self.assertEqual(ic.detached_from(it), a["code"], it)
-            self.assertIn("(%s 에서 떼어 냄)" % a["code"], ic.model_list(db, AT, proj="p"))
+            self.assertIn("(%s로부터 파생)" % a["code"], ic.model_list(db, AT, proj="p"))      # main-work → 워크(받침 없음)
             self.assertTrue(ic.usable_issue(str(it["n"]), it))
         node = ic.tree_json(db, AT, proj="p")["trees"]
         self.assertTrue(any(n.get("detached_from") == a["code"] for t in node for n in t["nodes"]))
@@ -228,6 +230,46 @@ class Detached(unittest.TestCase):
         ic.update_issue(db, "A-1", AT, detach=True)
         s.pop("dfrom", None)                                                   # 이 판 전에 떼어 낸 이슈(옛 칸 없음)
         self.assertEqual(ic.detached_from(s), "A")
+
+
+class DerivedWording(unittest.TestCase):
+    """2026-12-02 원님: 「메인 이슈 -> 서브 이슈 만들어짐 + 메인 이슈 종결처리로 인해 떼어 낸 이슈의 경우 "파생"단어를 사용해줘.
+    "메인 이슈" 로부터 파생 < 이런식으로」. 로/으로는 앞말을 읽는 소리의 끝 받침으로 고른다(받침 없음·ㄹ → 로부터).
+    읽는 소리를 하나로 정할 수 없는 이름(kit 키트/킷 · 1 뒤 0 열두 개 일조/공)은 받침과 상관없는 「에서 파생」 — 틀린 조사를 붙이지 않는다.
+    표는 support.DERIVED_CASES 하나(창 시험 chk_name_rows 가 같은 표로 창의 derivedText 를 본다)."""
+
+    def test_every_case_in_the_shared_table(self):
+        got = [(name, ic.derived_text(name)) for name, _ in F.DERIVED_CASES]
+        self.assertEqual(got, [(name, want) for name, want in F.DERIVED_CASES])
+
+    def test_the_three_text_screens_say_derived_from(self):
+        db = ic.empty_db()
+        a, _ = ic.new_issue(db, "메인", AT, proj="p", name="disk-cleanup")
+        x, _ = ic.new_issue(db, "떼어 낼 서브", AT, parent=a["code"], name="detach-me", proj="p")
+        ic.update_issue(db, a["code"], AT, status=ic.ST_DONE, subs="detach")
+        want = "(%s으로부터 파생)" % a["code"]                                   # cleanup → 클린업(ㅂ 받침)
+        for text in (ic.text_view(db, AT, show_all=True), ic.model_list(db, AT, proj="p"),
+                     ic.open_list_text(db, AT, proj="p")):
+            self.assertIn(want, text)
+            self.assertNotIn("떼어 냄", text)
+
+    def test_an_unreadable_old_parent_falls_back_to_eseo(self):
+        db = ic.empty_db()
+        a, _ = ic.new_issue(db, "메인", AT, proj="p", name="kit-reboot")
+        ic.new_issue(db, "떼어 낼 서브", AT, parent=a["code"], name="detach-me", proj="p")
+        ic.update_issue(db, a["code"], AT, status=ic.ST_DONE, subs="detach")
+        self.assertIn("(%s에서 파생)" % a["code"], ic.model_list(db, AT, proj="p"))
+
+    def test_choosing_detach_says_the_result_shows_as_derived(self):
+        """닫을 때 고르는 「떼어 냄」은 동작 이름이라 그대로 · 결과가 「파생」으로 보인다는 것을 설명에 적는다(PM 지시)."""
+        db = ic.empty_db()
+        a, _ = ic.new_issue(db, "메인", AT, proj="p", name="main-work")
+        ic.new_issue(db, "서브", AT, parent=a["code"], name="sub-work", proj="p")
+        with self.assertRaises(ic.NeedsDecision) as cm:
+            ic.update_issue(db, a["code"], AT, status=ic.ST_DONE)
+        self.assertIn("떼어 냄", str(cm.exception))
+        self.assertIn("파생", str(cm.exception))
+        self.assertIn("파생", onboard.WAY)
 
 
 class TextViews(unittest.TestCase):

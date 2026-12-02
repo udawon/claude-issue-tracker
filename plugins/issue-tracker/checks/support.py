@@ -209,3 +209,45 @@ def pmcc_folder(root, team=True):
           "---\nid: ISS-2026-11-02-sub\ntitle: 서브 일\nstatus: todo\nparent: ISS-2026-11-01-main\ncreated: 2026-11-02\n"
           "ask_after: 2026-12-10\n---\n## 진행 로그\n- [2026-11-03 10:00] 미룸\n")
     return root
+
+
+# ─── 파생 표시 문구(2026-12-02 원님: 「"메인 이슈" 로부터 파생 < 이런식으로」) ─────────────────
+# 목록 글(lib/issues_core.derived_text)과 이슈 창(window/issue_window.html derivedText)이 같은 답을 내야 한다.
+# 두 시험(chk_naming · chk_name_rows)이 이 표 하나를 함께 읽는다. 「로부터/으로부터」는 읽는 소리의 끝 받침으로 고르고
+# (받침 없음·ㄹ → 로부터), 읽는 소리를 하나로 정할 수 없으면 받침과 상관없는 「에서 파생」으로 쓴다.
+DERIVED_CASES = [
+    # 한글: 끝 글자 받침 그대로
+    ("결제", "결제로부터 파생"), ("메일", "메일로부터 파생"), ("회의록", "회의록으로부터 파생"), ("작업본", "작업본으로부터 파생"),
+    # 숫자: 일(ㄹ)·이·사·오·칠(ㄹ)·팔(ㄹ)·구 → 로 · 삼·육·영 → 으로 · 0 으로 끝나면 십·백·천·만·억(숫자를 하나씩 읽어도 공·영)
+    ("A-1", "A-1로부터 파생"), ("B-2", "B-2로부터 파생"), ("C-3", "C-3으로부터 파생"), ("D-4", "D-4로부터 파생"),
+    ("E-5", "E-5로부터 파생"), ("F-6", "F-6으로부터 파생"), ("G-7", "G-7로부터 파생"), ("H-8", "H-8로부터 파생"),
+    ("J-9", "J-9로부터 파생"), ("K-0", "K-0으로부터 파생"), ("EN-1-10", "EN-1-10으로부터 파생"),
+    ("BK-100", "BK-100으로부터 파생"), ("BK-20000", "BK-20000으로부터 파생"), ("eli5", "eli5로부터 파생"),
+    ("#1000000000000", "#1000000000000에서 파생"),                       # 일조(로) · 숫자 하나씩(공 → 으로)이 갈린다
+    # 대문자 세 자까지 = 알파벳 이름으로 읽음(엠·엔 → 으로 · 엘·알 → 로)
+    ("A", "A로부터 파생"), ("AB", "AB로부터 파생"), ("EN", "EN으로부터 파생"), ("PM", "PM으로부터 파생"),
+    ("ER", "ER로부터 파생"), ("URL", "URL로부터 파생"), ("b", "b로부터 파생"), ("m", "m으로부터 파생"),
+    # 대문자 네 자부터는 알파벳으로 읽을 때와 낱말로 읽을 때가 같을 때만
+    ("PMCC", "PMCC로부터 파생"), ("JSON", "JSON으로부터 파생"), ("BOOK", "BOOK에서 파생"),
+    # 영어 낱말(코드명 끝 낱말을 읽는 소리)
+    ("ISS-261201-main-work", "ISS-261201-main-work로부터 파생"), ("main-work", "main-work로부터 파생"),
+    ("quarter-report", "quarter-report로부터 파생"), ("login-error-fix", "login-error-fix로부터 파생"),
+    ("disk-cleanup", "disk-cleanup으로부터 파생"), ("graph-redesign", "graph-redesign으로부터 파생"),
+    ("issue-tracker-plugin", "issue-tracker-plugin으로부터 파생"), ("pay-screen", "pay-screen으로부터 파생"),
+    ("auto-tracking", "auto-tracking으로부터 파생"), ("team", "team으로부터 파생"), ("copy-tone", "copy-tone으로부터 파생"),
+    ("home", "home으로부터 파생"), ("data-type", "data-type으로부터 파생"), ("shape", "shape로부터 파생"),
+    ("site-page", "site-page로부터 파생"), ("grill-me", "grill-me로부터 파생"), ("free", "free로부터 파생"),
+    ("tool", "tool로부터 파생"), ("tracker", "tracker로부터 파생"), ("data", "data로부터 파생"), ("flow", "flow로부터 파생"),
+    ("review", "review로부터 파생"), ("bug", "bug로부터 파생"), ("big", "big으로부터 파생"), ("auth", "auth로부터 파생"),
+    ("deck", "deck으로부터 파생"), ("recheck", "recheck로부터 파생"), ("roadmap", "roadmap으로부터 파생"),
+    ("app", "app으로부터 파생"), ("help", "help로부터 파생"), ("web", "web으로부터 파생"), ("github", "github로부터 파생"),
+    ("GitHub", "GitHub로부터 파생"), ("iPhone", "iPhone으로부터 파생"), ("doc", "doc으로부터 파생"), ("sync", "sync로부터 파생"),
+    ("toolkit", "toolkit으로부터 파생"), ("commit", "commit으로부터 파생"), ("layout", "layout으로부터 파생"),
+    ("webhook", "webhook으로부터 파생"), ("test", "test로부터 파생"), ("bomb", "bomb으로부터 파생"),
+    # 읽는 소리를 하나로 정할 수 없음 → 에서
+    ("kit", "kit에서 파생"), ("reboot", "reboot에서 파생"), ("diet", "diet에서 파생"), ("sheet", "sheet에서 파생"),
+    ("scout", "scout에서 파생"), ("trek", "trek에서 파생"), ("日本", "日本에서 파생"), ("café", "café에서 파생"),
+    ("이슈)", "이슈)에서 파생"),
+    # 옛 부모를 모름
+    ("", "파생"),
+]

@@ -7,7 +7,7 @@
 번호(AB-3)는 옮기면 바뀐다(옛 번호 former_ids) — 창의 「누르면 복사」가 10초 안 옛 번호를 줄 수 있음(알려진 한계).
 떼어 낸 일: Mindshare 는 부모가 닫히면 아직 열린 파생 하위를 맨 위 메인으로 떼어 내고 새 번호를 붙인다(Mindshare
 mindshare/storage.py _promote: parent_id=NULL · split_at · origin_parent_id = 떼어 낼 때의 부모 번호). split_at 이 있으면 detached,
-옛 부모는 origin_parent_id 그대로(장부가 정본 · 다시 잇지 않음 · 그 칸이 없는 옛 장부·빈 값이면 빈 글 = 창은 「(떼어 냄)」만).
+옛 부모는 origin_parent_id 그대로(장부가 정본 · 다시 잇지 않음 · 그 칸이 없는 옛 장부·빈 값이면 빈 글 = 창은 「(파생)」만).
 """
 from __future__ import annotations
 

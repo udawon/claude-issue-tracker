@@ -25,7 +25,7 @@
        Claude 를 통해 건 예약마다 상태 점 · 요약 한 줄 · 다음 시각 / 종류 · 언제 · 까닭 · 건 폴더(오른쪽) / 이슈. 예약이 없으면 칸을 숨긴다.
        보기만 한다(끄기·지우기 없음) — 누를 수 있는 것은 칸 접기·펼치기(<details>)뿐
     ⑦ 상태 뜻 줄(2026-12-02) — 바닥줄 아래 「진행 = 7일 안에 손댐 · 보류는 기다릴 날짜·조건이 적힌 것만」 · 떼어 낸 메인 줄은 제목 아래
-       줄에 「(옛 부모 에서 떼어 냄)」(Mindshare 장부 · 이 추적기 기록 같은 꼴)
+       줄에 「(<옛 부모>로부터 파생)」(2026-12-02 원님 「파생」 · Mindshare 장부 · 이 추적기 기록 같은 꼴 · 로/으로는 아래 roJosa)
   관측 전용(헌법 §8) — 이슈 상태를 바꾸는 단추는 없다. 누르는 것은 접기·펼치기·복사·보기 바꾸기·볼 프로젝트 고르기뿐이다.
 -->
 <style>
@@ -467,9 +467,43 @@ function longNameView(T){function L(c){return LONG_NAME_RE.test(c||'');}
 /* 마우스 올림 풍선(방사형 제목 막대 · 모아 보기 칸): 번호 + 제목 + (번호와 다르면) 누르면 복사되는 이름. 안쪽 번호(IT-n)는 안 보인다 */
 function tipText(n){var ref=copyRef(n,n.id),code=n.code||'',dt=detText(n);return ((code?code+' ':'')+(n.title||'')+(dt?' '+dt:'')+(ref&&ref!==code?' · '+ref:'')).replace(/^\s+|\s+$/g,'');}
 /* 떼어 낸 메인 표시(2026-12-02 Mindshare 점검 글 · PM 판단): 자료(lib/connect/payload)가 맨 위로 떼어 낸 이슈에만 detached_from 을 싣는다
-   (옛 부모 이름 · 모르면 빈 글). 플러그인 목록 글(issues_core._from)과 같은 문구. 다시 잇지 않는다(장부가 정본).
-   줄에는 창이 쓰는 짧은 이름(short · ISS-YYMMDD- 뗌) · 풍선·읽어 주기 글은 전체 이름 */
-function detText(n,short){if(!n||n.depth||typeof n.detached_from!=='string')return '';var f=short?codeText(n.detached_from):n.detached_from;return f?'('+f+' 에서 떼어 냄)':'(떼어 냄)';}
+   (옛 부모 이름 · 모르면 빈 글). 다시 잇지 않는다(장부가 정본). 줄에는 창이 쓰는 짧은 이름(short · ISS-YYMMDD- 뗌) · 풍선·읽어 주기 글은 전체 이름.
+   문구(2026-12-02 원님 「"메인 이슈" 로부터 파생 < 이런식으로」): 「(X로부터 파생)」 · 「(X으로부터 파생)」 · 정할 수 없으면 「(X에서 파생)」 · 모르면 「(파생)」.
+   로/으로 고르기는 플러그인 목록 글(lib/issues_core.ro_josa)과 같은 규칙의 한 벌 더 — 같은 표(checks/support.DERIVED_CASES)로 두 쪽을 맞대 본다.
+   한글 = 끝 글자 받침(없음·ㄹ → 로) · 숫자 = 끝 숫자 소리(0 으로 끝나면 십·백·천·만·억) · 알파벳 한 글자·대문자 세 자까지 = 알파벳 이름(엠·엔만 으로) ·
+   대문자 네 자부터 = 알파벳 이름과 낱말 소리가 같을 때만 · 그 밖 = 영어 낱말 소리 */
+var JR='로',JE='으로',JV='aeiouy',JDIG={'0':JE,'1':JR,'2':JR,'3':JE,'4':JR,'5':JR,'6':JE,'7':JR,'8':JR,'9':JR};
+function jEnds(w,a){for(var i=0;i<a.length;i++)if(w.slice(-a[i].length)===a[i])return true;return false;}
+function jSyl(w){var n=0,prev=false;for(var i=0;i<w.length;i++){var c=w.charAt(i),v='aeiou'.indexOf(c)>=0||(c==='y'&&i>0&&!(i+1<w.length&&'aeiou'.indexOf(w.charAt(i+1))>=0));if(v&&!prev)n++;prev=v;}return n;}
+function jWord(w){var last=w.charAt(w.length-1),bf=w.charAt(w.length-2),isV=function(c){return c!==''&&JV.indexOf(c)>=0;};
+  if('aiouyw'.indexOf(last)>=0)return JR;
+  if(last==='e'){var stem=w.slice(0,-1),hasV=false;for(var i=0;i<stem.length;i++)if(isV(stem.charAt(i)))hasV=true;
+    if(!hasV||isV(bf))return JR;if(bf==='m'||bf==='n'||jEnds(w,['ype']))return JE;return JR;}
+  if(last==='m'||last==='n')return JE;
+  if(last==='g')return jEnds(w,['ng','big','bag','jpeg','mpeg'])?JE:JR;
+  if('lrsxzfvdhjq'.indexOf(last)>=0)return JR;
+  if('ptkbc'.indexOf(last)<0)return null;
+  if(jEnds(w,['ck']))return jEnds(w,['check'])?JR:JE;
+  if(jEnds(w,['out']))return jSyl(w)>=2?JE:null;
+  if(jEnds(w,['ook']))return JE;
+  if((last==='p'||last==='b')&&bf===last)return JE;
+  if(last==='b'&&bf==='m')return JE;
+  if(!isV(bf))return JR;
+  if(w.length>=3&&isV(w.charAt(w.length-3)))return null;
+  if(last==='p'||last==='c')return JE;
+  if(last==='b')return jEnds(w,['hub','sub'])?JR:JE;
+  if(last==='t')return jSyl(w)>=2?JE:null;
+  return null;}
+function roJosa(name){var s=String(name||'').replace(/\s+$/,'');if(!s)return null;var c=s.charAt(s.length-1),code=c.charCodeAt(0);
+  if(code>=0xAC00&&code<=0xD7A3){var j=(code-0xAC00)%28;return (j===0||j===8)?JR:JE;}
+  if(c>='0'&&c<='9'){if(c!=='0')return JDIG[c];var run=/[0-9]+$/.exec(s)[0],z=run.length-run.replace(/0+$/,'').length;return (z===run.length||z<12)?JE:null;}
+  if(!/[A-Za-z]/.test(c))return null;
+  var r=/[A-Za-z]+$/.exec(s)[0];
+  if(r.length===1)return 'MN'.indexOf(r.toUpperCase())>=0?JE:JR;
+  if(r===r.toUpperCase()){var byL='MN'.indexOf(r.charAt(r.length-1))>=0?JE:JR;if(r.length<=3)return byL;return jWord(r.toLowerCase())===byL?byL:null;}
+  return jWord(r.toLowerCase());}
+function derivedText(name){if(!name)return '파생';var j=roJosa(name);return name+(j?j+'부터':'에서')+' 파생';}
+function detText(n,short){if(!n||n.depth||typeof n.detached_from!=='string')return '';var f=short?codeText(n.detached_from):n.detached_from;return '('+derivedText(f)+')';}
 /* 상태 낱말 뜻(2026-12-02 Mindshare 점검 글 부탁 (가) · PM 판단): 바닥줄 아래 한 줄 · 마우스를 올리면 잊힘 날수까지.
    문턱은 lib/connect/judge.py(진행 0~7일 · 잊혀져가는 8~14일 · 잊혀진 15일부터). 보류 표시 규칙(12/1 원님 결정)은 바꾸지 않는다 */
 var LEGEND='진행 = 7일 안에 손댐 · 보류는 기다릴 날짜·조건이 적힌 것만';
@@ -729,7 +763,7 @@ Sticky.prototype.lRow=function(ln,lines,i,tr){
   else{
     b.dataset.act=k==='tfold'?'unfold':'copy';
     var full=n.title||n.id,shown=v6?listTitle(full):full;
-    /* 떼어 냄 표시는 제목 바로 아래 줄 — 340 폭에서 같은 줄에 두면 제목과 표시가 둘 다 잘렸다(2026-12-02 캡처) */
+    /* 파생 표시는 제목 바로 아래 줄 — 340 폭에서 같은 줄에 두면 제목과 표시가 둘 다 잘렸다(2026-12-02 캡처) */
     var tt=el('span','tt',shown),dt=detText(n,true),df=dt?el('span','df',dt):null;
     var lab=(n.code||'')+' '+full+(dt?' '+detText(n):'')+', '+stateText(n);
     var cmp=null;if(k==='tfold'){cmp=el('span','cmp','아래 '+countsText(ln.counts));lab+=', 아래 이슈 접힘: '+countsText(ln.counts);}
