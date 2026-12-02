@@ -16,9 +16,9 @@ claude plugin marketplace add udawon/claude-issue-tracker
 claude plugin install issue-tracker@claude-issue-tracker --scope user
 ```
 
-이 저장소는 비공개입니다. 관리자에게 내 GitHub 아이디를 알려 초대를 받고, GitHub 에서 온 초대 메일을 수락한 뒤 설치합니다.
+이 저장소는 공개입니다. GitHub 계정이나 로그인 없이 위 두 줄로 설치합니다(공개 뒤 확인). 내 컴퓨터에 git 이 있어야 합니다. Claude Code 가 장터를 git 으로 받기 때문입니다(Claude Code 2.1.332 프로그램 안의 안내 글 「Git is required to install marketplaces.」 · 2026-12-02 확인). 맥에서 `git --version` 이 안 되면 `xcode-select --install` 로 설치합니다.
 설치 뒤 처음 여는 폴더에서는 「이 폴더를 믿는지」 묻는 창이 뜹니다. 기본 선택이 `No, exit` 라서 엔터만 누르면 꺼집니다. 아래 화살표(↓)로 `Yes, I trust this folder` 를 고른 뒤 엔터를 누릅니다.
-처음 설치하는 분은 [docs/install.md](docs/install.md) 를 따라 합니다. 준비물, 비공개 저장소 로그인, 설치가 됐는지 확인하는 법이 있습니다.
+처음 설치하는 분은 [docs/install.md](docs/install.md) 를 따라 합니다. 준비물(git 포함)과 설치가 됐는지 확인하는 법이 있습니다.
 지울 때는 적어 둔 이슈를 남기는 `--keep-data` 를 붙입니다(빼면 이슈 기록까지 지워짐 · [docs/install.md](docs/install.md) 「지우기」).
 
 ## 들어 있는 것
@@ -27,7 +27,7 @@ claude plugin install issue-tracker@claude-issue-tracker --scope user
 |---|---|
 | `plugins/issue-tracker/` | 플러그인 본체. 동작·알려진 한계·시험은 그 폴더의 README 에 있습니다 |
 | `.claude-plugin/marketplace.json` | 장터 목록(이 플러그인 하나) |
-| `docs/install.md` | 팀원용 설치 안내 |
+| `docs/install.md` | 설치 안내 |
 
 ## 원본
 
