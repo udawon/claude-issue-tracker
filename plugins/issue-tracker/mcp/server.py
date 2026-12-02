@@ -56,17 +56,21 @@ TOOLS = [
      "description": "이슈의 상태(진행·보류·끝남·취소)나 제목을 바꾼다. 열린 하위가 있는 이슈를 끝낼 때는 사용자에게 바로 묻지 않고 "
                     "하위마다 먼저 가른다: close(같이 끝냄: 닫는 말이 그 하위까지 덮음 · 부모를 위한 일이라 부모 결과로 끝남 · 이미 해결) · "
                     "detach(떼어 냄: 사용자가 계속 원하는 별개 결과물이 남음 · 맨 위 이슈로 남고 「(부모에서 파생)」이 붙음) · "
-                    "keep(부모 안 닫음: 지금 하는 부모 일의 남은 부분). 판단이 안 서는 하위는 subs 에서 빼면 기본값이다"
-                    "(Claude 가 만든 하위이면서 보류였거나 하루 넘음 = 같이 끝냄 · 사용자가 「나중에」로 남긴 서브 = 떼어 냄 · 그 밖 = 사용자에게 물음). "
+                    "keep(부모 안 닫음: 지금 하는 부모 일의 남은 부분). " + ic.NO_BASELESS_CLOSE + ". "
+                    "서브 아래 일(엑스트라)도 번호로 가를 수 있고, 사용자가 만든 일은 그 번호에 close 가 있어야 닫힌다(윗일에만 close 를 주면 "
+                    "그 아래 사용자 일은 도구가 묻는다). 판단이 안 서는 일은 subs 에서 빼면 기본값이다"
+                    "(Claude 가 만든 일이면서 보류였거나 하루 넘음 = 같이 끝냄 · 사용자가 「나중에」로 남긴 일 = 떼어 냄 · 그 밖 = 사용자에게 물음). "
                     "애매한 것이 남으면 아무것도 안 바꾸고 사용자에게 할 물음 한 줄을 돌려준다. 닫기 한 번에 한 번만 묻고, 답을 받은 뒤 다시 부른다. "
-                    "subs 없이 끝내려 하면 하위 목록과 기본값을 돌려준다(아무것도 안 바꿈). 처리하면 사용자에게 알릴 한 줄을 돌려준다. "
+                    "subs 없이 끝내려 하면 아래 일 목록과 기본값을 돌려준다(아무것도 안 바꿈). 처리하면 사용자에게 알릴 한 줄을 돌려준다. "
+                    "끝낸 부모를 진행으로 다시 열면 그 닫기에서 같이 끝낸 일도 닫기 전 상태로 되살아난다. "
                     "detach=true 면 이 이슈만 부모에서 떼어 맨 위로 올린다. 번호(이름)는 바뀌지 않는다.",
      "inputSchema": {"type": "object", "properties": {
          "code": {"type": "string", "description": "이슈 번호(예: ISS-261201-login-error-fix · 코드명만 써도 같은 이름이 하나면 됨)"},
          "status": {"type": "string", "enum": ["진행", "보류", "끝남", "취소"]},
          "title": {"type": "string"},
-         "subs": {"description": "열린 하위가 있는 이슈를 끝낼 때 하위마다 가름: {\"<하위 번호>\": \"close\"|\"detach\"|\"keep\"|\"ask\"} "
-                                 "(뺀 하위는 기본값) · \"auto\" = 모두 기본값 · \"close\"/\"detach\" = 사용자가 전부 그렇게 하라고 했을 때",
+         "subs": {"description": "열린 하위가 있는 이슈를 끝낼 때 일마다 가름: {\"<번호>\": \"close\"|\"detach\"|\"keep\"|\"ask\"} "
+                                 "(서브와 그 아래 일 · 뺀 일은 기본값) · \"auto\" = 모두 기본값 · \"close\"/\"detach\" = 사용자가 전부 그렇게 "
+                                 "하라고 했을 때(바로 밑 일에만 · 그 아래 사용자 일은 도구가 묻는다)",
                   "anyOf": [{"type": "object", "additionalProperties": {"type": "string", "enum": ["close", "detach", "keep", "ask"]}},
                             {"type": "string", "enum": ["auto", "close", "detach"]}]},
          "detach": {"type": "boolean"},
@@ -183,8 +187,9 @@ def run_tool_inner(store, name, args, at, pj):
                                           detach=bool(args.get("detach")), until=args.get("until") or None, report=rep)
             snap = dict(it)
         if rep.get("line"):               # 하위를 가르고 닫았다 — 사용자에게 알릴 한 줄(원님 결정 「만들고 나서 한 줄로 알리는걸로」)
-            return rep["line"] + ("\n[이슈 추적기] 위 한 줄을 사용자에게 그대로 알리세요. 사용자가 되돌리라고 하면 부모와 같이 끝낸 하위를 "
-                                  "issue_update 로 진행으로 되돌립니다(떼어 낸 하위를 다시 붙이는 도구는 없습니다).")
+            return rep["line"] + ("\n[이슈 추적기] 위 한 줄을 사용자에게 그대로 알리세요. 사용자가 되돌리라고 하면 부모를 issue_update 로 "
+                                  "진행으로 다시 여세요. 같이 끝낸 일이 닫기 전 상태로 함께 되살아납니다(떼어 낸 일은 맨 위에 그대로 남고, "
+                                  "다시 붙이는 도구는 없습니다).")
         same = "바뀐 것 없음" + ("(손댄 날만 오늘로)" if snap["st"] not in ic.CLOSED else "")
         return "[%s] %s 「%s」: %s (지금 %s)" % (snap["code"], snap["code"], snap["title"],
                                             ", ".join(changes) or same, snap["st"])

@@ -106,7 +106,7 @@ class TrackerError(Exception):
 class NeedsDecision(TrackerError):
     """살아 있는 하위가 있어 부모를 아직 닫지 않았다(아무것도 안 바꿈). kind:
     sort = 가르기 표(하위마다 Claude 가 먼저 가르라고 돌려줌) · ask = 사용자에게 할 물음 한 줄(닫기 한 번에 한 번) ·
-    keep = 부모 안 닫음(지금 하는 남은 부분이 있음 · 사용자에게 알릴 한 줄). plan = [(하위, 가름, 까닭)]."""
+    keep = 부모 안 닫음(지금 하는 남은 부분이 있음 · 사용자에게 알릴 한 줄). plan = [(일, 할 일, 까닭, 호스트 번호)] — 아래 일까지 전부."""
 
     def __init__(self, issue, live, text, kind=None, plan=None):
         self.issue, self.live, self.kind, self.plan = issue, live, kind or "sort", plan or []
@@ -169,7 +169,7 @@ def parent_outcome(verdicts):
     verdicts = list(verdicts)
     if SUB_KEEP in verdicts:
         return SUB_KEEP
-    if SUB_ASK in verdicts:
+    if SUB_ASK in verdicts or "follow" in verdicts:      # follow = 물을 윗일의 답을 따름(그 윗일이 ask 라 이미 묻는다)
         return SUB_ASK
     return SUB_CLOSE
 
@@ -1140,34 +1140,68 @@ def _detach(db, it, at):
         h["sat"] = iso(at)        # 기다리던 「메인이 끝날 때」가 채워졌다 — 이날부터 날 수를 센다
 
 
-def _close_plan(db, it, live, subs, at):
-    """닫을 부모 it 의 살아 있는 하위(live · 가장 위쪽들)마다 가름 → [(하위, 가름, 까닭)].
-    subs: "close"/"detach" = 사용자가 전부 그렇게 하라고 함 · 표 {번호: 가름} = Claude 판단(빠진 하위는 기본값) · None = 표 없음(전부 기본값).
-    기본값으로 같이 끝내려면(R4) 그 하위 아래 열린 일까지 모두 R4 여야 한다 — 아래에 사용자 일이 있으면 묻는다."""
-    if subs in SUBS_ALL:
-        return [(d, subs, "all") for d in live]
-    tops = {d["n"]: d for d in live}
+EFF_TRAVEL, EFF_FOLLOW = "travel", "follow"      # 윗일과 함께 남음(살아 남는 윗일 밑) · 윗일의 답을 따름(물을 윗일 밑)
+NAME_CAP = 30                                    # 한 묶음에서 사람에게 이름을 보이는 수(넘으면 「외 N개」 · 다시 부르기 예에도 그만큼만)
+
+
+def _open_nodes(db, it):
+    """닫을 부모 it 아래의 열린 일 전부(깊이 우선 · 위가 먼저) → [(일, 호스트 번호)].
+    호스트 = 가장 가까운 열린 윗일(그 사이가 모두 끝난 일이면 it). 되부르기 없이(아주 깊은 나무에서도 안 깨지게)."""
+    idx = kid_index(db)
+    out, seen = [], {it["n"]}
+    stack = [(c, it["n"]) for c in reversed(children(db, it["n"], idx))]
+    while stack:
+        c, host = stack.pop()
+        if c["n"] in seen:
+            continue
+        seen.add(c["n"])
+        nxt = host
+        if c["st"] not in CLOSED:
+            out.append((c, host))
+            nxt = c["n"]
+        stack.extend((k, nxt) for k in reversed(children(db, c["n"], idx)))
+    return out
+
+
+def _close_plan(db, it, subs, at):
+    """닫을 부모 it 아래 열린 일마다 가름 → [(일, 할 일, 까닭, 호스트 번호)] (위가 먼저).
+    subs: "close"/"detach" = 사용자가 「전부」라고 함(바로 밑 열린 일에만 · 그 아래 일은 따로) · 표 {번호: 가름} = Claude 판단 ·
+    None = 표 없음(전부 기본값). 표에는 바로 밑 일도 그 아래 일(엑스트라)도 넣을 수 있다.
+    할 일: close · detach · keep · ask · travel(살아 남는 윗일과 함께 그대로) · follow(물을 윗일의 답을 따름).
+    지키는 것: 사용자·만든 사람 모름의 일은 그 번호에 close 가 주어졌을 때(또는 「전부」의 바로 밑 일)만 닫힌다 — 윗일에만 close 를
+    주면 그 아래 사용자 일은 묻는다. Claude 가 만든 일은 기본값(보류였거나 1일 이상)으로 같이 끝날 수 있다."""
+    nodes = _open_nodes(db, it)
+    by_n = {d["n"]: d for d, _ in nodes}
+    by_code = {d["code"].lower(): d for d, _ in nodes}       # 전체 번호는 바로 찾는다(찾기는 이슈마다 이름을 훑어 큰 표에서 느리다)
     given = {}
-    for k, v in (subs or {}).items():
+    for k, v in (subs if isinstance(subs, dict) else {}).items():
         g = str(v if v is not None else "").strip().lower()
         if g not in SUB_CHOICES:
             raise TrackerError("하위 %s 의 가름 %r 은 받지 않습니다. close(같이 끝냄) · detach(떼어 냄) · keep(부모 안 닫음) · "
                                "ask(사용자에게 물음) 중 하나로 주세요." % (k, v))
-        hit = _need(db, k)
-        if hit["n"] not in tops:
-            raise TrackerError("%s 는 %s 밑에서 가를 열린 하위가 아닙니다. 가를 하위: %s"
-                               % (hit["code"], it["code"], " · ".join(d["code"] for d in live)))
+        hit = by_code.get(str(k).strip().lower()) or _need(db, k)
+        if hit["n"] not in by_n:
+            raise TrackerError("%s 는 %s 아래에서 가를 열린 일이 아닙니다. 가를 일: %s"
+                               % (hit["code"], it["code"], " · ".join(d["code"] for d, _ in nodes[:NAME_CAP])
+                                  + (" 외 %d개" % (len(nodes) - NAME_CAP) if len(nodes) > NAME_CAP else "")))
         given[hit["n"]] = g
-    plan = []
-    for d in live:
+    eff, plan = {}, []
+    for d, host in nodes:
         if d["n"] in given:
-            plan.append((d, given[d["n"]], "given"))
-            continue
-        v, why = sort_one(made_by(d), d["st"] == ST_HOLD, age_days(d, at), later=waits_parent(d))
-        below = [x for x in _subtree(db, d["n"]) if x["st"] not in CLOSED]
-        if v == SUB_CLOSE and not all(sort_one(made_by(x), x["st"] == ST_HOLD, age_days(x, at))[0] == SUB_CLOSE for x in below):
-            v, why = SUB_ASK, "below"
-        plan.append((d, v, why))
+            v, why = given[d["n"]], "given"
+        elif subs in SUBS_ALL and host == it["n"]:
+            v, why = subs, "all"
+        else:
+            v, why = sort_one(made_by(d), d["st"] == ST_HOLD, age_days(d, at), later=waits_parent(d))
+        hv = SUB_CLOSE if host == it["n"] else eff[host]
+        if hv == SUB_CLOSE:                                  # 윗일이 닫힌다 → 이 일의 가름 그대로
+            e = v
+        elif hv in (SUB_DETACH, EFF_TRAVEL, SUB_KEEP):       # 윗일이 살아 남는다 → 따로 준 판단만(떼어 냄은 윗일과 함께 남음)
+            e = v if (why == "given" and v != SUB_DETACH) else EFF_TRAVEL
+        else:                                                # 윗일을 묻는다 → 사용자 일은 같이 묻고, 나머지는 윗일의 답을 따른다
+            e = v if (v == SUB_ASK or (why == "given" and v == SUB_KEEP)) else EFF_FOLLOW
+        eff[d["n"]] = e
+        plan.append((d, e, why, host))
     return plan
 
 
@@ -1176,90 +1210,187 @@ def _who(it):
 
 
 def _named(it):
-    return "%s 「%s」" % (short_code(it["code"]), it["title"])
+    return "%s 「%s」" % (it["code"], it["title"])
 
 
-_DEFAULT_WORD = {SUB_CLOSE: "같이 끝냄", SUB_DETACH: "떼어 냄", SUB_ASK: "사용자에게 물음", SUB_KEEP: "부모 안 닫음"}
+def _capped(items, fmt):
+    shown = [fmt(x) for x in items[:NAME_CAP]]
+    return " · ".join(shown) + (" 외 %d개" % (len(items) - NAME_CAP) if len(items) > NAME_CAP else "")
+
+
+def _kids_of(plan):
+    """호스트 번호 → 그 바로 밑 열린 일들(plan 순서)."""
+    kids = {}
+    for d, e, why, host in plan:
+        kids.setdefault(host, []).append(d)
+    return kids
+
+
+def _below(kids, d, effs=None, want=None):
+    """d 아래 열린 일(위가 먼저) — 되부르기 없이. want 를 주면 할 일이 want 인 일로만 이어 내려간다
+    (같이 끝낼 묶음 · 함께 갈 묶음이 다른 할 일의 일 밑으로 새지 않게)."""
+    ok = (lambda x: True) if want is None else (lambda x: effs.get(x["n"]) in want)
+    out, stack = [], [x for x in reversed(kids.get(d["n"], [])) if ok(x)]
+    while stack:
+        x = stack.pop()
+        out.append(x)
+        stack.extend(k for k in reversed(kids.get(x["n"], [])) if ok(k))
+    return out
+
+
+def _parent_code(db, d):
+    p = db["issues"].get(str(d.get("pa"))) if d.get("pa") is not None else None
+    return p["code"] if p else None
+
+
+_EFF_WORD = {SUB_CLOSE: "같이 끝냄", SUB_DETACH: "떼어 냄", SUB_ASK: "사용자에게 물음", SUB_KEEP: "부모 안 닫음",
+             EFF_TRAVEL: "윗일과 함께 그대로", EFF_FOLLOW: "윗일의 답을 따름"}
+_DEFAULT_WORD = _EFF_WORD
+NO_BASELESS_CLOSE = "사용자가 시킨 하위를 근거 없이 close 로 주지 않는다"
 _RULE_LINES = (
-    " close = 같이 끝냄: 사용자의 닫는 말이 이 하위까지 덮는다 · 부모를 위한 일(단계·점검·시안·정리)이라 부모 결과가 나왔다 · 이미 해결됐다",
+    " close = 같이 끝냄: 사용자의 닫는 말이 이 일까지 덮는다 · 부모를 위한 일(단계·점검·시안·정리)이라 부모 결과가 나왔다 · 이미 해결됐다",
     " detach = 떼어 냄: 사용자가 시키거나 말한 별개 결과물이 아직 안 나왔고 사용자가 계속 원한다(최근에 그 얘기를 함 · 「나중에」로 남김 · "
-    "남의 답을 기다림) · 부모가 이 하위에 흡수돼 끝난다. 맨 위 이슈로 남고 「(%s)」이 붙는다",
-    " keep = 부모 안 닫음: 지금 하고 있는 부모 일의 남은 부분이다(사용자가 이 대화에서 그 하위를 고치라고 했다)",
-    " 판단이 안 서면 그 하위는 빼고 부른다 → 기본값(Claude 가 만든 하위이면서 보류였거나 만든 지 1일 넘음 = 같이 끝냄 · 사용자가 「나중에」로 "
-    "남긴 서브 = 떼어 냄 · 그 밖 = 사용자에게 물음). 사용자가 시킨 하위를 근거 없이 close 로 주지 않는다.",
+    "남의 답을 기다림) · 부모가 이 일에 흡수돼 끝난다. 맨 위 이슈로 남고 「(옛 부모 번호에서 파생)」이 붙는다(그 아래 일은 함께 간다)",
+    " keep = 부모 안 닫음: 지금 하고 있는 부모 일의 남은 부분이다(사용자가 이 대화에서 그 일을 고치라고 했다)",
+    " 아래 일(서브의 서브)도 번호로 가를 수 있다. 사용자가 만든 일은 그 번호에 close 가 있어야 닫힌다(윗일에만 close 를 주면 그 아래 "
+    "사용자 일은 도구가 묻는다).",
+    " 판단이 안 서면 그 일은 빼고 부른다 → 기본값(Claude 가 만든 일이면서 보류였거나 만든 지 1일 넘음 = 같이 끝냄 · 사용자가 「나중에」로 "
+    "남긴 일 = 떼어 냄 · 그 밖 = 사용자에게 물음). " + NO_BASELESS_CLOSE + ".",
 )
 
 
 def sort_sheet_text(db, it, plan, at, cli=False):
-    """subs 없이 닫으려 할 때 — 하위마다 Claude 가 먼저 가르라는 표(도구 결과 글 · 모든 화면에서 Claude 가 읽는다)."""
-    rows = []
-    for d, v, _ in plan:
-        below = sum(1 for x in _subtree(db, d["n"]) if x["st"] not in CLOSED)
-        rows.append("- %s 「%s」: %s · %s · %d일째%s → 판단을 안 주면 %s"
-                    % (d["code"], d["title"], _who(d), d["st"], int(age_days(d, at)),
-                       " · 아래 열린 일 %d개" % below if below else "", _DEFAULT_WORD.get(v, v)))
+    """subs 없이 닫으려 할 때 — 열린 일마다 Claude 가 먼저 가르라는 표(도구 결과 글 · 모든 화면에서 Claude 가 읽는다)."""
+    depth, rows = {it["n"]: -1}, []
+    for d, e, why, host in plan:
+        depth[d["n"]] = depth.get(host, -1) + 1
+        if len(rows) < NAME_CAP * 3:
+            rows.append("%s- %s 「%s」: %s · %s · %d일째 → 판단을 안 주면 %s"
+                        % ("  " * depth[d["n"]], d["code"], d["title"], _who(d), d["st"], int(age_days(d, at)),
+                           _EFF_WORD.get(e, e)))
+    if len(plan) > len(rows):
+        rows.append("- 외 %d개(issue_list 로 봄)" % (len(plan) - len(rows)))
     ex = ('--sub %s=<close|detach|keep>' % plan[0][0]["code"]) if cli else ('subs={"%s": "<close|detach|keep>"}' % plan[0][0]["code"])
     auto, alls = ('--subs auto', '--subs close · --subs detach') if cli else ('subs="auto"', 'subs="close" · subs="detach"')
     return "\n".join(
-        ["[이슈 추적기] 아직 아무것도 바꾸지 않았습니다. %s 「%s」 밑에 열린 하위가 %d개 있습니다. 사용자에게 바로 묻지 말고, "
-         "하위마다 먼저 가른 뒤 다시 부르세요." % (it["code"], it["title"], len(plan))] + rows +
-        ["가르는 법(위에서부터 먼저 맞는 것):", _RULE_LINES[0], _RULE_LINES[1] % derived_text(short_code(it["code"])),
-         _RULE_LINES[2], _RULE_LINES[3],
-         "다시 부르기 예: %s(뺀 하위는 기본값) · 모두 기본값이면 %s · 사용자가 「전부 같이 끝내」·「전부 떼어 내」라고 했으면 %s. "
-         "애매한 것이 남으면 도구가 사용자에게 할 물음 한 줄을 돌려준다(닫기 한 번에 한 번)." % (ex, auto, alls)])
+        ["[이슈 추적기] 아직 아무것도 바꾸지 않았습니다. %s 「%s」 아래에 열린 일이 %d개 있습니다. 사용자에게 바로 묻지 말고, "
+         "일마다 먼저 가른 뒤 다시 부르세요." % (it["code"], it["title"], len(plan))] + rows +
+        ["가르는 법(위에서부터 먼저 맞는 것):"] + list(_RULE_LINES) +
+        ["다시 부르기 예: %s(뺀 일은 기본값) · 모두 기본값이면 %s · 사용자가 「전부 같이 끝내」·「전부 떼어 내」라고 했으면 %s"
+         "(바로 밑 일에만 쓰이고, 그 아래 사용자 일은 도구가 묻는다). 애매한 것이 남으면 도구가 사용자에게 할 물음 한 줄을 돌려준다"
+         "(닫기 한 번에 한 번)." % (ex, auto, alls)])
 
 
-def ask_text(it, plan, cli=False):
-    """애매한 하위가 남았을 때 — 사용자에게 할 물음 한 줄(닫기 한 번에 하나)과 답을 받은 뒤 다시 부르는 법."""
-    asks = [d for d, v, _ in plan if v == SUB_ASK]
-    rest = [(v, d) for d, v, _ in plan if v != SUB_ASK]
-    tail = ""
-    if rest:
-        cnt = {}
-        for v, _ in rest:
-            cnt[v] = cnt.get(v, 0) + 1
-        tail = " (나머지: %s)" % " · ".join("%s %d" % (_DEFAULT_WORD[v], n) for v, n in sorted(cnt.items(), key=lambda x: x[0]))
-    line = ("[이슈] %s 「%s」 닫기 전에 하나만 묻습니다. %s: 같이 끝낼까요, 따로 둘까요? "
-            "(따로 두면 맨 위 이슈로 남고 「(%s)」이 붙습니다)%s"
-            % (short_code(it["code"]), it["title"], " · ".join(_named(d) for d in asks),
-               derived_text(short_code(it["code"])), tail))
-    keep = {d["code"]: v for d, v, why in plan if why == "given"}
-    keep.update({d["code"]: "<답: close 또는 detach>" for d in asks})
-    again = (" ".join("--sub %s=%s" % kv for kv in keep.items()) if cli
-             else "subs=" + json.dumps(keep, ensure_ascii=False))
+def _bundles(plan, kids, want):
+    """할 일이 want 인 일 가운데 맨 위의 것들 → [(일, 그 아래 일들)]. 아래 일은 이름을 말할 것(물을 묶음 · 같이 끝낼 묶음)."""
+    effs = {d["n"]: e for d, e, why, host in plan}
+    out = []
+    for d, e, why, host in plan:
+        if e in want and effs.get(host) not in want:
+            out.append((d, _below(kids, d, effs, want)))
+    return out
+
+
+def _bundle_text(d, below, full=True, word="포함"):
+    head = _named(d) if full else d["code"]
+    if not below:
+        return head
+    return "%s(아래 %d개 %s: %s)" % (head, len(below), word, _capped(below, _named if full else (lambda x: x["code"])))
+
+
+def ask_text(db, it, plan, cli=False):
+    """애매한 일이 남았을 때 — 사용자에게 할 물음 한 줄(닫기 한 번에 하나)과 답을 받은 뒤 다시 부르는 법.
+    물을 일은 맨 위 것끼리 묶고, 그 아래 일(같이 묻는 사용자 일 · 답을 따를 일)을 이름으로 말한다."""
+    kids = _kids_of(plan)
+    asks = _bundles(plan, kids, (SUB_ASK, EFF_FOLLOW))
+    named_ask = set()
+    for d, below in asks:
+        named_ask.update(x["n"] for x in [d] + below[:NAME_CAP])
+    closes = _bundles(plan, kids, (SUB_CLOSE,))
+    dets = [d for d, e, why, host in plan if e == SUB_DETACH]
+    rest = []
+    if closes:
+        rest.append("같이 끝냄 %d: %s" % (sum(1 + len(b) for _, b in closes),
+                                       " · ".join(_bundle_text(d, b, full=False) for d, b in closes)))
+    if dets:
+        rest.append("떼어 냄 %d: %s" % (len(dets), _capped(dets, lambda x: x["code"])))
+    marks = sorted({derived_text(_parent_code(db, d)) for d, _ in asks})
+    mark = ("「(%s)」이 붙습니다" % marks[0]) if len(marks) == 1 else "옛 부모 번호로 「(…에서 파생)」이 붙습니다"
+    line = ("[이슈] %s 「%s」 닫기 전에 하나만 묻습니다. %s: 같이 끝낼까요, 따로 둘까요? (따로 두면 맨 위 이슈로 남고 %s)%s"
+            % (it["code"], it["title"], " · ".join(_bundle_text(d, b) for d, b in asks), mark,
+               " (그 밖에 %s)" % " · ".join(rest) if rest else ""))
+    again = {d["code"]: e for d, e, why, host in plan if why in ("given", "all")}
+    for d, e, why, host in plan:
+        if e == SUB_ASK and d["n"] in named_ask:
+            again[d["code"]] = "<답: close 또는 detach>"
+    tmpl = (" ".join("--sub %s=%s" % kv for kv in again.items()) if cli else "subs=" + json.dumps(again, ensure_ascii=False))
     return "\n".join([
         "[이슈 추적기] 아직 아무것도 바꾸지 않았습니다. 사용자에게 아래 한 줄을 고치지 말고 그대로 물으세요. 이번 닫기에서 묻는 것은 이것 하나뿐입니다.",
         line,
-        "답을 받으면 다시 부르세요: %s (같이 끝냄 = close · 따로 둠 = detach · 하위마다 답이 다르면 하위마다). "
-        "사용자가 부모를 닫지 말라고 하면 부르지 않습니다." % again])
+        "답을 받으면 다시 부르세요: %s (같이 끝냄 = close · 따로 둠 = detach · 묶음에 한 답이면 그 묶음의 번호마다 같은 값 · 일마다 답이 "
+        "다르면 일마다). 사용자가 부모를 닫지 말라고 하면 부르지 않습니다." % tmpl])
 
 
 def keep_text(it, plan):
     """하나라도 「부모 안 닫음」이면 — 아무것도 안 바꾸고 사용자에게 알릴 한 줄."""
-    kept = [d for d, v, _ in plan if v == SUB_KEEP]
+    kept = [d for d, e, why, host in plan if e == SUB_KEEP]
     return "\n".join([
         "[이슈 추적기] %s 는 닫지 않았습니다(아무것도 안 바꿈). 사용자에게 아래 한 줄을 그대로 알리세요." % it["code"],
         "[이슈] %s 「%s」 안 닫았습니다 · %s 아직 하는 중 · 닫으려면 「같이 끝내」·「떼어 내」"
-        % (short_code(it["code"]), it["title"], " · ".join(_named(d) for d in kept))])
+        % (it["code"], it["title"], _capped(kept, _named))])
 
 
 def closed_line(it, closed, detached, st):
-    """가른 결과 한 줄(만들 때처럼 한 줄 알림 · 원님 결정 「만들고 나서 한 줄로 알리는걸로」)."""
-    parts = ["[이슈] %s 「%s」 %s" % (short_code(it["code"]), it["title"], st)]
+    """가른 결과 한 줄(만들 때처럼 한 줄 알림 · 2026-12-02 결정 「만들고 나서 한 줄로 알리는걸로」).
+    closed = [(맨 위로 같이 끝낸 일, 그 아래 같이 끝낸 일들)] · detached = [(떼어 낸 일, 함께 간 아래 일 수)] — 번호는 목록과 같은 전체 번호,
+    출처 표시는 목록과 같은 함수(detached_from · derived_text)로 쓴다."""
+    parts = ["[이슈] %s 「%s」 %s" % (it["code"], it["title"], st)]
     if closed:
-        parts.append("같이 %s %d(%s)" % ("끝냄" if st == ST_DONE else "취소", len(closed), " · ".join(short_code(d["code"]) for d in closed)))
+        parts.append("같이 %s %d(%s)" % ("끝냄" if st == ST_DONE else "취소", sum(1 + len(b) for _, b in closed),
+                                        " · ".join(_bundle_text(d, b, full=False) for d, b in closed)))
     if detached:
-        parts.append("떼어 냄 %d(%s → 맨 위 이슈 「(%s)」)" % (len(detached), " · ".join(short_code(d["code"]) for d in detached),
-                                                       derived_text(short_code(it["code"]))))
+        marks = [derived_text(detached_from(d)) for d, _ in detached]
+        names = ["%s%s" % (d["code"], "(아래 %d개 함께)" % n if n else "") for d, n in detached]
+        if len(set(marks)) == 1:
+            parts.append("떼어 냄 %d(%s → 맨 위 이슈 「(%s)」)" % (len(detached), " · ".join(names), marks[0]))
+        else:
+            parts.append("떼어 냄 %d(%s)" % (len(detached), " · ".join("%s → 맨 위 이슈 「(%s)」" % nm for nm in zip(names, marks))))
     parts.append("되돌리려면 「다시 열어」")
     return " · ".join(parts)
 
 
+def _ok_hold(h):
+    return (isinstance(h, dict) and (h.get("until") is None or h.get("until") == "parent" or _ok_date(h.get("until")))
+            and all(h.get(k) is None or _ok_time(h[k]) for k in ("t", "sat")))
+
+
+def _reopen_closed_with(db, it):
+    """부모를 다시 열 때 — 그 닫기에서 같이 끝낸 일을 닫기 전 상태로 되살린다(보류였으면 보류 · 기다리던 것 그대로).
+    그 뒤에 따로 다시 열었거나 다시 끝낸 일(끝낸 날이 다름)은 건드리지 않는다. → 되살린 일들."""
+    cw = it.pop("cw", None)
+    if not isinstance(cw, dict) or not isinstance(cw.get("items"), list):
+        return []
+    back = []
+    for r in cw["items"]:
+        x = db["issues"].get(str(r.get("n"))) if isinstance(r, dict) else None
+        if not isinstance(x, dict) or x.get("st") not in CLOSED or x.get("end") != cw.get("t"):
+            continue
+        st = r.get("st") if r.get("st") in (ST_RUN, ST_HOLD) else ST_RUN
+        x["st"] = st
+        x.pop("end", None)
+        if st == ST_HOLD and _ok_hold(r.get("hold")):
+            x["hold"] = dict(r["hold"])
+        else:
+            x.pop("hold", None)
+        back.append(x)
+    return back
+
+
 def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, until=None, report=None):
-    """→ (이슈, 바뀐 것 목록). 살아 있는 하위가 있는 이슈를 끝내면 하위마다 가른다(sort_one · 원님 확정 2026-12-02):
+    """→ (이슈, 바뀐 것 목록). 열린 일이 아래에 있는 이슈를 끝내면 일마다 가른다(_close_plan · 2026-12-02 결정):
     subs 없음 = 가르기 표(NeedsDecision sort) · 하나라도 keep = 부모 안 닫음(NeedsDecision keep) · 하나라도 ask = 물음 한 줄
-    (NeedsDecision ask) — 셋 다 아무것도 안 바꾼다. 다 갈리면 한꺼번에 처리한다. report(사전)를 주면 알릴 한 줄(line)과
-    같이 끝낸·떼어 낸 하위 번호(closed · detached)를 적어 준다."""
+    (NeedsDecision ask) — 셋 다 아무것도 안 바꾼다. 다 갈리면 한꺼번에 처리하고, 같이 끝낸 일과 그 전 상태를 부모에 적어 둔다(cw ·
+    부모를 다시 열면 되살림). report(사전)를 주면 알릴 한 줄(line)과 같이 끝낸·떼어 낸 일 번호(closed · detached)를 적어 준다."""
     it = _need(db, ref)
     stamp = iso(at)
     changes, sorted_out = [], None
@@ -1270,37 +1401,47 @@ def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, 
     if new_st in CLOSED and it["st"] not in CLOSED:
         live = _live_tops(db, it["n"])
         if live:
-            plan = _close_plan(db, it, live, subs, at)
-            out = parent_outcome(v for _, v, _ in plan)
+            plan = _close_plan(db, it, subs, at)
+            effs = [e for _, e, _, _ in plan]
+            out = parent_outcome(effs)
             cli = bool(report is not None and report.get("cli"))
             if subs is None:
                 raise NeedsDecision(it, live, sort_sheet_text(db, it, plan, at, cli), "sort", plan)
             if out == SUB_KEEP:
                 raise NeedsDecision(it, live, keep_text(it, plan), "keep", plan)
             if out == SUB_ASK:
-                raise NeedsDecision(it, live, ask_text(it, plan, cli), "ask", plan)
-            closed, detached = [], []
-            for d, v, _ in plan:
-                if v == SUB_CLOSE:
-                    for x in [d] + _subtree(db, d["n"]):
-                        if x["st"] not in CLOSED:
-                            x["st"], x["end"] = new_st, stamp       # 끝낸 날은 end — 손댄 날(t1)은 옮기지 않는다
-                            x.pop("hold", None)
-                    closed.append(d)
-                else:
+                raise NeedsDecision(it, live, ask_text(db, it, plan, cli), "ask", plan)
+            it.pop("cw", None)                              # 여기부터 바꾼다(물음·표·안 닫음은 위에서 이미 돌아감)
+            kids = _kids_of(plan)
+            effs_n = {d["n"]: e for d, e, _, _ in plan}
+            closes = _bundles(plan, kids, (SUB_CLOSE,))
+            cw, detached = [], []
+            for d, e, why, host in plan:
+                if e == SUB_CLOSE:
+                    rec_ = {"n": d["n"], "st": d["st"]}
+                    if isinstance(d.get("hold"), dict):
+                        rec_["hold"] = dict(d["hold"])
+                    cw.append(rec_)
+                    d["st"], d["end"] = new_st, stamp       # 끝낸 날은 end — 손댄 날(t1)은 옮기지 않는다
+                    d.pop("hold", None)
+                elif e == SUB_DETACH:
                     _detach(db, d, at)
-                    detached.append(d)
-            if closed:
-                changes.append("하위 %d개 같이 %s" % (len(closed), new_st))
+                    detached.append((d, len(_below(kids, d, effs_n, (EFF_TRAVEL,)))))
+            if cw:
+                it["cw"] = {"t": stamp, "items": cw}
+                changes.append("하위 %d개 같이 %s" % (len(cw), new_st))
             if detached:
-                changes.append("하위 떼어 냄: " + ", ".join(d["code"] for d in detached))
-            sorted_out = (closed, detached)
+                changes.append("하위 떼어 냄: " + ", ".join(d["code"] for d, _ in detached))
+            sorted_out = (closes, detached)
+        else:
+            it.pop("cw", None)
     if title not in (None, ""):
         t = clean_title(title)
         if t and t != it["title"]:
             it["title"] = t
             changes.append("제목")
     if new_st and new_st != it["st"]:
+        reopening = it["st"] in CLOSED and new_st not in CLOSED
         it["st"] = new_st
         if new_st in CLOSED:
             it["end"] = stamp
@@ -1312,6 +1453,10 @@ def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, 
             else:
                 it.pop("hold", None)
         changes.append(new_st)
+        if reopening:
+            back = _reopen_closed_with(db, it)
+            if back:
+                changes.append("같이 끝냈던 하위 %d개 되살림(%s)" % (len(back), _capped(back, lambda x: "%s %s" % (x["code"], x["st"]))))
     elif until and it["st"] == ST_HOLD:
         it["hold"] = {"until": until, "t": stamp}
         changes.append("기다릴 날 " + until)
@@ -1323,9 +1468,10 @@ def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, 
     if was_open or it["st"] not in CLOSED:   # 열려 있던(또는 다시 연) 서브를 다룸 = 위 메인도 다룸. 끝난 서브 제목만 고친 것은 아님
         _touch_above(ups, stamp)
     if sorted_out is not None and report is not None:      # 한 줄 알림은 맨 끝에(같은 부름에서 제목을 고쳤으면 새 제목)
-        closed, detached = sorted_out
-        report.update({"line": closed_line(it, closed, detached, new_st),
-                       "closed": [d["code"] for d in closed], "detached": [d["code"] for d in detached]})
+        closes, detached = sorted_out
+        report.update({"line": closed_line(it, closes, detached, new_st),
+                       "closed": [x["code"] for d, b in closes for x in [d] + b],
+                       "detached": [d["code"] for d, _ in detached]})
     return it, changes
 
 
@@ -1568,16 +1714,18 @@ def _from(it):
     return " (%s)" % derived_text(f) if f else ""
 
 
-def _line(it, depth, st, width=44, title_min=24):
-    """한 줄: 들여쓰기 + 이름 + 제목. 길면 제목만 자른다 — 이름(ISS-YYMMDD-코드명은 46자까지)은 자르지 않고, 제목은 적어도
-    title_min 자는 남긴다(긴 이름 때문에 제목이 안 보이지 않게)."""
+def _line(it, depth, st, width=44, title_min=24, title_min_marked=12):
+    """한 줄: 들여쓰기 + 이름 + 제목 + 출처 표시. 길면 제목만 자른다 — 이름(ISS-YYMMDD-코드명은 46자까지)과 출처 표시
+    「(X에서 파생)」는 자르지 않는다(창과 같이 표시를 지킨다 · 반증 2026-12-02 ㉯). 제목은 적어도 title_min 자(표시가 있으면
+    title_min_marked 자)는 남긴다. 그래서 표시가 긴 줄은 폭을 넘을 수 있다."""
     pad = "  " * depth + ("└ " if depth else "")
     lead = "%s%-6s " % (pad, it["code"])
-    body = "%s%s" % (it["title"], _from(it))
-    room = max(width + 20 - len(lead), title_min)
-    if len(body) > room:
-        body = body[:room - 1] + "…"
-    return "%s%s  [%s]" % (lead, body, _label(st))
+    mark = _from(it)
+    title = it["title"]
+    room = max(width + 20 - len(lead) - len(mark), title_min_marked if mark else title_min)
+    if len(title) > room:
+        title = title[:room - 1] + "…"
+    return "%s%s%s  [%s]" % (lead, title, mark, _label(st))
 
 
 START_HINT = ("아직 이슈가 없습니다. Claude 에게 「이슈로 만들어」라고 하거나 /issue-tracker:new <제목> 으로 만드세요.")
@@ -1795,9 +1943,11 @@ def guide_text(status_mode="tell", tools="mcp"):
         "4. 부모 이슈를 끝낼 때 열린 하위가 있으면(도구가 알려 준다) 사용자에게 바로 묻지 않는다. 하위마다 먼저 가른다: "
         "같이 끝냄(close: 닫는 말이 그 하위까지 덮음 · 부모를 위한 일이라 부모 결과로 끝남 · 이미 해결) / 떼어 냄(detach: 사용자가 계속 "
         "원하는 별개 결과물이 남음 · 맨 위 이슈로 남고 「(부모에서 파생)」이 붙음) / 부모 안 닫음(keep: 지금 하는 부모 일의 남은 부분). "
+        "%s. 서브 아래 일(엑스트라)도 번호로 가를 수 있고, 사용자가 만든 일은 그 번호에 close 가 있어야 닫힌다. "
         "판단이 안 서는 하위는 빼면 도구가 기본값을 쓴다(Claude 가 만든 하위이면서 보류였거나 하루 넘음 = 같이 끝냄 · 사용자가 「나중에」로 남긴 "
         "서브 = 떼어 냄 · 그 밖 = 사용자에게 물음). %s 로 준다. 애매한 것이 남으면 도구가 주는 물음 한 줄을 사용자에게 닫기 한 번에 한 번만 "
-        "묻고, 답을 받은 뒤 닫는다. 처리하면 도구가 주는 한 줄을 그대로 알린다." % close,
+        "묻고, 답을 받은 뒤 닫는다. 처리하면 도구가 주는 한 줄을 그대로 알린다. 되돌리라고 하면 부모를 다시 연다(같이 끝낸 일도 되살아난다)."
+        % (NO_BASELESS_CLOSE, close),
         "5. 끝난 이슈를 다시 하게 되면 진행으로 되돌린다. 이슈 일과 상관없는 질문에는 이 규칙을 말하지 않는다.",
     ])
 

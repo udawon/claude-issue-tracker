@@ -319,7 +319,8 @@ class States(unittest.TestCase):
         ic.update_issue(db, "A-1", T(11), title="끝난 서브 이름만")             # 끝난 서브 고치기 → 위는 그대로
         self.assertTrue(ic.find(db, "A")["t1"].startswith("2026-11-10"))
         self.assertEqual(self.state(db, "A", T(17))["state"], "진행")             # 마지막으로 다룬 10일 + 7일
-        ic.update_issue(db, "A", T(12), status=ic.ST_DONE, subs="close")
+        ic.update_issue(db, "A", T(12), status=ic.ST_DONE, subs={"A-2": "close", "A-2-1": "close"})   # 엑스트라(만든 사람 모름)는
+        #                                                                       그 번호에 close 가 있어야 닫힌다(2026-12-02 반증 ㉮)
         ic.update_issue(db, "A-2-1", T(14), status=ic.ST_RUN)                  # 끝난 메인 밑 엑스트라를 다시 열어도
         for code in ("A", "A-2"):                                              # 끝난 위 이슈는 안 옮긴다
             self.assertTrue(ic.find(db, code)["t1"].startswith("2026-11-10"), code)
@@ -422,8 +423,18 @@ class WindowData(unittest.TestCase):
         self.assertIn("뿌리", ic.text_view(db, T(2)))
         with self.assertRaises(ic.NeedsDecision):
             ic.update_issue(db, "A", T(3), status=ic.ST_DONE)
-        ic.update_issue(db, "A", T(3), status=ic.ST_DONE, subs="close")
+        with self.assertRaises(ic.NeedsDecision) as cm:                      # 「전부」여도 서브 아래 일(만든 사람 모름)은 묻는다
+            ic.update_issue(db, "A", T(3), status=ic.ST_DONE, subs="close")
+        self.assertLess(len(str(cm.exception)), 20000)                       # 이름은 묶음마다 30개까지 · 나머지는 「외 N개」
+        self.assertIn("(아래 1498개 포함: ", str(cm.exception))                # 깊이 1 묶음(깊이 0 은 「전부」로 같이 끝냄)
+        self.assertIn("외 %d개" % (1498 - 30), str(cm.exception))
+        everyone = {it["code"]: "close" for it in db["issues"].values() if it["code"] != "A"}
+        rep = {}
+        ic.update_issue(db, "A", T(3), status=ic.ST_DONE, subs=everyone, report=rep)
         self.assertEqual(ic.tree_json(db, T(3))["finished_trees"][0]["size"], 1501)
+        self.assertIn("같이 끝냄 1500(", rep["line"])
+        ic.update_issue(db, "A", T(4), status=ic.ST_RUN)                       # 다시 열면 1500개가 다 되살아난다(되부르기 없이)
+        self.assertEqual(sum(1 for it in db["issues"].values() if it["st"] == ic.ST_RUN), 1501)
 
     def test_hold_reason_is_given_to_window(self):
         db = fresh()
