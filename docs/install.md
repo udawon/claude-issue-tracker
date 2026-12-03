@@ -19,6 +19,8 @@ Claude Code 에 일을 맡기면 Claude 가 알아서 이슈로 적어 둡니다
 
 ## 준비물
 
+윈도우를 쓰는 분은 아래 「윈도우에서 쓰기」의 준비물을 봅니다. 이 절은 맥 기준입니다.
+
 터미널에서 한 줄씩 입력해 숫자가 나오는지 봅니다.
 
 ```
@@ -89,6 +91,64 @@ PM 폴더에서는 이 도구가 일부러 아무것도 띄우지 않으므로 �
    예: `[이슈] 새 메인 ISS-261201-quarter-report 「분기 보고서 작성」 · 아니면 「지워」·「○○ 밑으로」`
    Claude 가 번호 끝의 영어 이름을 조금 다르게 지을 수 있습니다. 한 줄이 안 나오면 「이슈로 만들어 줘」라고 해 봅니다.
 
+## 윈도우에서 쓰기
+
+윈도우에서는 아직 실제로 써 본 적이 없습니다(2026-12-03). 아래는 코드와 Claude Code 공식 문서를 보고 적었고,
+맥에서 윈도우의 문자 코드·파일 잠금·셸을 흉내 내 시험했습니다. 처음 쓰는 분은 막히는 곳이 있으면 그 화면 글을 이 저장소의 Issues 에 올려 주십시오(글 속에 내 이름·폴더 경로가 있으면 지우고).
+
+터미널 `claude` 와 Claude 데스크톱 앱의 **Code 화면**에서 씁니다. 앱의 일반 대화에서는 맥과 같이 돌지 않습니다(그 화면에는 플러그인 훅과 이 컴퓨터의 도구가 붙지 않음).
+
+### 준비물 (윈도우)
+
+PowerShell 을 열고 한 줄씩 입력해 숫자가 나오는지 봅니다.
+
+```
+claude --version
+```
+```
+git --version
+```
+```
+python3 --version
+```
+
+- `git` 이 안 나오면 Git for Windows(https://git-scm.com/downloads/win)를 설치합니다. 장터를 받을 때 git 이 필요하고, 같이 깔리는 Git Bash 로 Claude Code 가 이 플러그인의 훅을 돌립니다.
+- `python3` 는 3.9 이상이어야 합니다. 숫자가 안 나오거나 Microsoft Store 가 열리면 python.org 의 **Python install manager** 로 파이썬을 설치합니다. 이 방법으로 설치하면 `python3` 이름이 함께 생깁니다(파이썬 공식 문서).
+- 설치한 뒤에는 PowerShell 을 닫았다 새로 열고 `python3 --version` 을 다시 입력합니다. 숫자가 나와야 이 플러그인이 돕니다(훅과 도구가 `python3` 이름으로 뜹니다).
+
+### 설치 (두 줄 · 윈도우)
+
+PowerShell 에서 한 줄씩 입력합니다. 맥과 같은 두 줄입니다.
+
+```
+claude plugin marketplace add udawon/claude-issue-tracker
+```
+```
+claude plugin install issue-tracker@claude-issue-tracker --scope user
+```
+
+확인은 위 「2단계: 확인」과 같습니다. `cd 폴더 경로` 대신 PowerShell 에서 `cd C:\work\보고서` 처럼 들어갑니다.
+
+### 윈도우에서 되는 것과 안 되는 것
+
+| 기능 | 윈도우(터미널 `claude` · 앱 Code 화면) |
+|---|---|
+| 맡긴 일을 알아서 이슈로 만들기 · 답 끝 한 줄 알림 | 됩니다 |
+| 켜짐 안내 · 오래 손대지 않은 일 알림(첫 화면) | 됩니다 |
+| `/issue-tracker:issues` · `/issue-tracker:new` · `/issue-tracker:connect` | 됩니다 |
+| 새 판 알림 · `/issue-tracker:update` | 됩니다 |
+| 예약 칸 기록(세션 예약 · 타이머 · PowerShell 의 `Start-Sleep` 타이머) | 기록은 됩니다. 볼 곳인 이슈 창이 아직 없습니다 |
+| 이슈 창 | 준비 중입니다. 처음 한 번 첫 화면에 「이슈 창은 맥에서만 뜹니다」 안내가 나오고, 이슈는 `/issue-tracker:issues` 로 봅니다 |
+| 이슈 도구의 승인 창 | 윈도우에서는 이슈 도구를 쓸 때마다 승인 창이 뜹니다. 승인을 누르면 그대로 씁니다(아래) |
+
+「됩니다」는 맥에서 윈도우를 흉내 낸 시험을 통과했다는 뜻입니다. 윈도우 실물에서 본 것은 아직 없습니다.
+
+승인 창 이야기: 맥은 이 플러그인을 띄운 Claude Code 의 명령줄을 읽어, 이름이 같은 다른 도구가 끼어들지 않았는지 본 뒤에 승인 창 없이 씁니다.
+윈도우에서는 그 명령줄을 읽지 못해 평소처럼 승인 창을 띄우고, 세션을 열 때마다 「claude 명령줄을 읽지 못해」로 시작하는 한 줄이 보입니다.
+이 한 줄을 없애려면 `ISSUE_TRACKER_AUTOALLOW` 를 `0` 으로 둡니다(`~/.claude/settings.json` 의 `"env"` 칸에 `"ISSUE_TRACKER_AUTOALLOW": "0"` · 윈도우에서 `~` 는 `C:\Users\내 이름` 입니다).
+
+Git Bash 를 찾지 못하는 컴퓨터에서는 Claude Code 가 훅을 PowerShell 로 돌립니다. 이 플러그인의 훅 명령은 PowerShell 에서도 읽히는 꼴로 적었지만, PowerShell 로 돌려 본 적은 없습니다. 되도록 Git for Windows 를 설치해 둡니다.
+
 ## 쓰는 법
 
 | 이렇게 말하면 | 이렇게 됩니다 |
@@ -134,7 +194,7 @@ PM 폴더에서는 이 도구가 일부러 아무것도 띄우지 않으므로 �
 - Claude 데스크톱 앱의 **Code 화면**에서도 같습니다. 같은 플러그인과 같은 기록을 쓰고, 창은 Code 화면에서 말을 건 폴더도 따라갑니다. 다만 Code 화면에서 창이 뜨는 것은 아직 직접 확인하지 못했습니다.
 - 창을 띄우는 동안 Claude Code 가 기다리지 않습니다. 창이 몇 초 늦게 떠도 바로 일하면 됩니다.
 - PM 폴더(pmcc-core)에서도 창은 뜹니다. 첫 화면 알림은 그대로 띄우지 않습니다.
-- 윈도우·리눅스에서는 창이 뜨지 않습니다. 처음 한 번 첫 화면에 「이슈 창은 맥에서만 뜹니다」 안내가 나오고, 이슈는 `/issue-tracker:issues` 로 봅니다.
+- 윈도우·리눅스에서는 창이 뜨지 않습니다(윈도우 창은 준비 중). 처음 한 번 첫 화면에 「이슈 창은 맥에서만 뜹니다」 안내가 나오고, 이슈는 `/issue-tracker:issues` 로 봅니다.
 - 창이 뜨지 않으면 Finder 에서 `~/.claude/plugins/data/` 안 `issue-tracker` 로 시작하는 폴더의 `window/issue_window.log` 를 엽니다. 까닭을 모르겠으면 그 내용을 이 저장소의 Issues 에 올려 주십시오(폴더 경로는 지우고).
 
 `ISSUE_TRACKER_WINDOW=0` 을 두는 법: 터미널에서 `claude` 를 여는 분은 `~/.zshrc` 맨 끝에 `export ISSUE_TRACKER_WINDOW=0` 한 줄을 넣고 터미널을 새로 엽니다.

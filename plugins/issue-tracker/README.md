@@ -243,7 +243,7 @@ Claude Code 에 **일을 맡기면 Claude 가 알아서 이슈로 만들고** �
 
 ## 설치
 
-필요한 것: `python3` 3.9 이상(맥 기본 `/usr/bin/python3` 로 됨). 바깥 설치는 없습니다.
+필요한 것: `python3` 3.9 이상(맥 기본 `/usr/bin/python3` 로 됨 · 윈도우는 `python3` 이름으로 뜨는 파이썬과 Git for Windows · 저장소 `docs/install.md` 「윈도우에서 쓰기」). 바깥 설치는 없습니다.
 네트워크는 세 경우에만 씁니다. GitHub 이슈를 연결한 폴더에서 gh 로 읽을 때, 새 판 확인(그 사람 달력으로 하루 한 번과 `/issue-tracker:update` · 원본 저장소의 판 번호·바뀐 점 파일 둘만 읽음), 그리고 새 판을 받을 때(Claude Code 의 `claude plugin` 명령이 장터 저장소를 받음). 새 판 쪽 둘은 `ISSUE_TRACKER_UPDATE_CHECK=0` 이면 하지 않습니다(아래 「새 판 알림」).
 
 **이번 세션에만 켜 보기** (확인함 · Claude Code 2.1.322)
@@ -439,6 +439,7 @@ claude 는 위로 세 단계까지만 찾습니다(실제로는 「claude, 셸, 
 | 이슈 창 바닥줄 아래 상태 뜻 한 줄(「진행 = 7일 안에 손댐 · 보류는 기다릴 날짜·조건이 적힌 것만」 · 풍선에 잊힘 날수) · 맨 위로 떼어 낸 메인 줄의 「(옛 부모에서 파생)」 · 모르면 「(파생)」(Mindshare `origin_parent_id` · 이 추적기 기록은 목록 글과 같은 옛 부모 · 다시 이은 일·서브 줄은 없음 · 옛 장부에 그 칸이 없어도 읽음) · 3층보다 깊은 줄도 그림 · 340 폭에서 「에서 파생)」이 잘리지 않음(꼬리는 줄지 않고 옛 부모 이름만 말줄임 · 같은 줄 코드명이 먼저 줆 · 이름이 긴 장부의 잊힌 줄은 표시를 셋째 줄로) | chk_name_rows `DetachedMark` · `StateLegend` · chk_connect `MindshareDetached` |
 | 파생 표시 문구: 늘 「(옛 부모에서 파생)」 · 받침으로 조사를 고르는 코드 없음 · 글 화면 세 곳(보기 · Claude 목록 · 열린 이슈 줄)과 창이 같은 답(파이썬과 창 JavaScript 두 벌을 한 표 · 표 밖 이름 수백 개로 맞대 봄) · 닫기 고르기 안내와 처음 안내에 「파생」으로 보인다고 적음 | chk_naming `DerivedWording` · chk_name_rows `DerivedWording` · chk_core `DetachedMarker` |
 | 네트워크 모듈은 update_check.py 한 곳 · 윈도우를 막는 꼴(셸·python3 이름·맥 전용 명령) 없음 · 판을 올리면 바뀐 점 절도 · /issue-tracker:update 는 사용자 전용 | chk_update `Rules` · chk_entry `test_no_outside_imports` |
+| 윈도우(2026-12-03 · 맥에서 흉내 · 실기 확인 전): 훅 명령은 python3 와 「; exit 0」 만(sh · bash · PowerShell 이 모두 읽는 꼴 · 스크립트가 없어도 종료 0) · PreToolUse 는 실패해도 도구를 안 막음(onFailure continue) · PowerShell 도구도 예약 칸 훅에 닿음 · 훅 · 도구 서버 · 터미널 명령 · git 읽기가 cp949 지역 설정에서도 UTF-8 로 주고받음(도구 서버 줄 끝은 \n) · 글 모드 open · text=True 는 모두 encoding 을 줌 · fcntl 이 없으면 msvcrt 로 잠금 · 윈도우 바꿔 쓰기가 막히면 잠깐 뒤 다시(맥은 그대로) · 윈도우에서 os.kill 을 안 부름 · os.getuid 없어도 안 깨짐 · 프로세스 시작 시각과 훅을 띄운 claude.exe 찾기(kernel32 · 읽기만) · PowerShell Start-Sleep 타이머 · 앱 예약 파일의 윈도우 자리(짐작) · 창은 안내 한 줄 · GitHub 윈도우 자동 시험 파일 | chk_windows(윈도우에서만 도는 `RealWindows` 는 이 맥에서 건너뜀) |
 
 변이 시험: 방어를 한 곳씩 망가뜨린 사본에서 위 시험이 잡는지 봤습니다. 변이 대본은 이 저장소에 넣지 않았습니다.
 
@@ -675,7 +676,14 @@ python3 <이 폴더>/bin/issue-tracker export --json issues.json --js trees.js -
 - 폴더 장터(내 맥의 폴더를 장터로 등록)는 Claude Code 가 원본 폴더에서 돌립니다. 그래서 터미널 명령은 설치 자리로 기록 자리를 계산하지 못하고 가장 최근 기록을 찾습니다(훅·도구 서버는 Claude Code 값으로 맞음 · 실측).
 - 기록을 옮겨 올 때 원본을 남기므로, 두 설치(개발판·장터)를 번갈아 쓰면 두 기록이 따로 늘어납니다.
 - 조건이 채워진 보류는 그날부터 7일 동안 「진행」으로 보입니다(3판 규칙과 같음).
-- 윈도우에서는 파일 잠금 없이 돕니다(시험 안 함).
+- 윈도우에서는 잠금 파일의 첫 바이트를 msvcrt 로 잠급니다. 30초 안에 못 잠그면 그 쓰기를 하지 않습니다(맥은 기다림). 이 맥에서 가짜 msvcrt 로 「걸고 푸는지」만 봤고, 진짜 윈도우에서 두 프로세스가 서로 막히는지는 `RealWindows` 시험(윈도우 자동 시험)으로만 압니다.
+- **윈도우는 실물에서 써 본 적이 없습니다(2026-12-03).** 맥에서 윈도우의 문자 코드(cp949)·잠금·바꿔 쓰기·프로세스를 흉내 낸 시험(`chk_windows`)만 통과했습니다. 그 밖에 짐작으로 둔 것:
+  `python3` 이름(python.org 의 Python install manager 는 만들고, 옛 설치 파일은 안 만드는 것으로 앎 · 없으면 훅·도구가 아무 말 없이 안 돎) ·
+  Git Bash 가 없을 때 PowerShell 이 훅 명령을 돌리는 모습(PowerShell 로 돌려 본 적 없음 · 이 맥에 PowerShell 이 없음) ·
+  훅을 띄운 claude 의 프로세스 사슬(python ← py ← Git Bash 두 겹 ← claude.exe 로 짐작 · 8단계까지 거슬러 봄 · npm 판 claude 는 node.exe 라 못 찾고 「모름」) ·
+  앱 예약 파일 자리 · PowerShell 로 건 타이머의 모양(Start-Sleep 꼴로 짐작).
+- 윈도우에서는 이슈 도구를 쓸 때마다 승인 창이 뜨고, 세션을 열 때마다 「claude 명령줄을 읽지 못해」 한 줄이 보입니다(위 「윈도우 · 낯선 실행기」와 같은 까닭 · 프로세스 표로 찾은 claude 는 예약 칸에만 쓰고 자동 허용에는 쓰지 않음).
+- 윈도우의 맥 정기 작업 꼴(`schtasks` · `Register-ScheduledTask`)과 PowerShell 로 건 바깥 예약(예약 발송 명령)은 예약 칸이 알아보지 않습니다. 예약 칸은 PowerShell 에서 타이머만 봅니다.
 - 긴 대화·대화 요약(compact) 뒤에도 규칙을 계속 지키는지는 시험하지 않았습니다(대본은 2~8마디).
 - **이슈 창 「떠 있나」는 프로그램 이름과 명령줄로 봅니다.** 창 본체 파일 이름(`issue_window.js`)을 바꿔 띄운 창은 못 알아봐 하나 더 띄웁니다. 반대로 `osascript` 로 `issue_window.js` 라는 이름의 다른 대본을 돌리면 창이 떠 있는 것으로 봅니다. 다른 맥 사용자의 창은 보지 않습니다.
   PMCC 켜는 대본(f6d7422 판)은 자기 번호 파일만 보므로, 이 플러그인 창이 떠 있을 때 그 대본을 더블클릭하면 창이 둘이 됩니다.
@@ -696,7 +704,7 @@ python3 <이 폴더>/bin/issue-tracker export --json issues.json --js trees.js -
   - 공개 주소는 GitHub 쪽에서 몇 분 늦게 바뀔 수 있습니다. 로그인 없는 확인은 저장소가 공개일 때 됩니다(2026-12-02 공개 전에는 로그인 없이 404 · 공개 뒤에는 로그인 없이 읽힘 실측).
   - 데스크톱 앱에서 받는 순간 앱이 열린 세션의 플러그인을 다시 실으면(설치 목록이 바뀌면 다시 싣는 기록이 있음) 도구 답이 끊길 수 있습니다. 받기는 끝난 뒤라 다음 새 대화부터 새 판입니다(앱에서 실물로는 안 봄).
   - IDE 확장 패널(VS Code·Cursor 의 Claude 창 · 진입점 claude-vscode)은 터미널 길로 갑니다. 그 창이 훅의 사람 화면 글을 보여 주는지 못 봤습니다. 안 보이면 카드 없이 첫 말이 「답 아님」으로 접히고 다음 날 다시 접힙니다(해는 없음 · 이 맥에 그 창으로 연 세션 기록이 0건).
-  - 윈도우는 시험하지 않았습니다. 새 판 알림 코드는 표준 라이브러리만 쓰고 셸 문법·맥 전용 명령이 없지만(시험이 지킴), 훅 명령줄(`hooks.json`)의 `2>/dev/null || true` 는 원래부터 셸 꼴입니다.
+  - 윈도우 실물에서는 시험하지 않았습니다. 새 판 알림 코드는 표준 라이브러리만 쓰고 셸 문법·맥 전용 명령이 없고(시험이 지킴), 훅 명령줄(`hooks.json`)은 2026-12-03 부터 PowerShell 도 읽는 꼴(`; exit 0`)입니다. gh · claude 출력은 UTF-8 로 읽습니다.
 
 ## 시험 돌리기
 
@@ -705,6 +713,7 @@ python3 -m unittest discover -s <이 폴더>/checks -p "chk_*.py"
 ```
 
 이 폴더만 떼어 내도 돕니다(이웃 폴더를 읽지 않음). 파이썬 3.9 · 3.11 둘 다 확인했습니다.
+`chk_windows` 는 이 맥에서 윈도우를 흉내 냅니다(`LC_ALL=ko_KR.CP949` 로 띄운 파이썬 · 가짜 msvcrt · 가짜 kernel32 · `os.name` 바꿔치기). 그 안의 `RealWindows` 는 윈도우에서만 돕니다(저장소의 `.github/workflows/windows.yml`).
 `chk_window_body` 는 맥 기본 JavaScript(osascript)로 창 본체의 판단 덩어리를 화면 없이 돌립니다(맥이 아니면 건너뜀).
 **시험은 진짜 창을 띄우지 않습니다.** 시험 도우미(`checks/support.py`)가 덫 자리(`TRACKER_WINDOW_TRAP`)를 시험이 띄우는 모든 프로그램에 넣고(환경을 처음부터 새로 만들어 넘겨도),
 창 띄우기 두 곳(`lib/window_launch.py` 의 `spawn_detached` · `spawn_window`)은 그 값이 있으면 창·창 켜기를 띄우지 않고 덫 파일에 적습니다. 그 줄이 생긴 시험은 실패로 돌립니다.

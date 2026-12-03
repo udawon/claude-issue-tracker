@@ -21,6 +21,10 @@ claude plugin install issue-tracker@claude-issue-tracker --scope user
 이 저장소는 공개입니다. GitHub 계정이나 로그인 없이 위 두 줄로 설치합니다. 내 컴퓨터에 git 이 있어야 합니다. Claude Code 가 장터를 git 으로 받기 때문입니다(Claude Code 2.1.332 프로그램 안의 안내 글 「Git is required to install marketplaces.」 · 2026-12-02 확인). 맥에서 `git --version` 이 안 되면 `xcode-select --install` 로 설치합니다.
 설치 뒤 처음 여는 폴더에서는 「이 폴더를 믿는지」 묻는 창이 뜹니다. 기본 선택이 `No, exit` 라서 엔터만 누르면 꺼집니다. 아래 화살표(↓)로 `Yes, I trust this folder` 를 고른 뒤 엔터를 누릅니다.
 처음 설치하는 분은 [docs/install.md](docs/install.md) 를 따라 합니다. 준비물(git 포함)과 설치가 됐는지 확인하는 법이 있습니다.
+
+**윈도우**: 같은 두 줄로 설치합니다. 준비물은 Git for Windows 와 `python3` 이름으로 뜨는 파이썬 3.9 이상입니다(python.org 의 Python install manager 로 설치하면 그 이름이 생깁니다).
+터미널 `claude` 와 데스크톱 앱 Code 화면에서 이슈 만들기·알림·목록·예약 칸 기록·새 판 알림이 돌게 고쳤고, 이슈 창은 아직 맥에서만 뜹니다(윈도우 창은 준비 중).
+윈도우 실물에서는 아직 써 보지 않았습니다(맥에서 윈도우를 흉내 낸 시험만 통과). 자세한 것은 [docs/install.md](docs/install.md) 「윈도우에서 쓰기」.
 지울 때는 적어 둔 이슈를 남기는 `--keep-data` 를 붙입니다(빼면 이슈 기록까지 지워짐 · [docs/install.md](docs/install.md) 「지우기」).
 
 ## 들어 있는 것
@@ -55,3 +59,5 @@ python3 -m unittest discover -s plugins/issue-tracker/checks -p "chk_*.py"
 ```
 
 파이썬 3.9 과 3.11 에서 돌려 봤습니다. 바깥 설치는 필요 없습니다.
+윈도우 시험은 `.github/workflows/windows.yml` 에 있습니다(GitHub 의 윈도우 컴퓨터에서 파이썬 3.9 · 3.13 으로 윈도우 시험과 전체 시험을 돌림). 이 저장소에 올려야 돕니다.
+맥 전용 시험(창 본체 · `/bin/sh` 를 쓰는 시험 등)이 많아, 처음 돌리면 전체 시험에서 실패가 나올 수 있습니다.
