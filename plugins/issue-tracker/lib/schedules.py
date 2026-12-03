@@ -61,6 +61,8 @@ CHECK_AFTER_HOURS = 0                    # 바깥 예약: 걸 시각이 지나�
 TITLE_MAX = 36
 KIND_LABEL = {"session": "세션 예약", "cloud": "클라우드 예약", "desktop": "앱 예약", "outside": "바깥 예약", "mac": "맥 정기 작업",
               "timer": "타이머"}
+TIMER_MAX_SECS = 365 * 86400             # 타이머로 볼 가장 긴 기다림(1년) · 그 위는 타이머가 아니다. 상한이 없을 때 울릴 시각 계산(timedelta)이
+                                         # OverflowError 로 터져 훅이 기록을 잃었다(반증 2026-12-03 R4 · sleep 99999999999999)
 TIMER_MIN_SECS = 60                      # 타이머로 볼 가장 짧은 기다림(사람이 「N분 뒤」로 시키는 가장 작은 단위 · 이 맥 10/07~12/01 실측: 기다리기만 하는 백그라운드 sleep 은 짧아도 90초)
 TIMER_GRACE = 5                          # 울릴 시각 앞뒤 몇 초까지 「울림」으로 보나(훅 시각이 sleep 시작보다 늦다 · 걸린 시간 실측 0.7초)
 TIMER_REARM_MIN = 15 * 60                # 울린 뒤 이 안에 명령 속 같은 알릴 글·같은 길이로 다시 걸면 한 줄로 잇는다(실측 최대 12분 · 타이머 길이와 상관없이 15분)
@@ -866,7 +868,7 @@ def timer_secs(cmd):
                 return None
         elif head not in TIMER_TELL:
             return None                   # 반복문(while·until·for·do·done) · 빌드·확인 명령 · 파이프 받는 쪽 등
-    return total if seen and total >= TIMER_MIN_SECS else None
+    return total if seen and TIMER_MIN_SECS <= total <= TIMER_MAX_SECS else None
 
 
 _TELL_NOTE = re.compile(r"display\s+(?:notification|dialog|alert)\s+\"([^\"]*)\"")
@@ -895,9 +897,12 @@ def tell_text(cmd, whole=False):
     return _tell_finish(bits, whole)
 
 
-def _tell_finish(bits, whole):
-    """알릴 글 조각들 → 한 줄(짧거나 때만 담으면 빈 글 · whole 이면 가리기·자르기 전 글 전체). Bash · PowerShell 이 같이 쓴다."""
-    text = re.sub(r"\$\([^)]*\)|\\[abfnrtv]|%[sdif]", " ", " ".join(bits))
+def _tell_finish(bits, whole, ps=False):
+    """알릴 글 조각들 → 한 줄(짧거나 때만 담으면 빈 글 · whole 이면 가리기·자르기 전 글 전체). Bash · PowerShell 이 같이 쓴다.
+    Bash 는 echo·printf 의 \\n 같은 이스케이프와 %s 같은 서식 자리를 지운다. PowerShell 은 역슬래시가 글자(윈도우 경로)라 그대로 둔다
+    (반증 2026-12-03 R4: 「C:\\new\\table」 이 「C: ew able」 로 상했다 · PowerShell 이스케이프는 백틱이고 그 꼴은 이미 거른다)."""
+    joined = " ".join(bits)
+    text = joined if ps else re.sub(r"\$\([^)]*\)|\\[abfnrtv]|%[sdif]", " ", joined)
     t = clean_title(text)
     core = re.sub(r"[\W_]+", "", t)
     if len(core) < 4 or t.lower().strip(" .!") in _TELL_PLAIN:
@@ -945,9 +950,27 @@ def _ps_statements(cmd):
     return [x for x in out if x[0]]
 
 
+def _ps_strip_comment(stmt):
+    """PowerShell 주석을 뗀다: 따옴표 밖에서 낱말 첫머리(문장 처음 · 빈칸 뒤)의 # 부터 끝까지. 낱말 안의 #(회의#3)은 글자다
+    (반증 2026-12-03 R4: shlex 는 낱말 안 # 부터 주석으로 봐 「회의#3 시작」 제목이 비었다). 문장 나누기(_ps_statements)는 그대로라
+    주석 안 따옴표로 다음 줄을 가리는 꼴(주석 속임)은 예전처럼 한 문장으로 남는다(한계 · Bash 해석과 같은 원래 꼴)."""
+    q = None
+    for i, ch in enumerate(stmt):
+        if q:
+            if ch == q:
+                q = None
+            continue
+        if ch in "'\"":
+            q = ch
+        elif ch == "#" and (i == 0 or stmt[i - 1].isspace()):
+            return stmt[:i]
+    return stmt
+
+
 def _ps_words(stmt):
-    lex = shlex.shlex(stmt, posix=True)
+    lex = shlex.shlex(_ps_strip_comment(stmt), posix=True)
     lex.whitespace_split = True
+    lex.commenters = ""                   # 주석은 위에서 낱말 첫머리 # 만 뗐다
     lex.escape = ""                       # 역슬래시는 글자(윈도우 경로) · PowerShell 의 이스케이프는 백틱(위에서 거름)
     try:
         return list(lex)
@@ -1023,7 +1046,7 @@ def timer_secs_ps(cmd):
             seen = True
         elif head != "beep" and head not in PS_TELL:
             return None
-    return total if seen and total >= TIMER_MIN_SECS else None
+    return total if seen and TIMER_MIN_SECS <= total <= TIMER_MAX_SECS else None
 
 
 def tell_text_ps(cmd, whole=False):
@@ -1048,7 +1071,7 @@ def tell_text_ps(cmd, whole=False):
             words.append(a)
             k += 1
         bits.append(" ".join(words))
-    return _tell_finish(bits, whole)
+    return _tell_finish(bits, whole, ps=True)
 
 
 def _tell(payload, whole=False):

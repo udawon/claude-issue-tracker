@@ -89,7 +89,7 @@ class _Base(unittest.TestCase):
     def close(self, n, force=False, key=None, env=None):
         args = [PY, "-I", "-B", FEED, "--close-tab", self.key(n) if key is None else key, "--state", self.state, "--data", self.data,
                 "--today", T] + (["--force"] if force else [])
-        r = subprocess.run(args, capture_output=True, text=True, timeout=30, env=env)
+        r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", timeout=30, env=env)
         return r.returncode, (json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None), r.stderr
 
     def read(self, path):
@@ -115,7 +115,7 @@ class FeedCloseTab(_Base):
         self.assertEqual(self.read(os.path.join(self.data, follow.FOLLOW_NAME)), follow0)         # 훅이 쓰는 신호도 그대로
         with open(os.path.join(self.state, feed.CLOSED_NAME), encoding="utf-8") as fh:
             self.assertEqual(list(json.load(fh)["closed"]), [self.key("quiet")])
-        self.assertEqual(oct(os.stat(os.path.join(self.state, feed.CLOSED_NAME)).st_mode & 0o777), "0o600")
+        support.assert_mode(self, os.path.join(self.state, feed.CLOSED_NAME), 0o600)
 
     def test_a_tab_with_open_issues_is_not_closed_until_confirmed(self):
         self.say("app"), self.say("other")
@@ -186,7 +186,7 @@ class FeedCloseTab(_Base):
         for bad in ("../x", "abc def", ""):
             rc, _out, _err = self.close("app", key=bad)
             self.assertEqual(rc, 2, bad)
-        r = subprocess.run([PY, "-I", "-B", FEED, "--close-tab", self.key("app")], capture_output=True, text=True, timeout=30)
+        r = subprocess.run([PY, "-I", "-B", FEED, "--close-tab", self.key("app")], capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(r.returncode, 2)                                 # --state 없음
         self.assertFalse(os.path.exists(self.state))
 
@@ -271,6 +271,7 @@ class CountingFailureAsks(_Base):
         self.asks_unknown("projmd")
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "관리자 권한이면 권한 0 파일도 읽힌다")
+    @support.posix_only("chmod 로 파일·폴더 읽기를 막을 수 없다(윈도우의 chmod 는 읽기 전용 표시만 바꾼다)")
     def test_an_unreadable_md_file_or_folder_asks(self):
         self.say("projmd"), self.say("other")
         d = os.path.join(self.dirs["projmd"], "issues")
@@ -283,6 +284,7 @@ class CountingFailureAsks(_Base):
         os.chmod(d, 0)
         self.asks_unknown("projmd")
 
+    @support.posix_only("가짜 gh 는 #!/bin/sh 대본이다(윈도우는 확장자 없는 대본을 못 띄움 · 러너의 진짜 gh 가 불리면 안 됨)")
     def test_github_failures_ask(self):
         self.github_folder()
         cases = {"gh 실패(로그인 풀림 흉내)": "echo 'HTTP 401: Bad credentials' >&2; exit 1",
@@ -297,6 +299,7 @@ class CountingFailureAsks(_Base):
         with self.subTest(case="gh 없음"):
             self.asks_unknown("ghp", env=dict(os.environ, PATH=empty))
 
+    @support.posix_only("가짜 gh 는 #!/bin/sh 대본이다(윈도우는 확장자 없는 대본을 못 띄움 · 러너의 진짜 gh 가 불리면 안 됨)")
     def test_a_slow_github_is_cut_and_asks(self):
         from connectors import github_issues as GH
         self.github_folder()
@@ -326,6 +329,7 @@ class CountingFailureAsks(_Base):
         self.asks_unknown("pm")
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "관리자 권한이면 권한 0 파일도 읽힌다")
+    @support.posix_only("chmod 로 파일·폴더 읽기를 막을 수 없다(윈도우의 chmod 는 읽기 전용 표시만 바꾼다)")
     def test_an_unreadable_pm_issue_file_asks(self):
         """PM 이슈 파일 하나를 못 읽으면 그 이슈가 빠진다 — 「두 곳에 있는 이슈」 같은 알림과 달리 수를 모른다."""
         pm = os.path.join(self.tmp, "PMCC")
@@ -366,7 +370,7 @@ class HookBringsTabBack(_Base):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
         env.update({"ISSUE_TRACKER_DATA": self.data, "ISSUE_TRACKER_NOW": "2026-11-30T03:00:00+00:00"})
         r = subprocess.run([PY, HOOK, "UserPromptSubmit"], input=json.dumps(human(self.dirs[n], prompt)),
-                           capture_output=True, text=True, env=env, timeout=30)
+                           capture_output=True, text=True, encoding="utf-8", env=env, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_a_closed_tab_comes_back_when_a_person_talks_there_again(self):
@@ -417,6 +421,7 @@ class WindowCommandBringsTabBack(_Base):
         feed.close_tab(self.state, self.key("app"))
         self.assertEqual(self.tab_names(), ["other"])
 
+    @support.posix_only("맥 창 띄우기의 잠금(fcntl)·osascript 까지 간다 · 윈도우 창은 아직 없다(2단계)")
     def test_opening_the_window_from_that_project_brings_its_tab_back(self):
         code, text = self.launch("app", auto=False)
         self.assertEqual(code, 0, text)
@@ -429,18 +434,20 @@ class WindowCommandBringsTabBack(_Base):
         env.update({"ISSUE_TRACKER_DATA": self.data, "ISSUE_TRACKER_NOW": "2026-11-30T03:00:00+00:00",
                     "ISSUE_TRACKER_WINDOW_DRY": dry, "ISSUE_TRACKER_TEST_PLATFORM": "darwin"})
         msg = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "issue_window", "arguments": {}}})
-        r = subprocess.run([PY, SERVER], input=msg + "\n", capture_output=True, text=True, env=env, cwd=self.dirs["app"],
+        r = subprocess.run([PY, SERVER], input=msg + "\n", capture_output=True, text=True, encoding="utf-8", env=env, cwd=self.dirs["app"],
                            timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn(self.key("app"), self.closed_here())
         self.assertEqual(self.tab_names(), ["other", "app"])
 
+    @support.posix_only("맥 창 띄우기의 잠금(fcntl)·osascript 까지 간다 · 윈도우 창은 아직 없다(2단계)")
     def test_session_start_and_another_folder_do_not_touch_it(self):
         self.launch("app", auto=True)
         self.launch("other", auto=False)
         self.assertIn(self.key("app"), self.closed_here())
         self.assertEqual(self.tab_names(), ["other"])
 
+    @support.posix_only("맥 창 띄우기의 잠금(fcntl)·osascript 까지 간다 · 윈도우 창은 아직 없다(2단계)")
     def test_the_pmcc_launcher_path_leaves_the_plugin_state_alone(self):
         pm_state = os.path.join(self.tmp, "pmcc-state")
         code, text = self.launch("app", auto=False, tree=FEED, state=pm_state)

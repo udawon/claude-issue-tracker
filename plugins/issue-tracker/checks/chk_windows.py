@@ -7,14 +7,27 @@
                       PreToolUse 는 실패해도 막지 않는다(onFailure continue) · PowerShell 도구도 예약 칸 훅에 닿는다
   KoreanCodePage      LC_ALL=ko_KR.CP949 로 띄운 파이썬은 한국어 윈도우처럼 관(pipe)·파일·하위 프로그램 글을 cp949 로 읽고 쓴다.
                       훅 · 도구 서버 · 터미널 명령 · git 읽기가 그 아래서도 UTF-8 로 주고받는다 · 글 모드 open · text=True 에는 encoding
-  LockWithoutFcntl    fcntl 이 없는(윈도우) 파이썬에서 기록 잠금이 msvcrt 로 걸린다(가짜 msvcrt 가 부른 것을 적음)
-  ReplaceOnWindows    윈도우는 읽는 쪽이 파일을 열어 둔 사이 바꿔 쓰기(os.replace)가 PermissionError 로 막힌다 → 잠깐 뒤 다시
+                      · 글을 내는 대본은 모두 표준 출력을 UTF-8 로 바꾼다
+  ChecksOnWindows     시험 파일도 글 모드 open · text=True 에 encoding 을 적는다(윈도우 자동 시험이 cp1252 로 읽다 깨지지 않게)
+  LockWithoutFcntl    fcntl 이 없는(윈도우) 파이썬에서 기록 잠금이 msvcrt 로 걸린다(가짜 msvcrt 가 부른 것을 적음) · 남이 잡고 있으면
+                      기다렸다 잡고, 끝내 못 잡으면 쓰지 않는다
+  LockLimits          잠금 기다림에 상한(LOCK_WAIT)이 있고, 넘으면 잡은 척하지 않고 OSError 를 낸다(가짜 시계)
+  ReplaceOnWindows    윈도우는 읽는 쪽이 파일을 열어 둔 사이 바꿔 쓰기(os.replace)가 PermissionError 로 막힌다 → 잠깐 뒤 다시 ·
+                      마지막까지 막히면 그 오류를 삼키지 않고 옛 파일을 그대로 둔다
   ProcessesOnWindows  os.kill(번호, 0) 은 윈도우에서 묻기가 아니다(끄거나 Ctrl+C 를 보낸다) → 쓰지 않는다 · os.getuid · ps 없음 ·
-                      프로세스 시작 시각 · 훅을 띄운 claude.exe 찾기(가짜 kernel32)
-  PowerShellTimers    PowerShell 도구로 건 Start-Sleep 타이머도 예약 칸에 적힌다
+                      프로세스 시작 시각 · 훅을 띄운 claude.exe 찾기(가짜 kernel32) · 부모 번호를 다른 프로그램이 다시 쓴 경우
+                      (부모가 자식보다 늦게 시작함)는 따라가지 않는다
+  PowerShellTimers    PowerShell 도구로 건 Start-Sleep 타이머도 예약 칸에 적힌다 · 위험 글자(| & < > ` { } ( ) @ $ [ ])는 하나만
+                      있어도 타이머가 아니다 · 제목의 \n \t 와 낱말 안 # 은 지우지 않는다 · 너무 긴 기다림은 타이머가 아니다
   DesktopAppOnWindows 데스크톱 앱 예약 파일을 윈도우 앱 자료 폴더에서도 찾는다(짐작 · ISSUE_TRACKER_DESKTOP_DIR 로 바꿀 수 있음)
+                      · 앱이 켜져 있는지는 「모름」(ps 를 돌리지 않는다)
+  AllowNoticeOnce     윈도우는 띄운 claude 의 명령줄을 읽지 않아 이슈 도구를 자동 허용하지 않는다 · 그 안내는 이 컴퓨터에서 한 번만
+                      (기록 allow_told) · 맥은 예전 그대로 매번
   WindowOnWindows     창은 맥에서만 · 윈도우는 안내 한 줄(한글이 cp949 에서도 깨지지 않게)
-  WindowsWorkflow     GitHub 의 윈도우 자동 시험 파일이 있다(올리기 전에는 돌지 않는다)
+  RealWindows         진짜 윈도우에서만 돈다(맥에서는 건너뜀): kernel32 · msvcrt 를 실제로 부른다
+  WindowsWorkflow     GitHub 의 윈도우 자동 시험 파일이 있다(올리기 전에는 돌지 않는다) · 바뀐 것 하나에 한 번만 돈다
+다른 시험 파일의 맥 전용 시험(가짜 #!/bin/sh · /bin/sh · 권한 비트 · chmod · 맥 정기 작업 · 맥 창 잠금)은 support.posix_only 로
+까닭을 달고 윈도우에서 건너뛴다.
 """
 import ast
 import datetime as dt
@@ -80,6 +93,32 @@ def plugin_sources():
         dirs[:] = [d for d in dirs if d != "__pycache__"]
         files += [os.path.join(root, n) for n in names if n.endswith(".py")]
     return files
+
+
+def encoding_misses(files, base):
+    """글 모드 open · os.fdopen · text=True(universal_newlines) 하위 프로그램 · Path.read_text·write_text 중 encoding 을 안 준 자리."""
+    hits = []
+    for f in files:
+        tree = ast.parse(support.read(f))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            kws = {k.arg: k.value for k in node.keywords if k.arg}
+            name = node.func.id if isinstance(node.func, ast.Name) else (
+                node.func.attr if isinstance(node.func, ast.Attribute) else "")
+            where = "%s:%d" % (os.path.relpath(f, base), node.lineno)
+            textish = any(isinstance(kws.get(k), ast.Constant) and kws[k].value is True for k in ("text", "universal_newlines"))
+            if textish and "encoding" not in kws:
+                hits.append(where + " text=True")
+            if name in ("open", "fdopen") and not (isinstance(node.func, ast.Attribute) and name == "open"
+                                                   and getattr(node.func.value, "id", "") == "os"):
+                mode = node.args[1] if len(node.args) > 1 else kws.get("mode")
+                binary = isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "b" in mode.value
+                if not binary and "encoding" not in kws:
+                    hits.append(where + " " + name)
+            if name in ("read_text", "write_text") and "encoding" not in kws:
+                hits.append(where + " " + name)
+    return hits
 
 
 # ─── 훅 · 도구 서버를 띄우는 명령 ───────────────────────────────────
@@ -242,25 +281,44 @@ class KoreanCodePage(unittest.TestCase):
     def test_every_text_mode_read_and_program_output_names_its_encoding(self):
         """윈도우 파이썬은 encoding 을 안 주면 지역 문자 코드(한국어 cp949 · GitHub 윈도우 cp1252)로 읽고 쓴다.
         글 모드 open · os.fdopen · text=True(universal_newlines) 하위 프로그램은 모두 encoding 을 준다(플러그인 코드 전부)."""
-        hits = []
+        self.assertEqual(encoding_misses(plugin_sources(), PLUGIN), [])
+
+    def test_every_script_that_prints_switches_its_output_to_utf8(self):
+        """스크립트로 도는 플러그인 파일(__main__)은 표준 출력을 UTF-8 로 바꾼다. 2026-12-03 맥 흉내(LC_ALL=en_US.ISO8859-1 · GitHub
+        윈도우 cp1252 와 같이 한글을 못 쓰는 문자 코드)에서 창 자료 입구(feed.py)와 창 켜기(window_launch.py)가 한글 출력에서
+        UnicodeEncodeError 로 죽었다(훅 · 도구 서버 · 터미널 명령만 바꿨었다). 출력이 없는 뒤 작업과 PMCC 사본은 뺀다(까닭을 적음)."""
+        quiet = {os.path.join("lib", "update_check.py"): "뒤에서 도는 새 판 확인 · 표준 출력을 버린다(DEVNULL)",
+                 os.path.join("lib", "connect", "connected.py"): "뒤에서 도는 GitHub 사본 받기 · 표준 출력을 버린다(DEVNULL)",
+                 os.path.join("lib", "connect", "vendor", "issue_tree_snapshot.py"): "PMCC 이슈 파일 읽기 규칙의 사본(창 자료 입구가 모듈로만 읽음)"}
+        missing = []
         for f in plugin_sources():
-            tree = ast.parse(support.read(f))
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Call):
-                    continue
-                kws = {k.arg: k.value for k in node.keywords if k.arg}
-                name = node.func.id if isinstance(node.func, ast.Name) else (
-                    node.func.attr if isinstance(node.func, ast.Attribute) else "")
-                textish = any(isinstance(kws.get(k), ast.Constant) and kws[k].value is True for k in ("text", "universal_newlines"))
-                if textish and "encoding" not in kws:
-                    hits.append("%s:%d text=True" % (os.path.relpath(f, PLUGIN), node.lineno))
-                if name in ("open", "fdopen") and not (isinstance(node.func, ast.Attribute) and name == "open"
-                                                       and getattr(node.func.value, "id", "") == "os"):
-                    mode = node.args[1] if len(node.args) > 1 else kws.get("mode")
-                    binary = isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "b" in mode.value
-                    if not binary and "encoding" not in kws:
-                        hits.append("%s:%d %s" % (os.path.relpath(f, PLUGIN), node.lineno, name))
-        self.assertEqual(hits, [])
+            src = support.read(f)
+            rel = os.path.relpath(f, PLUGIN)
+            if "__main__" in src and "utf8_stdio(" not in src and rel not in quiet:
+                missing.append(rel)
+        self.assertEqual(missing, [])
+
+
+class ChecksOnWindows(unittest.TestCase):
+    """윈도우 자동 시험은 그 컴퓨터 문자 코드(GitHub 윈도우 = cp1252) 그대로 돈다(PYTHONUTF8 없이 · WindowsWorkflow).
+    시험이 한글을 encoding 없이 하위 프로그램에 넘기거나 파일에 쓰고 읽으면, 플러그인이 맞아도 시험이 깨진다
+    (2026-12-03 맥 흉내 LC_ALL=en_US.ISO8859-1 실측: 전체 951 중 235 실패 · 대부분 하위 프로그램 입력을 지역 문자 코드로 씀)."""
+    def test_every_check_file_names_its_encoding_too(self):
+        files = sorted(os.path.join(HERE, n) for n in os.listdir(HERE) if n.endswith(".py"))
+        self.assertEqual(encoding_misses(files, HERE), [])
+
+    def test_mac_only_checks_are_skipped_only_on_windows(self):
+        """맥 전용 시험의 건너뛰기 스위치(support.posix_only)는 진짜 윈도우에서만 켜진다. 맥에서 켜지면 그 시험들이 조용히 안 돈다."""
+        self.assertEqual(support.ON_WINDOWS, os.name == "nt")
+        skipped = []
+
+        class Probe(unittest.TestCase):
+            @support.posix_only("시험용")
+            def test_probe(self):
+                skipped.append("ran")
+        r = unittest.TestResult()
+        Probe("test_probe").run(r)
+        self.assertEqual((skipped, len(r.skipped)), ([], 1) if os.name == "nt" else (["ran"], 0))
 
 
 # ─── 잠금 · 바꿔 쓰기 ───────────────────────────────────────────────
@@ -268,11 +326,17 @@ FAKE_MSVCRT = textwrap.dedent("""
     import json, os, sys, types
     import subprocess, tempfile, shlex, glob   # 표준 모듈은 가짜를 넣기 전에(파이썬 3.11 subprocess 는 msvcrt 가 읽히면 윈도우로 본다)
     log = sys.argv[1]
+    fails = int(os.environ.get("FAKE_LOCK_FAILS") or 0)   # 남이 쥔 잠금 흉내: 처음 N 번 걸기는 실패(-1 = 늘 실패 · 윈도우 LK_NBLCK 는 OSError)
+    tried = []
     m = types.ModuleType("msvcrt")
     m.LK_UNLCK, m.LK_LOCK, m.LK_NBLCK, m.LK_RLCK, m.LK_NBRLCK = 0, 1, 2, 3, 4
     def locking(fd, mode, nbytes):
         with open(log, "a", encoding="utf-8") as fh:
             fh.write(json.dumps([mode, nbytes, os.lseek(fd, 0, os.SEEK_CUR)]) + "\\n")
+        if mode == m.LK_NBLCK:
+            tried.append(1)
+            if fails < 0 or len(tried) <= fails:
+                raise OSError(36, "Resource deadlock avoided")
     m.locking = locking
     sys.modules["msvcrt"] = m
     sys.modules["fcntl"] = None          # import fcntl -> ImportError (윈도우)
@@ -286,16 +350,54 @@ class LockWithoutFcntl(unittest.TestCase):
         self.log = os.path.join(self.tmp, "locks.jsonl")
         self.data = os.path.join(self.tmp, "data")
 
-    def run_child(self, body):
+    def run_child(self, body, fails=0, out=None):
         code = FAKE_MSVCRT + textwrap.dedent(body)
+        env = dict(os.environ, FAKE_LOCK_FAILS=str(fails))
         p = subprocess.run([PY, "-c", code, self.log, LIB, os.path.join(LIB, "connect"), self.data], capture_output=True,
-                           text=True, encoding="utf-8", timeout=30)
+                           text=True, encoding="utf-8", timeout=30, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
+        if out is not None:
+            out.append(p.stdout.strip())
         try:
             with open(self.log, encoding="utf-8") as fh:
                 return [json.loads(l) for l in fh if l.strip()]
         except OSError:
             return []
+
+    def test_a_busy_lock_is_waited_for_and_the_write_still_happens(self):
+        """가짜가 실패하는 길(반증 1회차 R3-1): 남이 쥔 잠금은 놓을 때까지 다시 걸어 본다 · 같은 자리(첫 바이트)를 · 그 뒤 쓴다."""
+        calls = self.run_child("""
+            import issues_core as ic
+            with ic.Store(sys.argv[4]).tx() as db:
+                db["welcomed"] = "2026-12-03T00:00:00+00:00"
+        """, fails=2)
+        self.assertEqual([c[0] for c in calls], [2, 2, 2, 0])
+        self.assertTrue(all(c[1] == 1 and c[2] == 0 for c in calls), calls)
+        with open(os.path.join(self.data, "issues.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["welcomed"], "2026-12-03T00:00:00+00:00")
+
+    def test_a_lock_that_never_frees_gives_up_and_skips_the_write(self):
+        """LOCK_WAIT 를 넘기면 OSError(그 쓰기는 하지 않는다 · 훅은 그 사건 하나를 놓친다 · 1단계 「새로 만들 수 있는 오류」 1)."""
+        said = []
+        calls = self.run_child("""
+            import issues_core as ic
+            import schedules as sc
+            ic.oscompat.LOCK_WAIT = 0.3
+            ic.oscompat.LOCK_PAUSE = 0.01
+            for name, opener in (("issues", lambda: ic.Store(sys.argv[4]).tx()), ("schedules", lambda: sc.tx(sys.argv[4]))):
+                try:
+                    with opener() as db:
+                        db["x"] = 1
+                    print(name, "written")
+                except OSError:
+                    print(name, "skipped")
+        """, fails=-1, out=said)
+        self.assertEqual(said, ["issues skipped\nschedules skipped"])
+        self.assertGreater(len(calls), 2)                                    # 한 번에 포기하지 않고 다시 걸어 봤다
+        self.assertEqual({c[0] for c in calls}, {2, 0})                      # 풀기는 그래도 부른다(못 건 잠금 · 닫으면 풀림)
+        self.assertFalse(os.path.exists(os.path.join(self.data, "issues.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.data, "schedules.json")))
+
 
     def test_issue_records_lock_with_msvcrt_when_there_is_no_fcntl(self):
         calls = self.run_child("""
@@ -314,6 +416,61 @@ class LockWithoutFcntl(unittest.TestCase):
                 d["items"]["x"] = {"kind": "outside"}
         """)
         self.assertEqual([c[0] for c in calls], [2, 0])
+
+
+class LockLimits(unittest.TestCase):
+    """잠금의 시간 상한(반증 1회차 변이 M03 · M04 생존): 이 프로세스 안에서 가짜 msvcrt · 가짜 시계로 본다."""
+    def setUp(self):
+        import oscompat
+        self.oc = oscompat
+        tmp = support.tmpdir("it-win-", self)
+        self.fd = os.open(os.path.join(tmp, ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, self.fd)
+        self.calls = []
+
+    def fake(self, fails):
+        calls = self.calls
+
+        def locking(fd, mode, nbytes):
+            calls.append((mode, nbytes, os.lseek(fd, 0, os.SEEK_CUR)))
+            if len(calls) > 5000:
+                raise RuntimeError("시간 상한 없이 끝없이 다시 걸었다")
+            if mode == 2 and (fails < 0 or sum(1 for c in calls if c[0] == 2) <= fails):
+                raise OSError(36, "Resource deadlock avoided")
+        import types
+        m = types.SimpleNamespace(LK_UNLCK=0, LK_LOCK=1, LK_NBLCK=2, locking=locking)
+        return m
+
+    def patched(self, fails, clock=None):
+        stack = [mock.patch.object(self.oc, "fcntl", None), mock.patch.object(self.oc, "msvcrt", self.fake(fails)),
+                 mock.patch.object(self.oc.time, "sleep")]
+        if clock:
+            stack.append(mock.patch.object(self.oc.time, "monotonic", clock))
+        import contextlib
+        es = contextlib.ExitStack()
+        for s in stack:
+            es.enter_context(s)
+        return es
+
+    def test_the_lock_tries_again_while_another_holds_it(self):
+        with self.patched(3):
+            self.oc.lock(self.fd)
+            self.oc.unlock(self.fd)
+        self.assertEqual([c[0] for c in self.calls], [2, 2, 2, 2, 0])
+        self.assertTrue(all(c[1:] == (1, 0) for c in self.calls), self.calls)
+
+    def test_past_the_wait_limit_the_lock_raises_instead_of_pretending(self):
+        t = [0.0]
+
+        def clock():                     # 부를 때마다 1초씩 간다
+            t[0] += 1.0
+            return t[0]
+        with self.patched(-1, clock):
+            with self.assertRaises(OSError):
+                self.oc.lock(self.fd)
+        n = sum(1 for c in self.calls if c[0] == 2)
+        self.assertGreater(n, 1)
+        self.assertLessEqual(n, int(self.oc.LOCK_WAIT) + 2)                 # 상한(30초) 안에서 멈춘다
 
 
 class ReplaceOnWindows(unittest.TestCase):
@@ -341,6 +498,38 @@ class ReplaceOnWindows(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 oscompat.replace("a.tmp", "a.json")
         self.assertEqual(len(tries), 1)
+
+    def test_after_the_last_try_the_refusal_is_raised_not_swallowed(self):
+        """반증 1회차 변이 M05 생존: 20번 다 막혀도 조용히 넘어가면 「썼다」고 믿은 채 기록이 빠진다 → 마지막 거절은 그대로 올린다."""
+        import oscompat
+        tries = []
+
+        def refuse(src, dst):
+            tries.append(dst)
+            raise PermissionError(13, "being used by another process")
+        with mock.patch.object(oscompat, "windows", return_value=True), mock.patch.object(oscompat.os, "replace", refuse), \
+                mock.patch.object(oscompat.time, "sleep"):
+            with self.assertRaises(PermissionError):
+                oscompat.replace("a.tmp", "a.json")
+        self.assertEqual(len(tries), oscompat.REPLACE_TRIES)
+
+    def test_a_store_write_that_is_refused_every_time_leaves_the_old_file_and_no_scraps(self):
+        import issues_core as ic
+        import oscompat
+        tmp = support.tmpdir("it-win-", self)
+        store = ic.Store(os.path.join(tmp, "d"))
+        with store.tx() as db:
+            db["welcomed"] = "2026-12-01T00:00:00+00:00"
+
+        def refuse(src, dst):
+            raise PermissionError(13, "being used by another process")
+        with mock.patch.object(oscompat, "windows", return_value=True), mock.patch.object(oscompat.os, "replace", refuse), \
+                mock.patch.object(oscompat.time, "sleep"):
+            with self.assertRaises(PermissionError):
+                with store.tx() as db:
+                    db["welcomed"] = "2026-12-03T00:00:00+00:00"
+        self.assertEqual(store.load()["welcomed"], "2026-12-01T00:00:00+00:00")
+        self.assertEqual([n for n in os.listdir(store.dir) if n.startswith(".issues-")], [])   # 임시 파일을 남기지 않음
 
     def test_the_issue_store_survives_a_reader_holding_the_file_on_windows(self):
         import issues_core as ic
@@ -463,6 +652,31 @@ class ProcessesOnWindows(unittest.TestCase):
         self.assertEqual(oscompat.walk_to_claude({1: (2, "python.exe"), 2: (3, "pwsh.exe"), 3: (9, "claude-code.exe")}, 2), 3)
         self.assertEqual(oscompat.walk_to_claude({1: (2, "python.exe"), 2: (3, "node.exe")}, 2), None)     # npm 판(node)은 모름
 
+    def test_a_reused_parent_number_is_not_followed(self):
+        """윈도우는 부모가 끝나도 자식의 부모 번호(th32ParentProcessID)가 그대로 남는다. 그 번호를 나중에 뜬 다른 claude.exe 가
+        다시 쓰면 타이머가 엉뚱한 세션에 묶인다(반증 1회차 R3-3). 부모가 자식보다 늦게 떴으면 사슬이 끊긴 것으로 본다
+        (시작 시각 비교 · 같은 초는 이어진 것으로 · 시각을 모르면 예전처럼 따라간다)."""
+        import oscompat
+        chain = {10: (11, "python.exe"), 11: (14, "bash.exe"), 14: (2, "claude.exe")}
+        ok = {10: 100, 11: 99, 14: 98}
+        self.assertEqual(oscompat.walk_to_claude(chain, 11, start_of=ok.get, child=10), 14)
+        self.assertIsNone(oscompat.walk_to_claude(chain, 11, start_of={10: 100, 11: 99, 14: 150}.get, child=10))   # 14 번 = 11 보다 늦게 뜬 다른 프로그램
+        self.assertIsNone(oscompat.walk_to_claude(chain, 11, start_of={10: 100, 11: 120, 14: 98}.get, child=10))   # 훅의 부모 자리부터
+        self.assertEqual(oscompat.walk_to_claude(chain, 11, start_of={10: 100, 11: 100, 14: 100}.get, child=10), 14)   # 같은 초
+        self.assertEqual(oscompat.walk_to_claude(chain, 11, start_of={10: 100, 14: 98}.get, child=10), 14)   # 11 번 시각 모름
+        self.assertEqual(oscompat.walk_to_claude(chain, 11), 14)                   # 시각을 안 주면 예전 그대로
+
+    def test_the_windows_claude_finder_compares_start_times(self):
+        import oscompat
+        t = dt.datetime(2026, 12, 3, 9, 30, 0, tzinfo=UTC)
+        procs = {10: (11, "python.exe"), 11: (14, "bash.exe"), 14: (2, "claude.exe")}
+        k = FakeKernel32(procs=procs, start={10: filetime(t + dt.timedelta(seconds=2)), 11: filetime(t + dt.timedelta(seconds=1)),
+                                             14: filetime(t + dt.timedelta(seconds=60))}, alive={10, 11, 14})
+        with mock.patch.object(oscompat.os, "getppid", return_value=11), mock.patch.object(oscompat.os, "getpid", return_value=10):
+            self.assertIsNone(oscompat.claude_pid_windows(k32=k))                  # 14 번은 사슬보다 늦게 뜬 claude
+            k.start[14] = filetime(t)
+            self.assertEqual(oscompat.claude_pid_windows(k32=k), 14)
+
     def test_snapshot_reader_builds_the_process_table(self):
         import oscompat
         k = FakeKernel32(procs={10: (11, "python.exe"), 11: (14, "bash.exe"), 14: (2, "claude.exe")})
@@ -521,6 +735,65 @@ class PowerShellTimers(unittest.TestCase):
         self.assertEqual(sc.tell_text_ps("Start-Sleep 180; Write-Host '회의 자료 챙기기' -ForegroundColor Yellow"), "회의 자료 챙기기")
         self.assertEqual(sc.tell_text_ps("Start-Sleep 180; Write-Host 'done'"), "")
 
+    def test_each_risky_character_alone_stops_a_powershell_timer(self):
+        """반증 1회차 변이 M11 · M13 생존: 관(|) · & · 넘겨주기(< >)를 거르는지 시험이 안 봤다. 글자 하나만 다른 명령으로 하나씩 본다
+        (그 글자를 거르지 않으면 echo 머리라 타이머로 잡히는 꼴)."""
+        import schedules as sc
+        self.assertEqual(sc.timer_secs_ps("Start-Sleep 120; echo 회의자료"), 120)              # 대조: 위험 글자 없음
+        for ch in "|&<>`{}()@$[]":
+            cmd = "Start-Sleep 120; echo 회의" + ch + "자료"
+            self.assertIsNone(sc.timer_secs_ps(cmd), cmd)
+
+    def test_a_backtick_or_dollar_inside_double_quotes_stops_a_timer_but_single_quotes_are_plain(self):
+        """반증 1회차 변이 M14 생존: 큰따옴표 안 백틱(PowerShell 이스케이프 · `n 등)과 $(값 넣기)는 울릴 글을 모르게 한다.
+        작은따옴표 안은 PowerShell 에서 글자 그대로다."""
+        import schedules as sc
+        self.assertIsNone(sc.timer_secs_ps('Start-Sleep 120; Write-Host "회의`n자료"'))
+        self.assertIsNone(sc.timer_secs_ps('Start-Sleep 120; Write-Host "회의 $env:USERNAME"'))
+        self.assertEqual(sc.timer_secs_ps("Start-Sleep 120; Write-Host '회의 $5 `n 자료'"), 120)
+
+    def test_powershell_titles_keep_backslashes_and_a_hash_inside_a_word(self):
+        """반증 1회차 R4: PowerShell 은 역슬래시가 글자다(이스케이프는 백틱) → 윈도우 경로의 \\n · \\t 를 지우지 않는다.
+        PowerShell 주석은 낱말 첫머리의 # 부터다 → 낱말 안 #(회의#3)은 글자로 둔다."""
+        import schedules as sc
+        self.assertEqual(sc.tell_text_ps("Start-Sleep 120; Write-Host '경로 C:\\new\\table 확인'"), "경로 C:\\new\\table 확인")
+        self.assertEqual(sc.tell_text_ps("Start-Sleep 120; Write-Host 회의#3 시작"), "회의#3 시작")
+        self.assertEqual(sc.tell_text_ps("Start-Sleep 120; Write-Host '#3 회의 시작'"), "#3 회의 시작")       # 따옴표 안 # 은 글자
+        self.assertEqual(sc.tell_text_ps("Start-Sleep 120; Write-Host 회의 자료 #메모 남김"), "회의 자료")     # 낱말 첫머리 # 부터 주석
+        self.assertEqual(sc.tell_text_ps("Start-Sleep 120 #기다림\nWrite-Host 점검 시간입니다"), "점검 시간입니다")
+        self.assertEqual(sc.timer_secs_ps("Start-Sleep 120 #기다림\nWrite-Host 점검 시간입니다"), 120)
+        self.assertEqual(sc.tell_text("sleep 120; echo 'a\\nb 회의 자료 확인'"), "a b 회의 자료 확인")    # Bash echo 는 그대로(\\n 은 줄바꿈 꼴)
+
+    def test_a_wait_too_long_for_a_timer_is_not_one_and_does_not_break_the_hook(self):
+        """반증 1회차 R4: 기다림 값이 아주 크면 울릴 시각 계산(timedelta)이 OverflowError 로 터져 그 기록이 빠졌다(Bash · PowerShell 둘 다).
+        상한(TIMER_MAX_SECS) 위는 타이머로 보지 않는다 · 상한까지는 그대로 타이머."""
+        import schedules as sc
+        data = os.path.join(support.tmpdir("it-win-", self), "d")
+        huge = ("99999999999999", "9" * 400, str(sc.TIMER_MAX_SECS + 1))
+        for n in huge:
+            for tool, cmd in (("Bash", "sleep %s; echo 회의 자료 알림" % n), ("PowerShell", "Start-Sleep %s; Write-Host '회의 자료 알림'" % n),
+                              ("PowerShell", "Start-Sleep -Milliseconds %s000; Write-Host '회의 자료 알림'" % n)):
+                self.assertIsNone(sc.timer_secs_ps(cmd) if tool == "PowerShell" else sc.timer_secs(cmd), cmd)
+                self.assertIsNone(sc.post_tool(data, ps_payload(cmd, tool_name=tool), env={}, at=T0, pid=0), cmd)
+        self.assertIsNone(sc.timer_secs("sleep %d; sleep %d; echo 회의 자료 알림" % (sc.TIMER_MAX_SECS, 60)))   # 합이 상한 위
+        self.assertEqual(sc.timer_secs("sleep %d; echo 회의 자료 알림" % sc.TIMER_MAX_SECS), sc.TIMER_MAX_SECS)
+        self.assertEqual(sc.timer_secs_ps("Start-Sleep %d; Write-Host '회의 자료 알림'" % sc.TIMER_MAX_SECS), sc.TIMER_MAX_SECS)
+        self.assertIsNone(sc.post_tool(data, ps_payload("Start-Sleep %d; Write-Host '회의 자료 알림'" % sc.TIMER_MAX_SECS),
+                                       env={}, at=T0, pid=0))
+        self.assertEqual([it["secs"] for it in sc.load(data)["items"].values()], [float(sc.TIMER_MAX_SECS)])
+
+    def test_a_powershell_command_that_is_not_a_timer_writes_nothing_even_where_bash_rules_would(self):
+        """반증 1회차 변이 M17 생존: PowerShell 은 타이머만 본다(맥 정기 작업 · 바깥 예약 일깨움은 Bash 꼴 규칙). 같은 글을 Bash 로
+        주면 맥 정기 작업 줄이 생기는 명령으로 본다(이 시험이 무는 것을 보이려고)."""
+        import schedules as sc
+        data = os.path.join(support.tmpdir("it-win-", self), "d")
+        cmd = "launchctl load -w /Users/tester/Library/LaunchAgents/kr.example.nightly.plist"
+        self.assertFalse(sc.wants(ps_payload(cmd, bg=False)))
+        self.assertIsNone(sc.post_tool(data, ps_payload(cmd, bg=False), env={}, at=T0, pid=0))
+        self.assertFalse(os.path.exists(os.path.join(data, "schedules.json")))
+        sc.post_tool(data, ps_payload(cmd, bg=False, tool_name="Bash"), env={}, at=T0, pid=0)
+        self.assertEqual([it["kind"] for it in sc.load(data)["items"].values()], ["mac"])
+
     def test_a_background_powershell_timer_is_written_like_a_bash_timer(self):
         import schedules as sc
         data = os.path.join(support.tmpdir("it-win-", self), "d")
@@ -562,6 +835,116 @@ class DesktopAppOnWindows(unittest.TestCase):
         with mock.patch.object(oscompat, "windows", return_value=False):
             self.assertEqual(sc.desktop_dirs({"APPDATA": roaming}),
                              [os.path.join(os.path.expanduser("~"), "Library", "Application Support", "Claude")])
+
+    def test_on_windows_whether_the_app_runs_is_unknown_and_ps_is_not_run(self):
+        """반증 1회차 변이 M20 생존: 윈도우에는 ps 가 없고 앱 본체(Claude.exe)와 claude.exe 를 이름으로 못 가른다 → 모름(None).
+        ps 를 부르지도 않는다(부르면 이 시험이 실패)."""
+        import oscompat
+        import schedules as sc
+
+        def no_ps(*a, **k):
+            raise AssertionError("윈도우에서 ps 를 불렀다: %r" % (a,))
+        with mock.patch.object(oscompat, "windows", return_value=True), mock.patch.object(sc.subprocess, "run", no_ps):
+            self.assertIsNone(sc.app_running())
+        self.assertTrue(sc.app_running("/Applications/Claude.app/Contents/MacOS/Claude\n"))   # 글을 주면 운영체제와 상관없이 그 글로
+
+
+# ─── 승인 창 안내는 한 번만(윈도우) ─────────────────────────────────
+# 훅을 윈도우처럼 돌린다: oscompat.windows() 를 참으로 · 훅을 띄운 claude 명령줄은 못 읽음(launch_info 없음 · 윈도우는 늘 그렇다).
+# 맥 쪽 대조(os_name=mac)도 명령줄은 못 읽게 한다(이 시험을 claude 밑에서 돌려도 같은 답이 나오게).
+WIN_HOOK = textwrap.dedent("""
+    import runpy, sys
+    sys.path[:0] = [sys.argv[1], sys.argv[2]]
+    import oscompat
+    import issues_core as ic
+    if sys.argv[5] == "win":
+        oscompat.windows = lambda: True
+    ic.launch_info = lambda limit=3: None
+    sys.argv = [sys.argv[3], sys.argv[4]]
+    runpy.run_path(sys.argv[0], run_name="__main__")
+""")
+
+
+class AllowNoticeOnce(unittest.TestCase):
+    """윈도우에서는 훅을 띄운 claude 명령줄을 읽지 못해(issues_core.launch_info 가 늘 None) 이슈 도구 자동 허용이 늘 꺼진다.
+    그 까닭 한 줄이 세션마다 · 이슈 도구를 쓸 때마다 나왔다(1단계 발견 1 · PM 판정 크리티컬 ②) → 윈도우는 한 번만
+    (기록 파일에 보인 때 allow_told 를 남김). 허용 판정은 그대로: 그 뒤로는 아무 말 없이 평소 승인 창(allow 를 내지 않는다).
+    맥은 그대로(낯선 실행기에서 명령줄을 못 읽으면 매번 알린다 · 같은 이름 서버 경고도 매번)."""
+    TOOL = "mcp__plugin_issue-tracker_tracker__issue_new"
+
+    def setUp(self):
+        self.tmp = support.tmpdir("it-win-", self)
+        self.data = os.path.join(self.tmp, "data")
+        self.work = os.path.join(self.tmp, "app")
+        os.makedirs(self.work)
+
+    def run_hook(self, event, payload, os_name, **kw):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
+        env.update({"ISSUE_TRACKER_DATA": self.data, "ISSUE_TRACKER_NOW": NOW, "ISSUE_TRACKER_WINDOW": "0",
+                    "ISSUE_TRACKER_UPDATE_CHECK": "0", "CLAUDE_PROJECT_DIR": self.work})
+        env.update(kw)
+        p = subprocess.run([PY, "-c", WIN_HOOK, LIB, os.path.join(LIB, "connect"), HOOK, event, os_name],
+                           input=json.dumps(payload, ensure_ascii=False).encode("utf-8"), capture_output=True, env=env,
+                           cwd=self.work, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout.decode("utf-8") or "{}")
+
+    def start(self, sid, os_name="win", **kw):
+        return self.run_hook("SessionStart", {"session_id": sid, "cwd": self.work, "source": "startup"}, os_name,
+                             **kw).get("systemMessage", "")
+
+    def pre(self, os_name="win", **kw):
+        return self.run_hook("PreToolUse", {"session_id": "s1", "cwd": self.work, "tool_name": self.TOOL, "tool_input": {}},
+                             os_name, **kw)
+
+    def told(self):
+        try:
+            with open(os.path.join(self.data, "issues.json"), encoding="utf-8") as fh:
+                return json.load(fh).get("allow_told")
+        except OSError:
+            return None
+
+    def test_windows_tells_it_once_then_stays_quiet_and_still_never_allows(self):
+        first = self.start("s1")
+        self.assertIn("명령줄을 읽지 못해", first)
+        self.assertIn("한 번만", first)
+        self.assertTrue(self.told())
+        self.assertNotIn("명령줄", self.start("s2"))
+        for _ in range(2):
+            self.assertEqual(self.pre(), {})                 # 아무 말 없이 평소 승인 창 · allow 를 내지 않는다
+
+    def test_on_windows_a_tool_call_before_any_session_start_tells_it_once(self):
+        out = self.pre()
+        self.assertIn("명령줄을 읽지 못해", out.get("systemMessage", ""))
+        self.assertNotIn("hookSpecificOutput", out)          # 허용하지 않는다
+        self.assertEqual(self.pre(), {})
+        self.assertNotIn("명령줄", self.start("s1"))
+
+    def test_on_a_mac_that_cannot_read_the_launch_it_still_tells_every_time(self):
+        for sid in ("s1", "s2"):
+            self.assertIn("명령줄을 읽지 못해", self.start(sid, "mac"))
+        for _ in range(2):
+            out = self.pre("mac")
+            self.assertIn("명령줄을 읽지 못해", out.get("systemMessage", ""))
+            self.assertNotIn("hookSpecificOutput", out)
+        self.assertIsNone(self.told())
+
+    def test_with_auto_allow_turned_off_nothing_is_said_or_marked(self):
+        self.assertNotIn("명령줄", self.start("s1", ISSUE_TRACKER_AUTOALLOW="0"))
+        self.assertEqual(self.pre(ISSUE_TRACKER_AUTOALLOW="0"), {})
+        self.assertIsNone(self.told())
+        self.assertIn("명령줄을 읽지 못해", self.start("s2"))                     # 다시 켜면 그때 한 번
+
+    def test_a_headless_session_does_not_use_up_the_one_time_notice(self):
+        """사람이 안 보는 세션(claude -p 등)이 그 한 번을 써 버리면 팀원은 승인 창이 왜 뜨는지 끝내 못 본다(자기 리뷰 2026-12-03).
+        헤드리스는 글은 내되(맥과 같이) 보인 표시는 남기지 않는다 · 다음 사람 세션에서 한 번."""
+        for _ in range(2):
+            self.assertIn("명령줄을 읽지 못해", self.start("h1", CLAUDE_CODE_ENTRYPOINT="sdk-cli"))
+            self.assertIn("명령줄을 읽지 못해", self.pre(CLAUDE_CODE_ENTRYPOINT="sdk-cli").get("systemMessage", ""))
+        self.assertIsNone(self.told())
+        self.assertIn("명령줄을 읽지 못해", self.start("s1", CLAUDE_CODE_ENTRYPOINT="cli"))
+        self.assertTrue(self.told())
+        self.assertNotIn("명령줄", self.start("s2", CLAUDE_CODE_ENTRYPOINT="cli"))
 
 
 # ─── 창 ─────────────────────────────────────────────────────────────
@@ -657,6 +1040,21 @@ class WindowsWorkflow(unittest.TestCase):
         for env_name in ("PYTHONUTF8", "PYTHONIOENCODING"):                       # 윈도우 기본 문자 코드 그대로 돌려야 흉내가 아니게 된다
             self.assertNotIn(env_name, body)
         self.assertNotIn("\t", text)
+        self.assertNotIn("continue-on-error", body)                               # 실패를 숨기지 않는다(맥 전용 시험은 사유를 달아 건너뜀)
+
+    def test_each_change_runs_once(self):
+        """push 와 pull_request 를 둘 다 아무 가지에나 걸면 같은 저장소의 PR 은 두 번 돈다(반증 1회차 R5).
+        main 에 올린 것 · PR · 손으로 돌리기 세 길만."""
+        if not os.path.isdir(os.path.join(REPO, ".claude-plugin")):
+            self.skipTest("플러그인 폴더만 받은 경우(저장소 .github 없음)")
+        lines = [l.rstrip() for l in support.read(self.PATH).splitlines() if l.strip() and not l.lstrip().startswith("#")]
+        start = lines.index("on:")
+        block = []
+        for l in lines[start + 1:]:
+            if not l.startswith(" "):
+                break
+            block.append(l.strip())
+        self.assertEqual(block, ["push:", "branches: [main]", "pull_request:", "workflow_dispatch:"])
 
 
 if __name__ == "__main__":

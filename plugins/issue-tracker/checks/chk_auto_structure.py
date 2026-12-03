@@ -86,7 +86,7 @@ def tool_calls(data, calls, **kw):
     msgs += [{"jsonrpc": "2.0", "id": i + 2, "method": "tools/call", "params": {"name": n, "arguments": a}}
              for i, (n, a) in enumerate(calls)]
     p = subprocess.run([PY, SERVER], input="\n".join(json.dumps(m, ensure_ascii=False) for m in msgs) + "\n",
-                       capture_output=True, text=True, env=env(data, **kw), timeout=30)
+                       capture_output=True, text=True, encoding="utf-8", env=env(data, **kw), timeout=30)
     rs = [json.loads(x) for x in p.stdout.splitlines() if x.strip()]
     return [(r["result"]["content"][0]["text"], r["result"]["isError"]) for r in rs[1:]]
 
@@ -94,20 +94,20 @@ def tool_calls(data, calls, **kw):
 def tools_list(data, cwd, **kw):
     msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}]
-    p = subprocess.run([PY, SERVER], input="\n".join(json.dumps(m) for m in msgs) + "\n", capture_output=True, text=True,
+    p = subprocess.run([PY, SERVER], input="\n".join(json.dumps(m) for m in msgs) + "\n", capture_output=True, text=True, encoding="utf-8",
                        env=env(data, **kw), cwd=cwd, timeout=30)
     rs = [json.loads(x) for x in p.stdout.splitlines() if x.strip()]
     return rs[0]["result"], {t["name"]: t for t in rs[1]["result"]["tools"]}
 
 
 def run_hook(event, payload, data, **kw):
-    p = subprocess.run([PY, HOOK, event], input=json.dumps(payload), capture_output=True, text=True,
+    p = subprocess.run([PY, HOOK, event], input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8",
                        env=env(data, **kw), timeout=30)
     return json.loads(p.stdout) if p.stdout.strip() else {}
 
 
 def cli(args, data, cwd, **kw):
-    return subprocess.run([PY, CLI] + args, capture_output=True, text=True, env=env(data, **kw), cwd=cwd, timeout=30)
+    return subprocess.run([PY, CLI] + args, capture_output=True, text=True, encoding="utf-8", env=env(data, **kw), cwd=cwd, timeout=30)
 
 
 def save(data, db):
@@ -451,7 +451,7 @@ class FromInWindow(unittest.TestCase):
         prog = os.path.join(F.tmpdir("it-auto-js-", self), "p.js")
         with open(prog, "w", encoding="utf-8") as fh:
             fh.write(prelude + NR.FAKE_DOM + src[a:b] + "\n" + src[c:d] + "\nJSON.stringify(" + expr + ");\n")
-        r = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", prog], capture_output=True, text=True, timeout=60)
+        r = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", prog], capture_output=True, text=True, encoding="utf-8", timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
 

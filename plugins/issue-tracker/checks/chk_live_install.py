@@ -49,7 +49,7 @@ class LiveMarketplaceInstall(unittest.TestCase):
                          "ENABLE_CLAUDEAI_MCP_SERVERS": "false", "ISSUE_TRACKER_DEBUG_DIR": self.dbg})
 
     def run_claude(self, args):
-        p = subprocess.run([CLAUDE] + args, cwd=self.work, env=self.env, capture_output=True, text=True, timeout=300,
+        p = subprocess.run([CLAUDE] + args, cwd=self.work, env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=300,
                            stdin=subprocess.DEVNULL)
         self.assertEqual(p.returncode, 0, (args[:3], p.stdout[-800:], p.stderr[-800:]))
         return p.stdout
@@ -63,7 +63,7 @@ class LiveMarketplaceInstall(unittest.TestCase):
         """설치된 사본의 lib 로 짧은 파이썬을 돌린다. 터미널(Bash) 꼴: Claude Code 값(CLAUDE_PLUGIN_DATA)이 없다."""
         env = {k: v for k, v in self.env.items() if k != "ISSUE_TRACKER_DEBUG_DIR"}
         p = subprocess.run([sys.executable, "-I", "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); " + code,
-                            os.path.join(root, "lib")], env=env, capture_output=True, text=True, timeout=30)
+                            os.path.join(root, "lib")], env=env, capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         return p.stdout.strip()
 

@@ -465,4 +465,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    import oscompat  # noqa: E402  (HERE = lib 는 위에서 sys.path 에 넣었다)
+    oscompat.utf8_stdio()                 # 안내 한 줄을 UTF-8 로(윈도우 시스템 코드 페이지에서 한글이 깨지거나 죽지 않게 · 2026-12-03)
     sys.exit(main())

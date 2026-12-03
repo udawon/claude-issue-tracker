@@ -600,7 +600,7 @@ class _JS(unittest.TestCase):
         cmd = [OSASCRIPT, "-l", "JavaScript", self.prog, scenario]
         if arg is not None:
             cmd.append(json.dumps(arg, ensure_ascii=False))
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=90)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
 

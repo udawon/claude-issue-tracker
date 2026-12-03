@@ -98,29 +98,36 @@ class CronMath(unittest.TestCase):
         s = S()
         after = dt.datetime(2026, 12, 1, 17, 10, tzinfo=dt.timezone(dt.timedelta(hours=9)))
         loc = lambda d: d.astimezone(after.tzinfo).strftime("%m-%d %H:%M")  # noqa: E731
+        if not hasattr(time, "tzset"):          # 윈도우: 돌던 프로세스의 시간대를 못 바꾼다 · 자동 시험은 러너 시계를 서울로 둔다(windows.yml)
+            if dt.datetime(2026, 12, 1).astimezone().utcoffset() != dt.timedelta(hours=9):
+                self.skipTest("윈도우에서 건너뜀: 이 컴퓨터 시간대가 서울이 아니다(time.tzset 없음)")
+            return self.cron_cases(s, after, loc)
         os.environ["TZ"] = "Asia/Seoul"
         time.tzset()
         try:
-            self.assertEqual(loc(s.cron_next("*/30 * * * *", after)), "12-01 17:30")
-            self.assertEqual(loc(s.cron_next("0 8 * * 1-5", after)), "12-02 08:00")     # 12/2 수요일
-            self.assertEqual(loc(s.cron_next("0 8 * * 6", after)), "12-05 08:00")       # 토요일
-            self.assertEqual(loc(s.cron_next("11 17 1 12 *", after)), "12-01 17:11")
-            self.assertEqual(loc(s.cron_next("0 9 1 * *", after)), "01-01 09:00")
-            self.assertEqual(loc(s.cron_next("5/15 * * * *", after)), "12-01 17:20")
-            self.assertIsNone(s.cron_next("not a cron", after))
-            self.assertIsNone(s.cron_next("61 * * * *", after))
-            self.assertEqual(s.cron_text("0 8 * * 1-5"), "평일 08:00")
-            self.assertEqual(s.cron_text("* * * * *"), "1분마다")
-            self.assertEqual(s.cron_text("0 9 * * 1"), "매주 월 09:00")
-            # 클라우드 예약 식은 UTC — 이 컴퓨터 시각(서울)으로 옮겨 보이고, 요일이 넘어가면 요일도 옮긴다
-            self.assertEqual(s.cloud_when("0 0 * * 1", after), "매주 월 09:00")
-            self.assertEqual(s.cloud_when("0 20 * * 0", after), "매주 월 05:00")
-            self.assertEqual(s.cloud_when("0 */6 * * *", after), "6시간마다")
-            self.assertEqual(s.cloud_when("15 3 1 * *", after), "15 3 1 * * (UTC)")
-            self.assertEqual(loc(s.cron_next("0 0 * * 1", after, dt.timezone.utc)), "12-07 09:00")
+            self.cron_cases(s, after, loc)
         finally:
             os.environ.pop("TZ", None)
             time.tzset()
+
+    def cron_cases(self, s, after, loc):
+        self.assertEqual(loc(s.cron_next("*/30 * * * *", after)), "12-01 17:30")
+        self.assertEqual(loc(s.cron_next("0 8 * * 1-5", after)), "12-02 08:00")     # 12/2 수요일
+        self.assertEqual(loc(s.cron_next("0 8 * * 6", after)), "12-05 08:00")       # 토요일
+        self.assertEqual(loc(s.cron_next("11 17 1 12 *", after)), "12-01 17:11")
+        self.assertEqual(loc(s.cron_next("0 9 1 * *", after)), "01-01 09:00")
+        self.assertEqual(loc(s.cron_next("5/15 * * * *", after)), "12-01 17:20")
+        self.assertIsNone(s.cron_next("not a cron", after))
+        self.assertIsNone(s.cron_next("61 * * * *", after))
+        self.assertEqual(s.cron_text("0 8 * * 1-5"), "평일 08:00")
+        self.assertEqual(s.cron_text("* * * * *"), "1분마다")
+        self.assertEqual(s.cron_text("0 9 * * 1"), "매주 월 09:00")
+        # 클라우드 예약 식은 UTC — 이 컴퓨터 시각(서울)으로 옮겨 보이고, 요일이 넘어가면 요일도 옮긴다
+        self.assertEqual(s.cloud_when("0 0 * * 1", after), "매주 월 09:00")
+        self.assertEqual(s.cloud_when("0 20 * * 0", after), "매주 월 05:00")
+        self.assertEqual(s.cloud_when("0 */6 * * *", after), "6시간마다")
+        self.assertEqual(s.cloud_when("15 3 1 * *", after), "15 3 1 * * (UTC)")
+        self.assertEqual(loc(s.cron_next("0 0 * * 1", after, dt.timezone.utc)), "12-07 09:00")
 
 
 class Private(Base):
@@ -169,8 +176,8 @@ class Private(Base):
         self.assertNotIn("빌드 상태 확인하고 실패하면 알려 주세요", raw)
         self.assertNotIn(self.FAKE_TOKEN[:5], raw)
         self.assertNotIn(SID, raw)
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.data, "schedules.json")).st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(os.stat(self.data).st_mode), 0o700)
+        support.assert_mode(self, os.path.join(self.data, "schedules.json"), 0o600)
+        support.assert_mode(self, self.data, 0o700)
 
 
 class Session(Base):
@@ -325,7 +332,7 @@ class Desktop(Base):
 
     def test_broken_app_file_leaves_the_rest(self):
         app = self.write_app([self.task()])
-        with open(os.path.join(app, "claude-code-sessions", "acc", "org", "scheduled-tasks.json"), "w") as fh:
+        with open(os.path.join(app, "claude-code-sessions", "acc", "org", "scheduled-tasks.json"), "w", encoding="utf-8") as fh:
             fh.write("{broken")
         create(self.data, "aaaa1111", REC_PROMPT, "*/30 * * * *", pid=0)
         self.assertEqual(len(self.view(app, "")), 1)
@@ -379,6 +386,7 @@ class Outside(Base):
 
 
 class Mac(Base):
+    @support.posix_only("맥 정기 작업(launchctl·crontab) 상태 읽기는 맥에만 있다 · 윈도우는 「모름」(chk_windows 가 본다)")
     def test_launchctl_load_is_recorded_and_its_state_is_read(self):
         s = S()
         n = s.post_tool(self.data, {"tool_name": "Bash", "tool_input": {
@@ -426,7 +434,7 @@ class Never(Base):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
         env.update({"ISSUE_TRACKER_DATA": self.data, "ISSUE_TRACKER_NOW": T0.isoformat(), "ISSUE_TRACKER_DESKTOP_DIR": ""})
         return subprocess.run([PY, HOOK, event], input=raw if raw is not None else json.dumps(payload), capture_output=True,
-                              text=True, env=env, timeout=30)
+                              text=True, encoding="utf-8", env=env, timeout=30)
 
     def test_hooks_json_wires_post_tool_and_stop_for_schedules(self):
         spec = json.loads(read(os.path.join(PLUGIN, "hooks", "hooks.json")))["hooks"]
@@ -490,12 +498,12 @@ class Never(Base):
         env.update({"ISSUE_TRACKER_DATA": self.data, "ISSUE_TRACKER_NOW": T0.isoformat()})
         pm = os.path.join(self.tmp, "pm")
         os.makedirs(os.path.join(pm, ".pmcc"))
-        with open(os.path.join(pm, ".pmcc", "config.json"), "w") as fh:
+        with open(os.path.join(pm, ".pmcc", "config.json"), "w", encoding="utf-8") as fh:
             fh.write("{}")
         msgs = [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                 {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "schedule_note", "arguments": {
                     "title": "팀장에게 회의 자료 DM", "when": "2026-12-02 08:00", "via": "Slack 예약 발송(aside)"}}}]
-        p = subprocess.run([PY, SERVER], input="\n".join(json.dumps(m) for m in msgs) + "\n", capture_output=True, text=True,
+        p = subprocess.run([PY, SERVER], input="\n".join(json.dumps(m) for m in msgs) + "\n", capture_output=True, text=True, encoding="utf-8",
                            cwd=pm, env=dict(env, CLAUDE_PROJECT_DIR=pm), timeout=30)
         out = [json.loads(x) for x in p.stdout.splitlines()]
         names = [t["name"] for t in out[0]["result"]["tools"]]
@@ -503,7 +511,7 @@ class Never(Base):
         self.assertFalse(out[1]["result"]["isError"], out[1])
         self.assertIn("예약 칸에 적었습니다", out[1]["result"]["content"][0]["text"])
         h = subprocess.run([PY, HOOK, "PreToolUse"], input=json.dumps({"session_id": "s1", "cwd": pm,
-                           "tool_name": "mcp__plugin_issue-tracker_tracker__schedule_note"}), capture_output=True, text=True,
+                           "tool_name": "mcp__plugin_issue-tracker_tracker__schedule_note"}), capture_output=True, text=True, encoding="utf-8",
                            env=dict(env, CLAUDE_PROJECT_DIR=pm), timeout=30)
         self.assertNotIn("deny", h.stdout)
 
@@ -520,14 +528,14 @@ class BrokenPart(Base):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
         env.update({"ISSUE_TRACKER_DATA": self.data, "ISSUE_TRACKER_NOW": T0.isoformat()})
         p = subprocess.run([PY, os.path.join(root, "mcp", "server.py")], input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n",
-                           capture_output=True, text=True, env=env, cwd=self.tmp, timeout=30)
+                           capture_output=True, text=True, encoding="utf-8", env=env, cwd=self.tmp, timeout=30)
         names = [t["name"] for t in json.loads(p.stdout.splitlines()[0])["result"]["tools"]]
         self.assertIn("issue_new", names)
         self.assertNotIn("schedule_note", names)
         for ev, payload in (("PostToolUse", {"tool_name": "CronCreate", "tool_input": {}, "tool_response": {"id": "x"}}),
                             ("Stop", {"session_id": "s", "session_crons": []}),
                             ("UserPromptSubmit", {"session_id": "s", "cwd": self.tmp, "prompt": "안녕"})):
-            h = subprocess.run([PY, os.path.join(root, "hooks", "hook.py"), ev], input=json.dumps(payload), capture_output=True, text=True,
+            h = subprocess.run([PY, os.path.join(root, "hooks", "hook.py"), ev], input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8",
                                env=env, timeout=30)
             self.assertEqual(h.returncode, 0, (ev, h.stderr))
 
@@ -537,7 +545,7 @@ class Feed(Base):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
         env.update({"ISSUE_TRACKER_NOW": T0.isoformat(), "ISSUE_TRACKER_DESKTOP_DIR": ""})
         p = subprocess.run([PY, "-I", "-B", FEED, "--data", self.data, "--root", self.tmp, "--today", "2026-12-01"] + list(args),
-                           capture_output=True, text=True, env=env, timeout=30)
+                           capture_output=True, text=True, encoding="utf-8", env=env, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         return json.loads(p.stdout)
 
@@ -697,7 +705,7 @@ class ClaudeTitle(Base):
             "session_id": SID, "cwd": self.tmp, "tool_name": "CronCreate",
             "tool_input": {"cron": "*/30 * * * *", "prompt": REC_PROMPT, "recurring": True},
             "tool_response": {"id": "b2dbdb18", "recurring": True, "nextFireAt": 1796112620960.0, "maxAgeMs": 2592000000}}),
-            capture_output=True, text=True, env=env, timeout=30)
+            capture_output=True, text=True, encoding="utf-8", env=env, timeout=30)
         out = json.loads(p.stdout)
         self.assertNotIn("systemMessage", out)
         self.assertIn(NUDGE_TOOL, out["hookSpecificOutput"]["additionalContext"])
@@ -714,7 +722,10 @@ _FAKE = {}
 
 def under(chain, argv, **kw):
     """chain 의 이름들을 바깥→안으로 겹친 셸 밑에서 argv 를 돌린다(chk_entry.under 와 같은 흉내 · 이름이 claude 인 /bin/sh 바로가기).
-    시험을 돌리는 자리 위에 진짜 claude 가 있어도 결과가 같게 늘 이 사슬 밑에서 돌린다."""
+    시험을 돌리는 자리 위에 진짜 claude 가 있어도 결과가 같게 늘 이 사슬 밑에서 돌린다.
+    윈도우(자동 시험)에는 /bin/sh 가 없다 → argv 를 바로 돌린다(윈도우 훅은 띄운 claude 를 늘 못 읽으므로 사슬로 가를 것이 없다)."""
+    if support.ON_WINDOWS:
+        return subprocess.run(argv, **kw)
     import shlex
     cmd = " ".join(shlex.quote(a) for a in argv) + "; exit $?"
     for name in reversed(chain):
@@ -731,7 +742,7 @@ class QuietFolders(Base):
         import registry
         pm = os.path.join(self.tmp, "pm")
         os.makedirs(os.path.join(pm, ".pmcc"))
-        with open(os.path.join(pm, PM_MARK), "w") as fh:
+        with open(os.path.join(pm, PM_MARK), "w", encoding="utf-8") as fh:
             fh.write("{}")
         ms = os.path.join(self.tmp, "ms")
         os.makedirs(ms)
@@ -747,7 +758,7 @@ class QuietFolders(Base):
                     "CLAUDE_PROJECT_DIR": folder, "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cfg")})
         payload = dict(payload, session_id=SID, cwd=folder)
         argv = [PY, HOOK, event]
-        kw = dict(input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=30, cwd=folder)
+        kw = dict(input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", env=env, timeout=30, cwd=folder)
         p = under(CLAUDE_NEAR if claude else CLAUDE_FAR, argv, **kw)
         self.assertEqual(p.returncode, 0, p.stderr)
         return p.stdout
@@ -770,6 +781,7 @@ class QuietFolders(Base):
                 self.assertNotIn("deny", out, (folder, claude))
                 self.assertNotIn("permissionDecisionReason", out, (folder, claude))
 
+    @support.posix_only("자동 허용은 훅을 띄운 claude 의 명령줄을 읽어 가른다 · 윈도우는 늘 끔(chk_windows AllowNoticeOnce)")
     def test_plain_folder_keeps_its_autoallow_notice(self):
         _, _, plain = self.folders()
         out = self.hook("PreToolUse", plain, {"tool_name": NUDGE_TOOL, "tool_input": {}})
@@ -970,6 +982,7 @@ class MacRegistration(Base):
         self.assertIn("schedule_note", self.post('launchctl load "$PLIST"') or "")
         self.assertFalse(os.path.exists(os.path.join(self.data, "schedules.json")))
 
+    @support.posix_only("맥 정기 작업(launchctl·crontab) 상태 읽기는 맥에만 있다 · 윈도우는 「모름」(chk_windows 가 본다)")
     def test_crontab_install_makes_one_crontab_row_that_ends_when_the_crontab_is_empty(self):
         for cmd in ('(crontab -l; echo "0 9 * * * /usr/bin/true") | crontab -', "crontab my.cron"):
             self.assertIn("schedule_note", self.post(cmd) or "", cmd)
@@ -981,6 +994,7 @@ class MacRegistration(Base):
         r = rows(self.data, T0, launch_runner=none)[0]
         self.assertEqual((r["state"], r["alert"]), ("끝남", False))
 
+    @support.posix_only("맥 정기 작업(launchctl·crontab) 상태 읽기는 맥에만 있다 · 윈도우는 「모름」(chk_windows 가 본다)")
     def test_a_job_that_is_not_on_the_mac_ends_and_drops_after_a_day(self):
         self.post("launchctl load ~/Library/LaunchAgents/com.example.a.plist")
         gone = lambda argv: ('Could not find service "com.example.a" in domain for user gui: 501\n', 113)  # noqa: E731
@@ -1209,6 +1223,18 @@ class TimerShape(unittest.TestCase):
         self.assertFalse(s.wants(p("until test -f done.flag; do sleep 5; done")))
         self.assertFalse(s.wants(p("sleep 5 && npm run build")))
 
+    def test_a_wait_too_long_for_a_timer_is_not_one(self):
+        """반증 2026-12-03 R4: sleep 99999999999999 는 울릴 시각 계산(timedelta)이 OverflowError 로 터져 훅이 그 기록을 잃었다.
+        상한(TIMER_MAX_SECS · 1년) 위는 타이머로 보지 않는다(줄도 안 만든다) · 상한까지는 그대로. 단위(d) · 합으로 넘는 것도 같다."""
+        s = S()
+        for cmd in ("sleep 99999999999999; echo 회의 자료 알림", "sleep %s; echo 회의 자료 알림" % ("9" * 400),
+                    "sleep 400d; echo 회의 자료 알림", "sleep 200d; sleep 200d; echo 회의 자료 알림"):
+            self.assertIsNone(s.timer_secs(cmd), cmd)
+        self.assertEqual(s.timer_secs("sleep 365d; echo 회의 자료 알림"), s.TIMER_MAX_SECS)
+        data = os.path.join(support.tmpdir("it-sched-", self), "d")
+        self.assertIsNone(bg_bash(data, "sleep 99999999999999; echo 회의 자료 알림"))       # 터지지 않는다
+        self.assertFalse(os.path.exists(os.path.join(data, "schedules.json")))
+
 
 class Timer(Base):
     def test_a_background_timer_shows_running_with_its_ring_time_and_no_nudge(self):
@@ -1233,7 +1259,7 @@ class Timer(Base):
         self.assertNotIn("회의 자료 xo", raw)
         self.assertNotIn("sleep 120", raw)
         self.assertNotIn(SID, raw)
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.data, "schedules.json")).st_mode), 0o600)
+        support.assert_mode(self, os.path.join(self.data, "schedules.json"), 0o600)
 
     def test_title_falls_back_to_the_length_and_issue_comes_only_from_its_own_text(self):
         bg_bash(self.data, "sleep 1800; echo 보고", task="b0000001", desc=None)
@@ -1590,7 +1616,7 @@ class TimerHook(Base):
     def run_hook(self, event, payload):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
         env.update({"ISSUE_TRACKER_DATA": self.data, "ISSUE_TRACKER_NOW": T0.isoformat(), "ISSUE_TRACKER_DESKTOP_DIR": ""})
-        return subprocess.run([PY, HOOK, event], input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=30)
+        return subprocess.run([PY, HOOK, event], input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", env=env, timeout=30)
 
     def payload(self, cmd, **kw):
         p = {"session_id": SID, "cwd": self.tmp, "hook_event_name": "PostToolUse", "tool_name": "Bash",
@@ -1690,6 +1716,7 @@ class OutsideFileInstruction(Base):
         for cmd in cases:
             self.assertEqual(self.nudge(cmd), "", cmd)
 
+    @support.posix_only("os.mkfifo(이름 붙은 관)와 /dev/zero 가 윈도우에 없다")
     def test_a_fifo_or_device_never_blocks_the_hook(self):
         import threading
         fifo = os.path.join(self.sdir, "pipe")
@@ -1796,10 +1823,11 @@ class MindshareRoute(Base):
             self.assertIn(NUDGE_TOOL, n, f)
         local = os.path.join(self.tmp, "local")           # settings.local.json 에 걸린 것도 같은 검사
         os.makedirs(os.path.join(local, ".claude"))
-        with open(os.path.join(local, ".claude", "settings.local.json"), "w") as fh:
+        with open(os.path.join(local, ".claude", "settings.local.json"), "w", encoding="utf-8") as fh:
             json.dump(MS_HOOK, fh)
         self.assertNotIn("schedule_note", self.nudge(local, {"tool_name": "Bash", "tool_input": {"command": 'aside "팀장 DM 예약 걸어줘"'}}))
 
+    @support.posix_only("안내에 적힌 명령을 /bin/sh 로 그대로 돌려 본다(윈도우 셸 꼴은 chk_windows LaunchCommands)")
     def test_the_nudged_command_runs_as_written_and_makes_the_row(self):
         """일깨움에 적힌 명령을 자리표만 채워 그대로 돌리면 예약 칸에 줄이 생긴다(Claude 가 옮겨 적는 그대로)."""
         import re
@@ -1813,7 +1841,7 @@ class MindshareRoute(Base):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
         env.update({"ISSUE_TRACKER_NOW": T0.isoformat(), "PATH": os.path.dirname(PY) + ":/usr/bin:/bin"})
         p = subprocess.run(["/bin/sh", "-c", cmd.replace("python3 ", shlex.quote(PY) + " ", 1)], cwd=ms, env=env,
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         r = rows(self.data, T0)
         self.assertEqual([(x["kind"], x["state"], x["title"], x["issue"], x["proj"]) for x in r],
@@ -1826,7 +1854,7 @@ class MindshareRoute(Base):
                     "CLAUDE_PROJECT_DIR": ms})
         p = subprocess.run([PY, HOOK, "PostToolUse"], input=json.dumps({
             "session_id": SID, "cwd": ms, "tool_name": "Bash", "tool_input": {"command": 'timeout 400 aside "팀장 DM 예약 걸어줘"'},
-            "tool_response": {"stdout": "ok"}}), capture_output=True, text=True, env=env, timeout=30)
+            "tool_response": {"stdout": "ok"}}), capture_output=True, text=True, encoding="utf-8", env=env, timeout=30)
         out = json.loads(p.stdout)
         self.assertNotIn("systemMessage", out)
         ctx = out["hookSpecificOutput"]["additionalContext"]
@@ -1840,7 +1868,7 @@ class ScheduleCommand(Base):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
         env.update({"ISSUE_TRACKER_NOW": T0.isoformat()})
         return subprocess.run([PY, BIN, "schedule", "--data", self.data] + args, cwd=cwd or self.tmp, env=env,
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, encoding="utf-8", timeout=30)
 
     def test_note_then_result_like_the_tool(self):
         p = self.run_cli(["--title", "팀장에게 회의 자료 DM", "--when", "2026-12-02 09:00", "--via", "Slack 나중에 예약(aside)"])
@@ -1874,7 +1902,7 @@ class ScheduleCommand(Base):
     def test_works_in_a_pm_folder_and_its_own_command_is_never_nudged(self):
         pm = os.path.join(self.tmp, "pm")
         os.makedirs(os.path.join(pm, ".pmcc"))
-        with open(os.path.join(pm, PM_MARK), "w") as fh:
+        with open(os.path.join(pm, PM_MARK), "w", encoding="utf-8") as fh:
             fh.write("{}")
         p = self.run_cli(["--title", "팀장 Slack DM 예약 발송", "--when", "2026-12-02 09:00", "--via", "aside"], cwd=pm)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -1956,6 +1984,7 @@ class FoldOnlySureEnds(Base):
         self.assertEqual(got["[취소]"], ("끝남", False, True))
         self.assertEqual(got["[실패]"], ("실패", True, False))
 
+    @support.posix_only("맥 정기 작업(launchctl·crontab) 상태 읽기는 맥에만 있다 · 윈도우는 「모름」(chk_windows 가 본다)")
     def test_mac_jobs_that_vanished_and_an_empty_crontab_stay_open(self):
         s = S()
         s.post_tool(self.data, {"tool_name": "Bash", "tool_input": {"command": "launchctl load ~/Library/LaunchAgents/com.example.a.plist"}},

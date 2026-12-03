@@ -754,7 +754,7 @@ class DataFolder(unittest.TestCase):
         self.store("issue-tracker-empty", 0)
         bad = os.path.join(self.cfg, "plugins", "data", "issue-tracker-broken")
         os.makedirs(bad)
-        open(os.path.join(bad, "issues.json"), "w").write("{깨짐")
+        open(os.path.join(bad, "issues.json"), "w", encoding="utf-8").write("{깨짐")
         self.assertEqual([(os.path.basename(d), n) for d, n in ic.other_stores(here)], [("issue-tracker-inline", 2)])
         self.assertEqual(ic.other_stores(other), [])                                       # 자기 자신은 「다른 기록」이 아니다
         src = open(os.path.join(other, "issues.json"), "rb").read()
@@ -808,7 +808,7 @@ class PmFolder(unittest.TestCase):
         pm = os.path.join(tmp, "my-pm")
         os.makedirs(os.path.join(pm, ".pmcc"))
         self.assertIsNone(ic.pm_folder(pm))
-        open(os.path.join(pm, ".pmcc", "config.json"), "w").write("{}")
+        open(os.path.join(pm, ".pmcc", "config.json"), "w", encoding="utf-8").write("{}")
         self.assertEqual(ic.pm_folder(pm), os.path.abspath(pm))
         os.makedirs(os.path.join(pm, "notes", "deep"))
         self.assertEqual(ic.pm_folder(os.path.join(pm, "notes", "deep")), os.path.abspath(pm))
@@ -827,7 +827,7 @@ class PmFolder(unittest.TestCase):
         tmp = support.tmpdir("it-pm-", self)
         pm = os.path.join(tmp, "my-pm")
         os.makedirs(os.path.join(pm, ".pmcc"))
-        open(os.path.join(pm, ".pmcc", "config.json"), "w").write("{}")
+        open(os.path.join(pm, ".pmcc", "config.json"), "w", encoding="utf-8").write("{}")
         other = os.path.join(tmp, "work")
         os.makedirs(other)
         self.assertIsNone(ic.pm_refusal(other))
@@ -844,6 +844,7 @@ class PmFolder(unittest.TestCase):
 class ProcessWords(unittest.TestCase):
     """띄운 명령은 낱말 경계 그대로 읽는다(ps 는 낱말을 공백으로 이어 붙여 경계를 잃는다 — 검증 ax4 거짓 끔의 원인)."""
 
+    @support.posix_only("/bin/sh 바로가기로 띄운 프로세스의 명령줄을 맥·리눅스 방법으로 읽는다(윈도우는 명령줄을 읽지 않음 · 설계)")
     def test_words_parent_and_folder_of_a_process(self):
         tmp = support.tmpdir("it-proc-", self)
         where = os.path.join(tmp, "작업 폴더")
@@ -904,8 +905,8 @@ class StoreFile(unittest.TestCase):
         st = ic.Store(self.data)
         with st.tx() as db:
             ic.new_issue(db, "a", T(1))
-        self.assertEqual(stat.S_IMODE(os.stat(st.path).st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(os.stat(self.data).st_mode), 0o700)
+        support.assert_mode(self, st.path, 0o600)
+        support.assert_mode(self, self.data, 0o700)
         self.assertEqual(st.load()["issues"]["1"]["title"], "a")
 
     def test_failed_transaction_writes_nothing(self):
@@ -924,12 +925,12 @@ class StoreFile(unittest.TestCase):
         st = ic.Store(self.data)
         with st.tx() as db:
             ic.new_issue(db, "a", T(1))
-        self.assertEqual(stat.S_IMODE(os.stat(st.lock_path).st_mode), 0o600)
+        support.assert_mode(self, st.lock_path, 0o600)
 
     def test_broken_file_reports_where_the_original_went(self):
         """5단계: 깨진 파일을 조용히 새 설치처럼 쓰지 않는다 — 옮긴 자리를 돌려준다."""
         os.makedirs(self.data)
-        with open(os.path.join(self.data, "issues.json"), "w") as fh:
+        with open(os.path.join(self.data, "issues.json"), "w", encoding="utf-8") as fh:
             fh.write('{"v":1,"issues":{"1":{"n":1')
         st = ic.Store(self.data)
         db, broken = st.load_checked()
@@ -939,7 +940,7 @@ class StoreFile(unittest.TestCase):
             pass
         self.assertTrue(st.moved_aside and os.path.isfile(st.moved_aside), st.moved_aside)
         self.assertEqual(st.backups(), [st.moved_aside])
-        self.assertEqual(open(st.moved_aside).read(), '{"v":1,"issues":{"1":{"n":1')   # 원본 그대로
+        self.assertEqual(open(st.moved_aside, encoding="utf-8").read(), '{"v":1,"issues":{"1":{"n":1')   # 원본 그대로
         self.assertFalse(st.load_checked()[1])
 
     def test_two_breaks_in_the_same_second_keep_both_originals(self):
@@ -953,11 +954,11 @@ class StoreFile(unittest.TestCase):
         st = ic.Store(self.data)
         with mock.patch.object(ic.dt, "datetime", Frozen):
             for body in ("{첫째 깨짐", "{둘째 깨짐"):
-                with open(st.path, "w") as fh:
+                with open(st.path, "w", encoding="utf-8") as fh:
                     fh.write(body)
                 with st.tx():
                     pass
-        self.assertEqual(sorted(open(b).read() for b in st.backups()), ["{둘째 깨짐", "{첫째 깨짐"])
+        self.assertEqual(sorted(open(b, encoding="utf-8").read() for b in st.backups()), ["{둘째 깨짐", "{첫째 깨짐"])
 
     def write_raw(self, obj):
         os.makedirs(self.data, exist_ok=True)
@@ -1022,7 +1023,7 @@ class StoreFile(unittest.TestCase):
 
     def test_broken_file_is_kept_aside_not_lost(self):
         os.makedirs(self.data)
-        with open(os.path.join(self.data, "issues.json"), "w") as fh:
+        with open(os.path.join(self.data, "issues.json"), "w", encoding="utf-8") as fh:
             fh.write("{깨짐")
         st = ic.Store(self.data)
         self.assertEqual(st.load()["issues"], {})
@@ -1051,7 +1052,7 @@ class StoreFile(unittest.TestCase):
         cfg = os.path.join(self.tmp, "cfg")
         d = os.path.join(cfg, "plugins", "data", "issue-tracker-team")
         os.makedirs(d)
-        open(os.path.join(d, "issues.json"), "w").write("{}")
+        open(os.path.join(d, "issues.json"), "w", encoding="utf-8").write("{}")
         got = ic.resolve_data_dir({"CLAUDE_PLUGIN_DATA": "${CLAUDE_PLUGIN_DATA}", "CLAUDE_CONFIG_DIR": cfg})
         self.assertEqual(got, d)                               # 풀리지 않은 ${…} 는 버린다
         empty = os.path.join(self.tmp, "cfg2")

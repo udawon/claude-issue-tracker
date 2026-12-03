@@ -637,7 +637,7 @@ class MadeBy(unittest.TestCase):
 class Texts(unittest.TestCase):
     def tools(self):
         p = subprocess.run([PY, SERVER], input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n",
-                           capture_output=True, text=True, timeout=30,
+                           capture_output=True, text=True, encoding="utf-8", timeout=30,
                            env=dict({k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))},
                                     ISSUE_TRACKER_DATA=support.tmpdir("it-close-", self)))
         return {t["name"]: t for t in json.loads(p.stdout.splitlines()[-1])["result"]["tools"]}
@@ -727,13 +727,13 @@ class Entries(unittest.TestCase):
         env = self.env()
         if now:
             env["ISSUE_TRACKER_NOW"] = now
-        return subprocess.run([PY, CLI] + list(args), capture_output=True, text=True, env=env, cwd=self.cwd, timeout=30)
+        return subprocess.run([PY, CLI] + list(args), capture_output=True, text=True, encoding="utf-8", env=env, cwd=self.cwd, timeout=30)
 
     def server(self, *calls):
         msgs = [{"jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": {"name": n, "arguments": a}}
                 for i, (n, a) in enumerate(calls)]
         p = subprocess.run([PY, SERVER], input="".join(json.dumps(m, ensure_ascii=False) + "\n" for m in msgs),
-                           capture_output=True, text=True, env=self.env(), cwd=self.cwd, timeout=30)
+                           capture_output=True, text=True, encoding="utf-8", env=self.env(), cwd=self.cwd, timeout=30)
         return [json.loads(l)["result"] for l in p.stdout.splitlines() if l.strip()]
 
     def seed(self):

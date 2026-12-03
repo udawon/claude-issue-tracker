@@ -99,7 +99,7 @@ class _Rows(unittest.TestCase):
         with open(prog, "w", encoding="utf-8") as fh:
             fh.write(prelude + FAKE_DOM + src[a:b] + "\n" + src[c:d] + "\n" + src[e:f] + "\n" + src[g:h] +
                      "\nJSON.stringify(" + expr + ");\n")
-        r = subprocess.run([OSASCRIPT, "-l", "JavaScript", prog], capture_output=True, text=True, timeout=60)
+        r = subprocess.run([OSASCRIPT, "-l", "JavaScript", prog], capture_output=True, text=True, encoding="utf-8", timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
 

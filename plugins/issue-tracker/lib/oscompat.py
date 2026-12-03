@@ -187,23 +187,32 @@ def process_table_windows(k32=None):
         return None
 
 
-def walk_to_claude(procs, start, limit=WALK_LIMIT):
-    """procs = {번호: (부모 번호, 이름)}. start(훅의 부모)부터 위로 올라가며 처음 만난 claude 실행 파일 번호 · 없으면 None."""
+def walk_to_claude(procs, start, limit=WALK_LIMIT, start_of=None, child=None):
+    """procs = {번호: (부모 번호, 이름)}. start(훅의 부모)부터 위로 올라가며 처음 만난 claude 실행 파일 번호 · 없으면 None.
+    start_of(번호) → 시작 시각(초 · 모르면 None)을 주면, 부모가 자식보다 늦게 뜬 고리에서 멈춘다(child = start 의 자식 · 훅 자신).
+    윈도우는 부모가 끝나도 자식의 부모 번호가 그대로 남고, 그 번호를 나중에 뜬 다른 프로그램이 다시 쓸 수 있다(반증 2026-12-03 R3-3 ·
+    다른 claude.exe 가 쓰면 타이머가 엉뚱한 세션에 묶인다). 같은 초는 이어진 것으로 본다 · 어느 한쪽 시각을 모르면 예전처럼 따라간다."""
     pid, seen = start, set()
+    below_t = start_of(child) if start_of and child else None
     for _ in range(limit):
         if not pid or pid in seen or pid not in procs:
             return None
+        here_t = start_of(pid) if start_of else None
+        if here_t is not None and below_t is not None and here_t > below_t:
+            return None                  # 이 번호는 자식보다 늦게 뜬 다른 프로그램(번호 재사용)
         seen.add(pid)
         ppid, name = procs[pid]
         if CLAUDE_EXE.match(os.path.basename(str(name).replace("\\", "/"))):
             return pid
-        pid = ppid
+        pid, below_t = ppid, (here_t if here_t is not None else below_t)   # 진짜 조상은 모든 자손보다 먼저 떴다 · 모르는 고리는 건너 비교
     return None
 
 
 def claude_pid_windows(k32=None):
     procs = process_table_windows(k32)
-    return walk_to_claude(procs, os.getppid()) if procs else None
+    if not procs:
+        return None
+    return walk_to_claude(procs, os.getppid(), start_of=lambda p: proc_start_windows(p, k32), child=os.getpid())
 
 
 def proc_start(pid):

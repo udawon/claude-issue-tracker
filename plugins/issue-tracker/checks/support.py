@@ -95,10 +95,65 @@ if not getattr(unittest.TestCase, "_tracker_trap", False):
     unittest.TestCase._tracker_trap = True
 
 
+# ─── 윈도우 자동 시험(.github/workflows/windows.yml · 2026-12-03) ─────────────
+# 맥·리눅스에서만 뜻이 있는 시험(가짜 #!/bin/sh 실행 파일 · /bin/sh 로 띄우기 · 권한 비트 · chmod 로 못 읽게 하기 · 맥 프로세스·
+# launchctl · 맥 창)은 윈도우에서 까닭을 달고 건너뛴다. 실패를 숨기지 않는다 — 건너뛴 시험은 unittest 가 까닭과 함께 센다.
+ON_WINDOWS = os.name == "nt"
+
+
+def posix_only(why):
+    """윈도우에서 건너뛰는 표시(묶음·시험 어디에나). why = 건너뛰는 까닭 한 줄."""
+    return unittest.skipIf(ON_WINDOWS, "윈도우에서 건너뜀: " + why)
+
+
+def assert_mode(case, path, mode):
+    """파일·폴더 권한(600 · 700 등)을 본다. 윈도우는 권한 비트가 없어(os.chmod 는 읽기 전용 표시만 · 파이썬 문서) 보지 않는다.
+    그 시험의 나머지 확인은 윈도우에서도 돈다."""
+    if not ON_WINDOWS:
+        import stat
+        case.assertEqual(oct(stat.S_IMODE(os.stat(path).st_mode)), oct(mode), path)
+
+
+def home_env(home):
+    """홈 폴더를 바꾸는 환경 값. 윈도우 파이썬의 expanduser 는 HOME 이 아니라 USERPROFILE 을 본다(3.8 부터 · 파이썬 문서).
+    맥·리눅스는 예전 그대로 HOME 하나."""
+    return {"HOME": home, "USERPROFILE": home} if ON_WINDOWS else {"HOME": home}
+
+
+def tz_name(name):
+    """하위 프로세스에 줄 TZ 값. 맥·리눅스는 이름 그대로(Asia/Seoul). 윈도우 C 런타임은 지역 이름을 못 읽고 「이름+시차」 꼴만
+    읽는다(KST-9 = 서울 · UTC0) — 이름을 그대로 주면 세계 표준시로 돈다."""
+    if not ON_WINDOWS:
+        return name
+    return {"Asia/Seoul": "KST-9", "UTC": "UTC0"}[name]
+
+
+def tool_path(*dirs):
+    """가짜 명령 폴더를 앞에 둔 PATH. 맥·리눅스 = dirs:/usr/bin:/bin(예전 그대로). 윈도우 = dirs;git 이 든 폴더 — 경로 구분이 ; 이고
+    /usr/bin 이 없다. 러너의 진짜 gh 가 든 폴더는 넣지 않는다(시험이 진짜 GitHub 에 닿으면 안 됨)."""
+    if ON_WINDOWS:
+        import shutil
+        git = shutil.which("git")
+        return os.pathsep.join(list(dirs) + ([os.path.dirname(git)] if git else []))
+    return ":".join(list(dirs) + ["/usr/bin", "/bin"])
+
+
+def fake_command(bindir, name, sh_text):
+    """가짜 명령 하나. 맥·리눅스 = #!/bin/sh 대본(실행 권한). 윈도우 = 같은 이름 .cmd 도 함께 둔다 — 「있는가」(shutil.which)만
+    맞춘다. 대본 내용(느린 git · 실패하는 gh)이 도는 것은 맥·리눅스에서만이다(그런 시험은 윈도우에서 건너뛴다)."""
+    os.makedirs(bindir, exist_ok=True)
+    p = os.path.join(bindir, name)
+    write(p, "#!/bin/sh\n" + sh_text)
+    os.chmod(p, 0o755)
+    if ON_WINDOWS:
+        write(p + ".cmd", "@exit /b 0\n")
+    return p
+
+
 def read(path, mode="r"):
     """파일 전체를 읽고 바로 닫는다(시험의 ResourceWarning 방지)."""
     if "b" in mode:
-        with open(path, mode) as fh:
+        with open(path, "rb") as fh:
             return fh.read()
     with open(path, mode, encoding="utf-8") as fh:
         return fh.read()
@@ -174,7 +229,7 @@ def git(root, *args, env_date=None):
                GIT_COMMITTER_EMAIL="tester@localhost", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     if env_date:
         env.update(GIT_AUTHOR_DATE=env_date, GIT_COMMITTER_DATE=env_date)
-    return subprocess.run(["git", "-C", root] + list(args), capture_output=True, text=True, env=env, check=True).stdout
+    return subprocess.run(["git", "-C", root] + list(args), capture_output=True, text=True, encoding="utf-8", env=env, check=True).stdout
 
 
 def git_project(root, remote=None, issue_refs=False):

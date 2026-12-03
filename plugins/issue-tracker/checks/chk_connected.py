@@ -43,9 +43,7 @@ BAD_WORDS = ("실패", "오류", "Error", "error", "Traceback")
 
 def gh_bin(d, script):
     b = os.path.join(d, "bin")
-    os.makedirs(b, exist_ok=True)
-    F.write(os.path.join(b, "gh"), "#!/bin/sh\n" + script)
-    os.chmod(os.path.join(b, "gh"), 0o755)
+    F.fake_command(b, "gh", script)
     return b
 
 
@@ -73,15 +71,15 @@ class Base(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
         env.update({"ISSUE_TRACKER_DATA": self.data, "ISSUE_TRACKER_NOW": NOW, "CLAUDE_PROJECT_DIR": folder,
                     "CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cfg"),
-                    "HOME": os.path.join(self.tmp, "home"), "ISSUE_TRACKER_AUTOALLOW": "0",
-                    "PATH": self.bin + ":/usr/bin:/bin"})
+                    "ISSUE_TRACKER_AUTOALLOW": "0", "PATH": F.tool_path(self.bin)})
+        env.update(F.home_env(os.path.join(self.tmp, "home")))
         env.update(kw)
         return env
 
     def hook(self, event, folder, payload=None, **kw):
         p = {"hook_event_name": event, "cwd": folder, "session_id": "S1"}
         p.update(payload or {})
-        r = subprocess.run([PY, HOOK, event], input=json.dumps(p, ensure_ascii=False), capture_output=True, text=True,
+        r = subprocess.run([PY, HOOK, event], input=json.dumps(p, ensure_ascii=False), capture_output=True, text=True, encoding="utf-8",
                            env=self.env(folder, **kw), timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stderr, "")
@@ -117,12 +115,12 @@ class Base(unittest.TestCase):
         return gh, cfg
 
     def cli(self, args, folder, **kw):
-        return subprocess.run([PY, CLI] + args, capture_output=True, text=True, env=self.env(folder, **kw), cwd=folder,
+        return subprocess.run([PY, CLI] + args, capture_output=True, text=True, encoding="utf-8", env=self.env(folder, **kw), cwd=folder,
                               timeout=30)
 
     def server(self, folder, msgs, **kw):
         p = subprocess.run([PY, SERVER], input="\n".join(json.dumps(m, ensure_ascii=False) for m in msgs) + "\n",
-                           capture_output=True, text=True, env=self.env(folder, **kw), cwd=folder, timeout=30)
+                           capture_output=True, text=True, encoding="utf-8", env=self.env(folder, **kw), cwd=folder, timeout=30)
         return [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
 
     def view(self, folder, all_=False):
@@ -190,6 +188,7 @@ class FirstLine(Base):
 
 
 class GitHubCopy(Base):
+    @F.posix_only("가짜 gh 는 #!/bin/sh 대본이다(윈도우는 확장자 없는 대본을 못 띄움 · 러너의 진짜 gh 가 불리면 안 됨)")
     def test_cached_copy_is_used_with_its_time(self):
         at = time.mktime((2026, 11, 28, 10, 0, 0, 0, 0, -1))
         self.connect_gh(cache_at=at)
@@ -200,6 +199,7 @@ class GitHubCopy(Base):
         self.assertTrue(wait_for(lambda: os.path.exists(CN.try_path(self.data, cfg))))
         self.assertTrue(wait_for(lambda: not os.path.exists(CN.lock_path(self.data))))
 
+    @F.posix_only("가짜 gh 는 #!/bin/sh 대본이다(윈도우는 확장자 없는 대본을 못 띄움 · 러너의 진짜 gh 가 불리면 안 됨)")
     def test_no_copy_says_not_yet_and_never_looks_like_an_error(self):
         self.connect_gh()
         msg, _ = self.start(self.other)
@@ -218,6 +218,7 @@ class GitHubCopy(Base):
         self.assertEqual(os.path.getmtime(CN.try_path(self.data, {"repo": "demo/app"})), tried)
         self.assertFalse(os.path.exists(CN.lock_path(self.data)))
 
+    @F.posix_only("가짜 gh 는 #!/bin/sh 대본이다(윈도우는 확장자 없는 대본을 못 띄움 · 러너의 진짜 gh 가 불리면 안 됨)")
     def test_slow_network_does_not_hold_the_session_and_the_copy_arrives_later(self):
         self.bin = gh_bin(self.tmp, "sleep 3\ncat <<'EOF'\n%s\nEOF\n" % json.dumps(GH_ROWS, ensure_ascii=False))
         self.connect_gh()
@@ -227,11 +228,12 @@ class GitHubCopy(Base):
         cache = CN.cache_path(self.data, {"repo": "demo/app"})
         self.assertTrue(wait_for(lambda: os.path.exists(cache)))
         self.assertTrue(wait_for(lambda: not os.path.exists(CN.lock_path(self.data))))
-        self.assertEqual(oct(os.stat(cache).st_mode & 0o777), "0o600")
+        F.assert_mode(self, cache, 0o600)
         first = self.start(self.other)[0].split("\n")[0]
         self.assertIn("#12 쿠폰 칸 고치기", first)
         self.assertIn("GitHub demo/app 사본", first)
 
+    @F.posix_only("가짜 gh 는 #!/bin/sh 대본이다(윈도우는 확장자 없는 대본을 못 띄움 · 러너의 진짜 gh 가 불리면 안 됨)")
     def test_failed_refresh_keeps_the_old_copy(self):
         at = time.time() - 3600                              # 한 시간 전 사본: 새로 받을 때가 됐다
         _, cfg = self.connect_gh(cache_at=at)
@@ -339,6 +341,7 @@ class GitHubWhy(Base):
         self.assertTrue(wait_for(lambda: "why" in registry.read_json(CN.try_path(self.data, cfg), {})))
         self.assertTrue(wait_for(lambda: not os.path.exists(CN.lock_path(self.data))))
 
+    @F.posix_only("가짜 gh 는 #!/bin/sh 대본이다(윈도우는 확장자 없는 대본을 못 띄움 · 러너의 진짜 gh 가 불리면 안 됨)")
     def test_not_logged_in_is_told_with_the_way_out(self):
         self.bin = gh_bin(self.tmp, LOGIN_ERR)
         gh, cfg = self.connect_gh()
@@ -354,6 +357,7 @@ class GitHubWhy(Base):
         self.assertNotIn("다음 세션부터 보입니다", self.view(gh))        # 로그인 전에는 다음 세션에도 안 보인다
         self.assertIn("gh 로그인 안 됨", self.start(gh)[1])               # 그 폴더의 Claude 도 까닭을 안다
 
+    @F.posix_only("가짜 gh 는 #!/bin/sh 대본이다(윈도우는 확장자 없는 대본을 못 띄움 · 러너의 진짜 gh 가 불리면 안 됨)")
     def test_network_trouble_is_told(self):
         self.bin = gh_bin(self.tmp, NET_ERR)
         _, cfg = self.connect_gh()
@@ -361,6 +365,7 @@ class GitHubWhy(Base):
         self.refreshed_once(cfg)
         self.assertIn("아직 못 받음(네트워크 연결 안 됨)", self.start(self.other)[0].split("\n")[0])
 
+    @F.posix_only("가짜 gh 는 #!/bin/sh 대본이다(윈도우는 확장자 없는 대본을 못 띄움 · 러너의 진짜 gh 가 불리면 안 됨)")
     def test_old_copy_with_a_failed_refresh_says_why_it_is_old(self):
         at = time.time() - 3600
         self.bin = gh_bin(self.tmp, LOGIN_ERR)
@@ -447,6 +452,7 @@ class QuietFoldersAreNotRead(Base):
         self.assertIn("md: 로그인 오류 고치기", out)
         self.assertNotIn("메인 일", out)
 
+    @F.posix_only("os.mkfifo(이름 붙은 관)가 윈도우 파이썬에 없다")
     def test_session_start_elsewhere_never_opens_a_quiet_folder(self):
         """맡은 폴더 장부 자리에 FIFO 를 둔다 — 열면 그 자리에서 멈춘다. 훅이 제시간에 끝나면 안 연 것이다."""
         fifo = os.path.join(self.tmp, "ledger.sqlite")
@@ -456,7 +462,7 @@ class QuietFoldersAreNotRead(Base):
         registry.save_connection(self.data, ms, {"kind": "mindshare_ledger", "cfg": {"db": fifo}, "how": "auto"})
         self.connect_md()
         p = {"hook_event_name": "SessionStart", "cwd": self.other, "session_id": "S1", "source": "startup"}
-        r = subprocess.run([PY, HOOK, "SessionStart"], input=json.dumps(p), capture_output=True, text=True,
+        r = subprocess.run([PY, HOOK, "SessionStart"], input=json.dumps(p), capture_output=True, text=True, encoding="utf-8",
                            env=self.env(self.other), timeout=8)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("md: 로그인 오류 고치기", json.loads(r.stdout)["systemMessage"].split("\n")[0])

@@ -29,7 +29,8 @@
   PreToolUse        : 이 플러그인의 도구(issue_new·issue_update·issue_list)만 승인 창 없이 허용
                       (예약 칸 적기 schedule_note 는 PM 폴더·맡은 폴더에서도 허용하되 그 두 곳에서는 까닭 글·알림을 안 낸다)
                       (ISSUE_TRACKER_AUTOALLOW 가 0·false·off·no 면 아무것도 안 함 → 평소처럼 승인 창)
-                      같은 이름의 다른 서버가 보이거나, 훅을 띄운 claude 명령줄을 못 읽으면 허용하지 않는다(막는 쪽)
+                      같은 이름의 다른 서버가 보이거나, 훅을 띄운 claude 명령줄을 못 읽으면 허용하지 않는다(막는 쪽).
+                      그 까닭 한 줄은 매번 알린다. 다만 윈도우(명령줄을 늘 못 읽음)는 이 컴퓨터에서 한 번만(allow_told · 2026-12-03)
                       PM 폴더 · 다른 곳에 연결된 폴더에서는 허용하지 않는다: issue_new·issue_update 는 거절(deny · 까닭을 모델에게),
                       issue_list 는 평소 승인 창. 자동 허용 끄기 설정과 상관없다(검증 r5 · 우회로가 되지 않게)
 새 판 알림(lib/update_check · 2026-12-02): SessionStart 에서 사람이 새로 연 세션이면 그 사람 달력으로 하루 한 번 새 판 확인을 뒤에서
@@ -147,13 +148,34 @@ def main():
         return ic.pm_refusal(*starts)
 
     def autoallow_block():
-        """자동 허용을 막을 까닭(사용자에게 보일 글) 또는 None. 띄운 claude 를 못 읽으면 막는다(팀원 배포 준비 검증 ⓑ)."""
+        """→ (자동 허용을 막을 까닭 = 사용자에게 보일 글, 그 글을 한 번만 보일까) · 막을 까닭이 없으면 (None, False).
+        띄운 claude 를 못 읽으면 막는다(팀원 배포 준비 검증 ⓑ). 윈도우는 늘 못 읽어 그 글이 세션마다·도구마다 나왔다
+        (2026-12-03 1단계 발견 1) → 윈도우의 그 글만 한 번(told_once). 맥의 못 읽음 · 같은 이름 서버 경고는 그대로 매번."""
         info = ic.launch_info()
         if info is None:
-            return ic.launch_unknown_text()
+            win = oscompat.windows()
+            return ic.launch_unknown_text(windows=win), win
         hits = ic.same_name_servers(info["argv"], project_dir, user_config, cwd=info.get("cwd"),
                                     own_root=os.path.dirname(HERE))
-        return ic.same_name_text(hits) if hits else None
+        return (ic.same_name_text(hits) if hits else None), False
+
+    def told_once(text):
+        """한 번만 보일 글: 이 기록 자리에 보인 적이 없으면 보인 때(allow_told)를 남기고 글을 · 있으면 None.
+        남기지 못하면(기록 자리를 못 씀) 글을 그대로 낸다(못 알리는 쪽보다 되풀이하는 쪽). 허용 판정과는 상관없다.
+        사람이 안 보는 세션(헤드리스)은 글만 내고 표시는 남기지 않는다 — 그 한 번을 써 버리면 사람은 끝내 못 본다."""
+        if ob and ob._headless(env):
+            return text
+        try:
+            st = ic.Store(data_dir)
+            if st.load().get("allow_told"):
+                return None
+            with st.tx() as db:
+                if db.get("allow_told"):
+                    return None
+                db["allow_told"] = ic.iso(at)
+        except Exception:  # noqa: BLE001
+            pass
+        return text
 
     machine = ""                          # 사람 말이 아니면 그 까닭(완료 알림 · 예약 깨우기 · 헤드리스 등). 카드 답 세기에도 쓴다
     if event == "UserPromptSubmit":
@@ -207,10 +229,12 @@ def main():
                                                 "permissionDecisionReason": refusal}})
                 return
         if ic.autoallow_on(env) and own_tool(name):
-            why = autoallow_block()
+            why, once = autoallow_block()
             if why:                       # 같은 이름의 다른 서버가 받을 수 있다: 허용하지 않고 평소 승인 창으로(5단계 실측)
                 if not quiet:             # PM 폴더·맡은 폴더는 조용히(평소 승인 창만 · PM 판정 ① 「사람 화면 새 글 없음」)
-                    out({"systemMessage": why})
+                    msg = told_once(why) if once else why
+                    if msg:               # 윈도우에서 이미 알렸으면 아무 말 없이 평소 승인 창(허용은 여전히 안 함)
+                        out({"systemMessage": msg})
                 return
             hso = {"hookEventName": "PreToolUse", "permissionDecision": "allow"}
             if not quiet:
@@ -335,7 +359,9 @@ def main():
                 rest.append(ic.skipped_text(len(snap["skipped"]), store.path))
             if moved_in:
                 rest.append(moved_in)
-            why = autoallow_block() if ic.autoallow_on(env) else None
+            why, once = autoallow_block() if ic.autoallow_on(env) else (None, False)
+            if why and once:              # 윈도우: 이 컴퓨터에서 한 번만
+                why = told_once(why)
             if why:                       # 자동 허용 이야기는 맨 끝
                 rest.append(why)
         elif moved_in:

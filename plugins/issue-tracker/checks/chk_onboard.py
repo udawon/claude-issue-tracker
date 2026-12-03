@@ -38,10 +38,7 @@ JARGON = ("엑스트라", "깨울 조건", "PMCC", "ask_after", "discovered_in",
 
 def fake_gh_path(d):
     b = os.path.join(d, "bin")
-    os.makedirs(b, exist_ok=True)
-    p = os.path.join(b, "gh")
-    F.write(p, "#!/bin/sh\nexit 0\n")
-    os.chmod(p, 0o755)
+    F.fake_command(b, "gh", "exit 0\n")
     return b
 
 
@@ -49,7 +46,7 @@ class Discover(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.d = self.tmp.name
-        self.env = {"PATH": fake_gh_path(self.d) + ":/usr/bin:/bin", "HOME": os.path.join(self.d, "home"),
+        self.env = {"PATH": F.tool_path(fake_gh_path(self.d)), **F.home_env(os.path.join(self.d, "home")),
                     "CLAUDE_CONFIG_DIR": os.path.join(self.d, "cfg")}
 
     def tearDown(self):
@@ -94,7 +91,7 @@ class Discover(unittest.TestCase):
     def test_github_without_gh_is_not_offered(self):
         f = os.path.join(self.d, "gh2")
         F.git_project(f, remote="git" "@github.com:demo/app.git", issue_refs=True)
-        r = onboard.discover(f, dict(self.env, PATH="/usr/bin:/bin"))
+        r = onboard.discover(f, dict(self.env, PATH=F.tool_path()))
         self.assertFalse([c for c in r["candidates"] if c["kind"] == "github_issues" and c["available"]])
 
     def test_pm_marks_are_owned_no_question(self):
@@ -154,7 +151,7 @@ class Discover(unittest.TestCase):
 class Texts(unittest.TestCase):
     def test_user_facing_texts_have_no_pmcc_jargon(self):
         with tempfile.TemporaryDirectory() as d:
-            env = {"PATH": fake_gh_path(d) + ":/usr/bin:/bin", "HOME": d, "CLAUDE_CONFIG_DIR": os.path.join(d, "cfg")}
+            env = {"PATH": F.tool_path(fake_gh_path(d)), **F.home_env(d), "CLAUDE_CONFIG_DIR": os.path.join(d, "cfg")}
             md = os.path.join(d, "md")
             F.md_folder(md)
             plain = os.path.join(d, "plain")
@@ -173,7 +170,7 @@ class Flow(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         d = self.tmp.name
         self.data = os.path.join(d, "data")
-        self.env = {"PATH": fake_gh_path(d) + ":/usr/bin:/bin", "HOME": d, "CLAUDE_CONFIG_DIR": os.path.join(d, "cfg"),
+        self.env = {"PATH": F.tool_path(fake_gh_path(d)), **F.home_env(d), "CLAUDE_CONFIG_DIR": os.path.join(d, "cfg"),
                     "CLAUDE_CODE_ENTRYPOINT": "cli"}
         self.md = os.path.join(d, "md")
         F.md_folder(self.md)
@@ -192,7 +189,7 @@ class Flow(unittest.TestCase):
         conn = registry.get_connection(self.data, self.md)
         self.assertEqual((conn["kind"], conn["how"]), ("md_folder", "asked"))
         self.assertIsNone(onboard.session_start(self.data, self.md, self.env, "S2", now=3.0)["system"])
-        self.assertEqual(oct(os.stat(os.path.join(self.data, registry.CONN_NAME)).st_mode & 0o777), "0o600")
+        F.assert_mode(self, os.path.join(self.data, registry.CONN_NAME), 0o600)
 
     def test_unanswered_is_asked_once_more_then_not_again(self):
         onboard.session_start(self.data, self.md, self.env, "S1", now=1.0)
@@ -262,15 +259,15 @@ class HookBase(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
         env.update({"ISSUE_TRACKER_DATA": self.data, "ISSUE_TRACKER_NOW": NOW, "CLAUDE_PROJECT_DIR": folder,
                     "CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cfg"),
-                    "HOME": os.path.join(self.tmp, "home"), "ISSUE_TRACKER_AUTOALLOW": "0",
-                    "PATH": self.bin + ":" + os.environ.get("PATH", "/usr/bin:/bin")})
+                    **F.home_env(os.path.join(self.tmp, "home")), "ISSUE_TRACKER_AUTOALLOW": "0",
+                    "PATH": F.tool_path(self.bin) if F.ON_WINDOWS else self.bin + ":" + os.environ.get("PATH", "/usr/bin:/bin")})
         env.update(kw)
         return env
 
     def hook(self, event, folder, payload=None, **kw):
         p = {"hook_event_name": event, "cwd": folder, "session_id": "S1"}
         p.update(payload or {})
-        r = subprocess.run([PY, HOOK, event], input=json.dumps(p, ensure_ascii=False), capture_output=True, text=True,
+        r = subprocess.run([PY, HOOK, event], input=json.dumps(p, ensure_ascii=False), capture_output=True, text=True, encoding="utf-8",
                            env=self.env(folder, **kw), timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout) if r.stdout.strip() else {}
@@ -318,7 +315,7 @@ class HookFlow(HookBase):
         for it in db["issues"].values():                                     # 새 이름 ISS-YYMMDD-코드명(2026-12-01)
             self.assertRegex(it["code"], r"^ISS-\d{6}-[a-z][a-z0-9]*(-[a-z0-9]+)+$")
         self.assertEqual((sorted(os.listdir(plain)), F.git(plain, "status", "--porcelain")), (files_before, status_before))
-        self.assertEqual(oct(os.stat(os.path.join(self.data, "issues.json")).st_mode & 0o777), "0o600")
+        F.assert_mode(self, os.path.join(self.data, "issues.json"), 0o600)
 
     def test_empty_folder_and_pm_folder_are_not_asked(self):
         empty = os.path.join(self.tmp, "empty")
@@ -411,24 +408,24 @@ class ConnectedElsewhere(unittest.TestCase):
 
     def server(self, msgs):
         p = subprocess.run([PY, SERVER], input="\n".join(json.dumps(m, ensure_ascii=False) for m in msgs) + "\n",
-                           capture_output=True, text=True, env=self.env(), cwd=self.work, timeout=30)
+                           capture_output=True, text=True, encoding="utf-8", env=self.env(), cwd=self.work, timeout=30)
         return [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
 
     def test_terminal_new_and_set_refuse(self):
         before = F.read(os.path.join(self.data, "issues.json"), "rb")
         for args in (["new", "여기서 만들 일"], ["set", "A", "--status", "끝남"]):
-            p = subprocess.run([PY, CLI] + args, capture_output=True, text=True, env=self.env(), cwd=self.work, timeout=30)
+            p = subprocess.run([PY, CLI] + args, capture_output=True, text=True, encoding="utf-8", env=self.env(), cwd=self.work, timeout=30)
             self.assertEqual(p.returncode, 2, (args, p.stdout, p.stderr))
             self.assertIn("이슈 폴더(md 파일)", p.stderr)
         self.assertEqual(F.read(os.path.join(self.data, "issues.json"), "rb"), before)
-        p = subprocess.run([PY, CLI, "view"], capture_output=True, text=True, env=self.env(), cwd=self.work, timeout=30)
+        p = subprocess.run([PY, CLI, "view"], capture_output=True, text=True, encoding="utf-8", env=self.env(), cwd=self.work, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
 
     def test_terminal_refuses_when_started_inside_the_connected_folder(self):
         sub = os.path.join(self.work, "issues")
         env = self.env()
         env.pop("CLAUDE_PROJECT_DIR")
-        p = subprocess.run([PY, CLI, "new", "아래 폴더에서"], capture_output=True, text=True, env=env, cwd=sub, timeout=30)
+        p = subprocess.run([PY, CLI, "new", "아래 폴더에서"], capture_output=True, text=True, encoding="utf-8", env=env, cwd=sub, timeout=30)
         self.assertEqual(p.returncode, 2, p.stdout)
 
     def test_tool_server_refuses_writes_shows_list_and_gives_no_guide(self):
@@ -445,7 +442,7 @@ class ConnectedElsewhere(unittest.TestCase):
 
     def test_hook_denies_write_tools(self):
         for name, decision in (("issue_new", "deny"), ("issue_update", "deny")):
-            r = subprocess.run([PY, HOOK, "PreToolUse"], capture_output=True, text=True, env=self.env(), timeout=30,
+            r = subprocess.run([PY, HOOK, "PreToolUse"], capture_output=True, text=True, encoding="utf-8", env=self.env(), timeout=30,
                                input=json.dumps({"hook_event_name": "PreToolUse", "cwd": self.work,
                                                  "tool_name": ic.TOOL_PREFIX + name, "tool_input": {}}))
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -456,7 +453,7 @@ class ConnectedElsewhere(unittest.TestCase):
     def test_sessions_here_tell_forgetting_but_never_offer_this_tracker_to_write(self):
         """크리티컬 수리 뒤: 연결된 폴더도 첫 줄 잊힘 알림은 띄운다(그 폴더 이슈 포함). 이 추적기로 만들라는 안내는 하지 않는다.
         (전에는 아무 말도 안 해서 맥 이슈 창이 없는 팀원에게는 그 폴더의 잊힘이 안 보였다.)"""
-        r = subprocess.run([PY, HOOK, "SessionStart"], capture_output=True, text=True, timeout=30,
+        r = subprocess.run([PY, HOOK, "SessionStart"], capture_output=True, text=True, encoding="utf-8", timeout=30,
                            env=self.env(ISSUE_TRACKER_NOW="2026-12-30T03:00:00+00:00", CLAUDE_CODE_ENTRYPOINT="cli"),
                            input=json.dumps({"hook_event_name": "SessionStart", "cwd": self.work, "source": "startup"}))
         o = json.loads(r.stdout)
@@ -477,7 +474,7 @@ class CardAnswerScope(unittest.TestCase):
     def setUp(self):
         self.tmp = F.tmpdir("it-ans-", self)
         self.data = os.path.join(self.tmp, "data")
-        self.env = {"PATH": fake_gh_path(self.tmp) + ":/usr/bin:/bin", "HOME": self.tmp,
+        self.env = {"PATH": F.tool_path(fake_gh_path(self.tmp)), **F.home_env(self.tmp),
                     "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cfg"), "CLAUDE_CODE_ENTRYPOINT": "cli"}
         self.plain = os.path.join(self.tmp, "plain")
         F.git_project(self.plain)
@@ -577,7 +574,7 @@ class CardReplyWords(unittest.TestCase):
     def setUp(self):
         self.tmp = F.tmpdir("it-words-", self)
         self.data = os.path.join(self.tmp, "data")
-        self.env = {"PATH": fake_gh_path(self.tmp) + ":/usr/bin:/bin", "HOME": self.tmp,
+        self.env = {"PATH": F.tool_path(fake_gh_path(self.tmp)), **F.home_env(self.tmp),
                     "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cfg"), "CLAUDE_CODE_ENTRYPOINT": "cli"}
         self.plain = os.path.join(self.tmp, "plain")
         F.git_project(self.plain)
@@ -672,7 +669,7 @@ class CardWindow(unittest.TestCase):
     def setUp(self):
         self.tmp = F.tmpdir("it-win-", self)
         self.data = os.path.join(self.tmp, "data")
-        self.env = {"PATH": fake_gh_path(self.tmp) + ":/usr/bin:/bin", "HOME": self.tmp,
+        self.env = {"PATH": F.tool_path(fake_gh_path(self.tmp)), **F.home_env(self.tmp),
                     "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cfg"), "CLAUDE_CODE_ENTRYPOINT": "cli"}
         self.plain = os.path.join(self.tmp, "plain")
         F.git_project(self.plain)
@@ -803,7 +800,7 @@ class FindingEdges(unittest.TestCase):
     def setUp(self):
         self.tmp = F.tmpdir("it-edge-", self)
         self.data = os.path.join(self.tmp, "data")
-        self.env = {"PATH": fake_gh_path(self.tmp) + ":/usr/bin:/bin", "HOME": self.tmp,
+        self.env = {"PATH": F.tool_path(fake_gh_path(self.tmp)), **F.home_env(self.tmp),
                     "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cfg"), "CLAUDE_CODE_ENTRYPOINT": "cli"}
 
     def folder(self, name):
@@ -815,6 +812,7 @@ class FindingEdges(unittest.TestCase):
         return [c["label"] for c in onboard.discover(f, self.env)["candidates"] if c["kind"] == "todo_file"]
 
     # 결함 3 ─ 맥은 대소문자를 안 가려 TODO.md 하나가 「TODO.md」·「todo.md」 두 번 나왔다
+    @F.posix_only("바로가기(symlink) 만들기에 윈도우는 관리자·개발자 모드가 필요하다")
     def test_one_todo_file_is_offered_once_under_its_real_name(self):
         f = self.folder("td")
         F.todo_file(f)
@@ -848,6 +846,9 @@ class FindingEdges(unittest.TestCase):
         F.write(os.path.join(g, "issues"), "폴더가 아니라 파일")
         self.assertIsNone(onboard.owned_of(g))
         self.assertIsNone(onboard.ensure_owned(self.data, g))
+
+    @F.posix_only("chmod 로 폴더 읽기를 막을 수 없다(윈도우의 chmod 는 읽기 전용 표시만 바꾼다)")
+    def test_command_center_with_unreadable_issues_does_not_break_finding(self):
         h = self.folder("cc3")                                    # issues/ 를 못 읽어도(권한) 죽지 않는다
         os.makedirs(os.path.join(h, "command-center"))
         os.makedirs(os.path.join(h, "issues"))
@@ -1221,6 +1222,7 @@ class HookEdges(HookBase):
         self.assertFalse(os.path.exists(os.path.join(self.data, "issues.json")) and
                          json.loads(F.read(os.path.join(self.data, "issues.json")))["issues"])
 
+    @F.posix_only("느린 git 은 #!/bin/sh 가짜 git 이다(윈도우는 확장자 없는 대본을 못 띄움 · 느린 git 판단은 GIT_TIMEOUT 시험이 윈도우에서도 본다)")
     def test_slow_git_through_the_hook_is_tried_again(self):
         slow = os.path.join(self.tmp, "slowbin")
         os.makedirs(slow)
@@ -1228,7 +1230,7 @@ class HookEdges(HookBase):
         os.chmod(os.path.join(slow, "git"), 0o755)
         plain = os.path.join(self.tmp, "plain")
         F.git_project(plain)
-        msg, _ = self.start(plain, PATH=slow + ":" + self.bin + ":/usr/bin:/bin")
+        msg, _ = self.start(plain, PATH=slow + ":" + F.tool_path(self.bin))
         self.assertNotIn("만들까요", msg)
         self.assertEqual(registry.get_connection(self.data, plain)["how"], "retry")
         msg, _ = self.start(plain)
@@ -1296,6 +1298,7 @@ class HookEdges(HookBase):
         self.say(md, "<task-notification>\n<task-id>x</task-id>\n</task-notification>")
         self.assertIn("연결했습니다", self.say(md, "1번"))
 
+    @F.posix_only("느린 git 은 #!/bin/sh 가짜 git 이다(윈도우는 확장자 없는 대본을 못 띄움 · 느린 git 판단은 GIT_TIMEOUT 시험이 윈도우에서도 본다)")
     def test_compact_through_the_hook_does_not_use_a_try(self):
         slow = os.path.join(self.tmp, "slowbin")
         os.makedirs(slow)
@@ -1303,7 +1306,7 @@ class HookEdges(HookBase):
         os.chmod(os.path.join(slow, "git"), 0o755)
         plain = os.path.join(self.tmp, "plain")
         F.git_project(plain)
-        path = slow + ":" + self.bin + ":/usr/bin:/bin"
+        path = slow + ":" + F.tool_path(self.bin)
         self.start(plain, PATH=path)
         self.hook("SessionStart", plain, {"source": "compact"}, PATH=path)
         conn = registry.get_connection(self.data, plain)
@@ -1339,7 +1342,7 @@ class FreshSessionsOnly(HookBase):
 
     def setUp(self):
         super().setUp()
-        self.env_ = {"PATH": self.bin + ":/usr/bin:/bin", "HOME": self.tmp, "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cfg"),
+        self.env_ = {"PATH": F.tool_path(self.bin), **F.home_env(self.tmp), "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cfg"),
                      "CLAUDE_CODE_ENTRYPOINT": "cli"}
         self.made = []
 
@@ -1445,7 +1448,7 @@ class SameNameFolders(HookBase):
         call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                 "params": {"name": "issue_new", "arguments": {"title": title, "name": "made-here"}}}
         p = subprocess.run([PY, SERVER], input="\n".join(json.dumps(m, ensure_ascii=False) for m in (self.init_call(), call)) + "\n",
-                           capture_output=True, text=True, env=self.env(folder), cwd=folder, timeout=30)
+                           capture_output=True, text=True, encoding="utf-8", env=self.env(folder), cwd=folder, timeout=30)
         out = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
         self.assertIn("만들었습니다", out[1]["result"]["content"][0]["text"], out)
 
@@ -1479,7 +1482,7 @@ class SameNameFolders(HookBase):
     def test_issue_made_here_through_the_terminal_while_the_card_waits_is_remembered(self):
         one, _ = self.two_apps()
         self.hook_start(one, "s1")
-        p = subprocess.run([PY, CLI, "new", "터미널에서 적은 일", "--name", "terminal-work"], capture_output=True, text=True, env=self.env(one), cwd=one,
+        p = subprocess.run([PY, CLI, "new", "터미널에서 적은 일", "--name", "terminal-work"], capture_output=True, text=True, encoding="utf-8", env=self.env(one), cwd=one,
                            timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(registry.get_connection(self.data, one)["pending"].get("wrote"))
@@ -1502,7 +1505,7 @@ class ResumedIssues(HookBase):
         msgs += [{"jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": {"name": n, "arguments": a}}
                  for i, (n, a) in enumerate(calls)]
         p = subprocess.run([PY, SERVER], input="\n".join(json.dumps(m, ensure_ascii=False) for m in msgs) + "\n",
-                           capture_output=True, text=True, env=self.env(folder), cwd=folder, timeout=30)
+                           capture_output=True, text=True, encoding="utf-8", env=self.env(folder), cwd=folder, timeout=30)
         out = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
         return [(o["result"]["content"][0]["text"], o["result"]["isError"]) for o in out[1:]]
 
@@ -1593,7 +1596,7 @@ class ResumedIssues(HookBase):
         store = ic.Store(self.data)
         with store.tx() as db:
             ic.new_issue(db, "이어 연 세션에서 만든 일", ic.parse_t(NOW), proj="plain")
-        env = {"PATH": self.bin + ":/usr/bin:/bin", "HOME": self.tmp, "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cfg"),
+        env = {"PATH": F.tool_path(self.bin), **F.home_env(self.tmp), "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cfg"),
                "CLAUDE_CODE_ENTRYPOINT": "cli"}
         old = onboard.GIT_TIMEOUT
         onboard.GIT_TIMEOUT = 0.0005
@@ -1622,13 +1625,13 @@ class ResumedIssues(HookBase):
         later = self.hook("SessionStart", r, {"source": "startup", "session_id": "later"},
                           ISSUE_TRACKER_NOW="2026-12-30T03:00:00+00:00").get("systemMessage") or ""
         self.assertIn("잊혀진 4", later)                  # 잊힘 알림에 센다(할 일 파일의 열린 항목 3 + 이 추적기 이슈 1)
-        view = subprocess.run([PY, CLI, "view"], capture_output=True, text=True, env=self.env(r), cwd=r, timeout=30).stdout
+        view = subprocess.run([PY, CLI, "view"], capture_output=True, text=True, encoding="utf-8", env=self.env(r), cwd=r, timeout=30).stdout
         self.assertIn("이어 연 세션에서 만든 일", view)                                  # 보기에도 남는다
         home = os.path.join(self.tmp, "home")
         os.makedirs(home, exist_ok=True)
         env = self.env(home)
         env.pop("CLAUDE_PROJECT_DIR")
-        p = subprocess.run([PY, CLI, "set", code, "--status", "done"], capture_output=True, text=True, env=env, cwd=home, timeout=30)
+        p = subprocess.run([PY, CLI, "set", code, "--status", "done"], capture_output=True, text=True, encoding="utf-8", env=env, cwd=home, timeout=30)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn(ic.find(ic.Store(self.data).load(), code)["st"], ic.CLOSED)
 

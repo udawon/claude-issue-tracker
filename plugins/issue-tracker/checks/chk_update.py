@@ -351,7 +351,7 @@ class HookBase(Layout):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER", "TERM_PROGRAM", "VSCODE"))}
         env.update({"CLAUDE_CONFIG_DIR": self.cfg, "CLAUDE_PLUGIN_ROOT": self.root, "CLAUDE_PLUGIN_DATA": self.data(),
                     "CLAUDE_PROJECT_DIR": self.work, "ISSUE_TRACKER_NOW": NOW, "ISSUE_TRACKER_WINDOW": "0",
-                    "CLAUDE_CODE_ENTRYPOINT": "cli", "HOME": self.home, U.FEED_ENV if U else "X": self.feed})
+                    "CLAUDE_CODE_ENTRYPOINT": "cli", **F.home_env(self.home), U.FEED_ENV if U else "X": self.feed})
         env.update(kw)
         return {k: v for k, v in env.items() if v is not None}
 
@@ -359,7 +359,7 @@ class HookBase(Layout):
         p = {"hook_event_name": event, "cwd": cwd or self.work, "session_id": "s1"}
         p.update(payload)
         r = subprocess.run([PY, os.path.join(self.root, "hooks", "hook.py"), event], input=json.dumps(p, ensure_ascii=False),
-                           capture_output=True, text=True, env=self.env(**kw), cwd=cwd or self.work, timeout=30)
+                           capture_output=True, text=True, encoding="utf-8", env=self.env(**kw), cwd=cwd or self.work, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout) if r.stdout.strip() else {}
 
@@ -493,7 +493,7 @@ class CardFlow(HookBase):
         U.save(os.path.join(self.tmp, "d2"), {"v": 1, "checked": time.time(), "remote": {"version": "99.0.0", "sections": []}})
         env = self.env(CLAUDE_PLUGIN_ROOT=PLUGIN, CLAUDE_PLUGIN_DATA=os.path.join(self.tmp, "d2"))
         env.pop(U.FEED_ENV, None)
-        r = subprocess.run([PY, os.path.join(PLUGIN, "hooks", "hook.py"), "SessionStart"], capture_output=True, text=True,
+        r = subprocess.run([PY, os.path.join(PLUGIN, "hooks", "hook.py"), "SessionStart"], capture_output=True, text=True, encoding="utf-8",
                            input=json.dumps({"session_id": "s1", "cwd": self.work, "source": "startup"}), env=env, timeout=30)
         self.assertNotIn(CARD, r.stdout)
 
@@ -711,7 +711,7 @@ class ToolFlow(HookBase):
         env = self.env(CLAUDE_CODE_EXECPATH=self.claude, FAKE_LOG=self.log, FAKE_MODE=mode, FAKE_OLD=self.own,
                        FAKE_NEW=bump(self.own), **kw)
         msgs = [{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "plugin_update", "arguments": args}}]
-        p = subprocess.run([PY, os.path.join(self.root, "mcp", "server.py")], capture_output=True, text=True, env=env,
+        p = subprocess.run([PY, os.path.join(self.root, "mcp", "server.py")], capture_output=True, text=True, encoding="utf-8", env=env,
                            input="\n".join(json.dumps(m) for m in msgs) + "\n", cwd=self.work, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
         res = json.loads(p.stdout.splitlines()[-1])["result"]
@@ -725,11 +725,12 @@ class ToolFlow(HookBase):
 
     def test_the_tool_is_listed(self):
         msgs = [{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}]
-        p = subprocess.run([PY, os.path.join(self.root, "mcp", "server.py")], capture_output=True, text=True, env=self.env(),
+        p = subprocess.run([PY, os.path.join(self.root, "mcp", "server.py")], capture_output=True, text=True, encoding="utf-8", env=self.env(),
                            input=json.dumps(msgs[0]) + "\n", cwd=self.work, timeout=30)
         names = [t["name"] for t in json.loads(p.stdout.splitlines()[-1])["result"]["tools"]]
         self.assertIn("plugin_update", names)
 
+    @F.posix_only("가짜 claude 가 #!/bin/sh 대본이다(윈도우는 확장자 없는 대본을 못 띄움)")
     def test_yes_refreshes_the_catalog_then_updates_with_the_running_claude(self):
         self.fresh_seed()
         self.start()
@@ -744,6 +745,7 @@ class ToolFlow(HookBase):
         self.assertEqual({r["noauto"] for r in runs}, {"1"})                               # Claude Code 자체는 안 건드림
         self.assertIsNone(self.state().get("pending"))
 
+    @F.posix_only("가짜 claude 가 #!/bin/sh 대본이다(윈도우는 확장자 없는 대본을 못 띄움)")
     def test_the_desktop_app_is_told_to_open_a_new_conversation_only(self):
         self.fresh_seed()
         text, err = self.call({"choice": "yes"}, CLAUDE_CODE_ENTRYPOINT="claude-desktop")
@@ -751,6 +753,7 @@ class ToolFlow(HookBase):
         self.assertIn("새 대화", text)
         self.assertNotIn("/reload-plugins", text)
 
+    @F.posix_only("가짜 claude 가 #!/bin/sh 대본이다(윈도우는 확장자 없는 대본을 못 띄움)")
     def test_a_failed_install_tells_the_manual_commands_and_asks_again_tomorrow(self):
         self.fresh_seed()
         text, err = self.call({"choice": "yes"}, mode="mkfail")
@@ -760,6 +763,7 @@ class ToolFlow(HookBase):
         self.assertEqual(len(self.runs()), 1)                                              # 장터가 안 되면 설치로 안 넘어감
         self.assertEqual(self.state()["later"], (local(NOW) + dt.timedelta(days=1)).isoformat())
 
+    @F.posix_only("가짜 claude 가 #!/bin/sh 대본이다(윈도우는 확장자 없는 대본을 못 띄움)")
     def test_already_latest_is_said_plainly(self):
         self.fresh_seed()
         text, err = self.call({"choice": "yes"}, mode="same")
@@ -798,6 +802,7 @@ class ToolFlow(HookBase):
         self.assertEqual(seen, [["plugin", "marketplace", "update", "team-tools", "--json"],
                                 ["plugin", "update", "%s@team-tools" % NAME, "--scope", "user", "--json"]])
 
+    @F.posix_only("가짜 claude 가 #!/bin/sh 대본이다(윈도우는 확장자 없는 대본을 못 띄움)")
     def test_yes_uses_up_the_card_answer(self):
         self.fresh_seed()
         self.start()
@@ -814,6 +819,7 @@ class ToolFlow(HookBase):
         self.assertIn("새 판 알림 첫 줄" if bump(self.own) == "0.5.0" else CARD, text)
         self.assertEqual(self.runs(), [])                                                  # 확인만 · 설치 안 함
 
+    @F.posix_only("자동 허용은 훅을 띄운 claude 의 명령줄을 읽어 가른다 · 윈도우는 늘 끔(chk_windows AllowNoticeOnce)")
     def test_the_tool_is_allowed_without_a_prompt_but_not_in_a_pm_folder(self):
         data = os.path.join(self.tmp, "d3")
         p = entry_hook("PreToolUse", {"session_id": "s1", "tool_name": TOOL, "tool_input": {}}, data)
@@ -913,7 +919,7 @@ class Cadence(Layout):
                 "print(U._local_date(dt.datetime(2026, 12, 7, 16, 0, tzinfo=u)).isoformat()); "
                 "print(U.due({'checked': dt.datetime(2026, 12, 7, 14, 0, tzinfo=u).timestamp()}, "
                 "dt.datetime(2026, 12, 7, 16, 0, tzinfo=u).timestamp()))") % os.path.join(PLUGIN, "lib")
-        r = subprocess.run([PY, "-I", "-c", code], env=dict(os.environ, TZ="Asia/Seoul"), capture_output=True, text=True,
+        r = subprocess.run([PY, "-I", "-c", code], env=dict(os.environ, TZ=F.tz_name("Asia/Seoul")), capture_output=True, text=True, encoding="utf-8",
                            timeout=30)
         self.assertEqual(r.stdout.split(), ["2026-12-08", "True"], r.stderr)
 
@@ -957,7 +963,7 @@ class OffSwitch(HookBase):
     def test_off_through_the_tool_server_says_how_to_turn_it_on(self):
         self.publish(bump(self.own))
         msgs = [{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "plugin_update", "arguments": {}}}]
-        p = subprocess.run([PY, os.path.join(self.root, "mcp", "server.py")], capture_output=True, text=True,
+        p = subprocess.run([PY, os.path.join(self.root, "mcp", "server.py")], capture_output=True, text=True, encoding="utf-8",
                            env=self.env(ISSUE_TRACKER_UPDATE_CHECK="0"), input=json.dumps(msgs[0]) + "\n", cwd=self.work, timeout=60)
         text = json.loads(p.stdout.splitlines()[-1])["result"]["content"][0]["text"]
         self.assertIn("꺼져 있습니다", text)
@@ -965,6 +971,7 @@ class OffSwitch(HookBase):
         self.assertNotIn("remote", json.dumps(self.state() if os.path.exists(os.path.join(self.data(), U.STATE)) else {}))
 
 
+@F.posix_only("「예」 뒤 설치 자동 허용은 훅을 띄운 claude 의 명령줄을 읽어 가른다 · 윈도우는 늘 끔(chk_windows AllowNoticeOnce)")
 class Consent(HookBase):
     """반증 ⑤: 자동 허용이 「사용자가 예라고 했는지」를 안 봤다. 설치(choice=yes)는 그 대화에서 카드에 「예」라고 답한 기록이 있어야
     승인 창 없이 돈다 — 기록은 훅이 적고, 허용(PreToolUse)이 읽고, 도구가 받은 뒤 지운다."""
@@ -1197,6 +1204,7 @@ class Limits(unittest.TestCase):
         finally:
             U.find_gh = real
 
+    @F.posix_only("가짜 gh 가 #! 줄로 도는 대본이다(윈도우는 확장자 없는 대본을 못 띄움)")
     def test_a_gh_that_hangs_is_cut(self):
         need()
         d = F.tmpdir("it-gh-", self)

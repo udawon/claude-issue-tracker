@@ -54,10 +54,7 @@ JARGON = ("엑스트라", "PMCC", "CAND", "정산", "원장", "outbox", "갈래"
 
 def fake_gh_path(d):
     b = os.path.join(d, "bin")
-    os.makedirs(b, exist_ok=True)
-    p = os.path.join(b, "gh")
-    F.write(p, "#!/bin/sh\nexit 0\n")
-    os.chmod(p, 0o755)
+    F.fake_command(b, "gh", "exit 0\n")
     return b
 
 
@@ -73,15 +70,15 @@ class DeskBase(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
         env.update({"ISSUE_TRACKER_DATA": self.data, "ISSUE_TRACKER_NOW": NOW, "CLAUDE_PROJECT_DIR": folder,
                     "CLAUDE_CODE_ENTRYPOINT": DESK, "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cfg"),
-                    "HOME": os.path.join(self.tmp, "home"), "ISSUE_TRACKER_AUTOALLOW": "0", "ISSUE_TRACKER_WINDOW": "0",
-                    "PATH": self.bin + ":" + os.environ.get("PATH", "/usr/bin:/bin")})
+                    **F.home_env(os.path.join(self.tmp, "home")), "ISSUE_TRACKER_AUTOALLOW": "0", "ISSUE_TRACKER_WINDOW": "0",
+                    "PATH": F.tool_path(self.bin) if F.ON_WINDOWS else self.bin + ":" + os.environ.get("PATH", "/usr/bin:/bin")})
         env.update(kw)
         return env
 
     def hook(self, event, folder, payload=None, sid="S1", **kw):
         p = {"hook_event_name": event, "cwd": folder, "session_id": sid}
         p.update(payload or {})
-        r = subprocess.run([PY, HOOK, event], input=json.dumps(p, ensure_ascii=False), capture_output=True, text=True,
+        r = subprocess.run([PY, HOOK, event], input=json.dumps(p, ensure_ascii=False), capture_output=True, text=True, encoding="utf-8",
                            env=self.env(folder, **kw), timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout) if r.stdout.strip() else {}
@@ -100,7 +97,7 @@ class DeskBase(unittest.TestCase):
         msgs = [{"jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": {"name": n, "arguments": a}}
                 for i, (n, a) in enumerate(calls)]
         p = subprocess.run([PY, SERVER], input="\n".join(json.dumps(m, ensure_ascii=False) for m in msgs) + "\n",
-                           capture_output=True, text=True, cwd=folder, env=self.env(folder, **kw), timeout=60)
+                           capture_output=True, text=True, encoding="utf-8", cwd=folder, env=self.env(folder, **kw), timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
         out = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
         return [(o["result"]["content"][0]["text"], bool(o["result"].get("isError"))) for o in out]
@@ -391,11 +388,12 @@ class ConnectTool(DeskBase):
         self.assertIn("issue_connect", ic.TOOL_NAMES)
         self.assertNotIn("issue_connect", ic.WRITE_TOOLS)
         p = subprocess.run([PY, SERVER], input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n",
-                           capture_output=True, text=True, cwd=self.tmp, env=self.env(self.tmp), timeout=30)
+                           capture_output=True, text=True, encoding="utf-8", cwd=self.tmp, env=self.env(self.tmp), timeout=30)
         tools = {t["name"]: t for t in json.loads(p.stdout.splitlines()[0])["result"]["tools"]}
         self.assertIn("choice", tools["issue_connect"]["inputSchema"]["properties"])
         self.assertIn("사용자", tools["issue_connect"]["description"])            # 사용자가 고른 것만
 
+    @F.posix_only("자동 허용은 훅을 띄운 claude 의 명령줄을 읽어 가른다 · 윈도우는 늘 끔(chk_windows AllowNoticeOnce)")
     def test_issue_connect_is_allowed_without_a_prompt_except_in_a_pm_folder(self):
         md = os.path.join(self.tmp, "md")
         F.md_folder(md)

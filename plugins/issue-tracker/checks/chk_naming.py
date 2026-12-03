@@ -101,8 +101,8 @@ class NewNames(unittest.TestCase):
             data = os.path.join(tmp, tz.replace("/", "-"))
             cwd = os.path.join(tmp, "work")
             os.makedirs(cwd, exist_ok=True)
-            p = subprocess.run([PY, SERVER], input=json.dumps(call) + "\n", capture_output=True, text=True, cwd=cwd,
-                               env=base_env(data, TZ=tz, ISSUE_TRACKER_NOW="2026-11-30T16:30:00+00:00"), timeout=30)
+            p = subprocess.run([PY, SERVER], input=json.dumps(call) + "\n", capture_output=True, text=True, encoding="utf-8", cwd=cwd,
+                               env=base_env(data, TZ=F.tz_name(tz), ISSUE_TRACKER_NOW="2026-11-30T16:30:00+00:00"), timeout=30)
             got[tz] = json.loads(p.stdout.splitlines()[0])["result"]["content"][0]["text"]
         self.assertIn("ISS-261201-late-night-task", got["Asia/Seoul"])
         self.assertIn("ISS-261130-late-night-task", got["UTC"])
@@ -327,7 +327,7 @@ class Entries(unittest.TestCase):
                 call(4, "issue_new", {"title": "로그인", "name": "로그인"}),
                 call(5, "issue_update", {"code": "button-copy", "status": "끝남"})]
         p = subprocess.run([PY, SERVER], input="\n".join(json.dumps(m, ensure_ascii=False) for m in msgs) + "\n",
-                           capture_output=True, text=True, cwd=cwd, env=base_env(data), timeout=30)
+                           capture_output=True, text=True, encoding="utf-8", cwd=cwd, env=base_env(data), timeout=30)
         out = {o["id"]: o for o in (json.loads(l) for l in p.stdout.splitlines())}
         tool = next(t for t in out[0]["result"]["tools"] if t["name"] == "issue_new")
         self.assertIn("name", tool["inputSchema"]["required"])
@@ -346,7 +346,7 @@ class Entries(unittest.TestCase):
         tmp = F.tmpdir("it-name-cli-", self)
         data, cwd = os.path.join(tmp, "data"), os.path.join(tmp, "app")
         os.makedirs(cwd)
-        run = lambda *a: subprocess.run([PY, CLI] + list(a), capture_output=True, text=True, cwd=cwd, env=base_env(data),
+        run = lambda *a: subprocess.run([PY, CLI] + list(a), capture_output=True, text=True, encoding="utf-8", cwd=cwd, env=base_env(data),
                                         timeout=30)
         p1 = run("new", "결제 화면 정리")
         self.assertEqual(p1.returncode, 2)
@@ -366,11 +366,11 @@ class Entries(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
         env.update({"ISSUE_TRACKER_DATA": os.path.join(tmp, "data"), "ISSUE_TRACKER_NOW": "2026-12-01T03:00:00+00:00",
                     "CLAUDE_PROJECT_DIR": plain, "CLAUDE_CODE_ENTRYPOINT": "cli", "ISSUE_TRACKER_AUTOALLOW": "0",
-                    "ISSUE_TRACKER_WINDOW": "0", "HOME": os.path.join(tmp, "home"),
+                    "ISSUE_TRACKER_WINDOW": "0", **F.home_env(os.path.join(tmp, "home")),
                     "CLAUDE_CONFIG_DIR": os.path.join(tmp, "cfg")})
         for ev, extra in (("SessionStart", {"source": "startup"}), ("UserPromptSubmit", {"prompt": "예"})):
             pl = dict({"hook_event_name": ev, "cwd": plain, "session_id": "S1"}, **extra)
-            r = subprocess.run([PY, HOOK, ev], input=json.dumps(pl, ensure_ascii=False), capture_output=True, text=True,
+            r = subprocess.run([PY, HOOK, ev], input=json.dumps(pl, ensure_ascii=False), capture_output=True, text=True, encoding="utf-8",
                                env=env, timeout=30)
             self.assertEqual(r.returncode, 0, r.stderr)
         db = json.loads(F.read(os.path.join(tmp, "data", "issues.json")))
@@ -409,7 +409,7 @@ class WindowNames(unittest.TestCase):
         prog = os.path.join(F.tmpdir("it-name-js-", self), "p.js")
         with open(prog, "w", encoding="utf-8") as fh:
             fh.write(prelude + src[a:b] + "\nJSON.stringify(" + expr + ");\n")
-        r = subprocess.run([OSASCRIPT, "-l", "JavaScript", prog], capture_output=True, text=True, timeout=60)
+        r = subprocess.run([OSASCRIPT, "-l", "JavaScript", prog], capture_output=True, text=True, encoding="utf-8", timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
 
@@ -489,7 +489,7 @@ class ReservedNames(unittest.TestCase):
                 call(3, "issue_new", {"title": "이름이 a-1", "name": "a-1"}),
                 call(4, "issue_new", {"title": "이름이 IT-5", "name": "IT-5"})]
         p = subprocess.run([PY, SERVER], input="\n".join(json.dumps(m, ensure_ascii=False) for m in msgs) + "\n",
-                           capture_output=True, text=True, cwd=cwd, env=base_env(data), timeout=30)
+                           capture_output=True, text=True, encoding="utf-8", cwd=cwd, env=base_env(data), timeout=30)
         out = {o["id"]: o["result"] for o in (json.loads(l) for l in p.stdout.splitlines())}
         for i in (1, 3, 4):
             self.assertTrue(out[i]["isError"], out[i])

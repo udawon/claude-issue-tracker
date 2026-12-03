@@ -318,4 +318,8 @@ def main(argv=None, env=None) -> int:
 
 
 if __name__ == "__main__":
+    if os.path.dirname(_HERE) not in sys.path:
+        sys.path.insert(0, os.path.dirname(_HERE))
+    import oscompat  # noqa: E402
+    oscompat.utf8_stdio()                 # 한 줄 JSON 을 UTF-8 로(윈도우 시스템 코드 페이지에서 한글 제목이 깨지거나 죽지 않게 · 2026-12-03)
     sys.exit(main())

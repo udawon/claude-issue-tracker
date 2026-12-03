@@ -464,7 +464,7 @@ class WindowEntryInstalled(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
         env["CLAUDE_CONFIG_DIR"] = cfg
         p = subprocess.run([PY, "-I", "-B", os.path.join(root, "lib", "connect", "feed.py"), "--root", work,
-                            "--today", T], capture_output=True, text=True, env=env, timeout=30)
+                            "--today", T], capture_output=True, text=True, encoding="utf-8", env=env, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         titles = [n["title"] for t in json.loads(p.stdout)["trees"] for n in t["nodes"]]
         self.assertEqual(titles, ["설치본 기록의 일"])
@@ -531,7 +531,7 @@ class Filters(unittest.TestCase):
         with open(os.path.join(self.data, follow.FOLLOW_NAME), encoding="utf-8") as fh:
             raw = fh.read()
         self.assertNotIn(self.tmp.name, raw)
-        self.assertEqual(oct(os.stat(os.path.join(self.data, follow.FOLLOW_NAME)).st_mode & 0o777), "0o600")
+        F.assert_mode(self, os.path.join(self.data, follow.FOLLOW_NAME), 0o600)
 
 
 class Registry(unittest.TestCase):
@@ -543,8 +543,8 @@ class Registry(unittest.TestCase):
             os.makedirs(work)
             registry.save_connection(data, work, {"kind": "md_folder", "cfg": {"dir": os.path.join(work, "issues")}, "how": "asked"})
             p = os.path.join(data, registry.CONN_NAME)
-            self.assertEqual(oct(os.stat(p).st_mode & 0o777), "0o600")
-            self.assertEqual(oct(os.stat(data).st_mode & 0o777), "0o700")
+            F.assert_mode(self, p, 0o600)
+            F.assert_mode(self, data, 0o700)
             self.assertEqual(registry.get_connection(data, work)["kind"], "md_folder")
 
 

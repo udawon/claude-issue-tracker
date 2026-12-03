@@ -46,7 +46,11 @@ def fake(name):
 def under(chain, argv, launch=(), **run_kw):
     """chain 의 이름들을 바깥→안 순서로 겹친 셸 밑에서 argv 를 돌린다. 맨 안쪽(훅의 부모)이 chain[-1].
     실제 Claude Code 도 훅을 「claude → /bin/sh -c → python」 으로 띄운다(5단계 실측).
-    launch = 맨 바깥(chain[0] · 띄운 프로세스 자리)의 뒷 낱말 — 띄운 명령 흉내."""
+    launch = 맨 바깥(chain[0] · 띄운 프로세스 자리)의 뒷 낱말 — 띄운 명령 흉내.
+    윈도우(자동 시험)에는 /bin/sh 도 그것을 가리키는 바로가기도 없다 → argv 를 바로 돌린다(사슬 없음). 윈도우의 훅은 띄운 claude 의
+    명령줄을 늘 못 읽으므로 사슬로 가를 것도 없다 · 사슬에 기대는 시험(자동 허용 판정)은 건너뛴다(chk_windows AllowNoticeOnce 가 윈도우 쪽)."""
+    if support.ON_WINDOWS:
+        return subprocess.run(argv, **run_kw)
     import shlex
     cmd = " ".join(shlex.quote(a) for a in argv) + "; exit $?"
     for i, name in enumerate(reversed(chain)):
@@ -63,11 +67,11 @@ NO_CLAUDE = ("claude", "wrap", "wrap", "wrap")
 def hook(event, payload, data, raw=None, chain=("claude", "sh"), launch=(), **kw):
     """기본은 실제와 같은 자리 — 이름이 claude 인 프로세스 밑의 셸에서 훅이 돈다."""
     return under(chain, [PY, HOOK, event], launch, input=raw if raw is not None else json.dumps(payload),
-                 capture_output=True, text=True, env=base_env(data, **kw), timeout=30)
+                 capture_output=True, text=True, encoding="utf-8", env=base_env(data, **kw), timeout=30)
 
 
 def cli(args, data, cwd=None, **kw):
-    return subprocess.run([PY, CLI] + args, capture_output=True, text=True, env=base_env(data, **kw),
+    return subprocess.run([PY, CLI] + args, capture_output=True, text=True, encoding="utf-8", env=base_env(data, **kw),
                           cwd=cwd, timeout=30)
 
 
@@ -81,6 +85,7 @@ class HooksNeverBlock(unittest.TestCase):
         self.tmp = support.tmpdir("it-hook-", self)
         self.data = os.path.join(self.tmp, "data")
 
+    @support.posix_only("/bin/sh 로 훅 명령을 돌린다(윈도우 셸 셋은 chk_windows LaunchCommands)")
     def test_every_hook_command_is_guarded(self):
         """3단계 결함: 스크립트를 못 열면 python 이 종료 2 → PreToolUse 에서 담당 호출이 막혔다.
         지키는 꼴은 「; exit 0」(2026-12-03 · 옛 「|| true」 는 윈도우 PowerShell 5.1 이 모른다 · chk_windows LaunchCommands)."""
@@ -94,7 +99,7 @@ class HooksNeverBlock(unittest.TestCase):
         empty_root = os.path.join(self.tmp, "no-plugin-here")
         os.makedirs(empty_root)
         for c in set(cmds):
-            p = subprocess.run(["/bin/sh", "-c", c], input="{}", capture_output=True, text=True,
+            p = subprocess.run(["/bin/sh", "-c", c], input="{}", capture_output=True, text=True, encoding="utf-8",
                                env=dict(base_env(self.data), CLAUDE_PLUGIN_ROOT=empty_root), timeout=30)
             self.assertEqual(p.returncode, 0, (c, p.stderr))
 
@@ -104,6 +109,7 @@ class HooksNeverBlock(unittest.TestCase):
                 p = hook(ev, None, self.data, raw=raw)
                 self.assertEqual(p.returncode, 0, (ev, raw, p.stderr))
 
+    @support.posix_only("chmod 로 폴더를 못 쓰게 만들 수 없다(윈도우 폴더의 읽기 전용 표시는 파일 만들기를 막지 않음)")
     def test_unwritable_data_dir_exit_0(self):
         os.makedirs(self.data)
         os.chmod(self.data, 0o500)
@@ -121,8 +127,8 @@ class HooksNeverBlock(unittest.TestCase):
         out = json.loads(p.stdout)
         self.assertIn("알아서 이슈로 만들어", out.get("systemMessage", ""))                # 처음 안내(2026-12-02 자동 정리)
         self.assertIn("「○○ 밑으로」", out.get("systemMessage", ""))
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.data, "issues.json")).st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(os.stat(self.data).st_mode), 0o700)
+        support.assert_mode(self, os.path.join(self.data, "issues.json"), 0o600)
+        support.assert_mode(self, self.data, 0o700)
         p2 = hook("SessionStart", {"session_id": "s2", "cwd": "/w/app", "source": "startup"}, self.data)
         self.assertNotIn("systemMessage", json.loads(p2.stdout or "{}"))
 
@@ -165,7 +171,7 @@ class HooksNeverBlock(unittest.TestCase):
         talk = lambda args, now: subprocess.run(
             [PY, SERVER], input="\n".join(json.dumps({"jsonrpc": "2.0", "id": i + 1, "method": "tools/call",
                                                       "params": {"name": n, "arguments": a}}) for i, (n, a) in enumerate(args)) + "\n",
-            capture_output=True, text=True, env=base_env(self.data, ISSUE_TRACKER_NOW=now, CLAUDE_PROJECT_DIR=self.tmp), timeout=30)
+            capture_output=True, text=True, encoding="utf-8", env=base_env(self.data, ISSUE_TRACKER_NOW=now, CLAUDE_PROJECT_DIR=self.tmp), timeout=30)
         talk([("issue_new", {"title": "메인 응대", "name": "main-reply"}),
               ("issue_new", {"title": "미룬 서브", "parent": "main-reply", "later": True, "name": "held-sub"})], day1)
         for resp in ("[A] 메인", "[A-1] 서브"):
@@ -205,6 +211,7 @@ class HooksNeverBlock(unittest.TestCase):
         self.assertNotIn("systemMessage", out)                         # 대화 중 요약 때는 알림을 되풀이하지 않는다
         self.assertIn("오래된 일", out["hookSpecificOutput"]["additionalContext"])   # 모델 맥락은 다시 넣는다
 
+    @support.posix_only("훅을 띄운 claude 의 명령줄로 자동 허용을 가른다 · 윈도우는 명령줄을 못 읽어 늘 끔(chk_windows AllowNoticeOnce)")
     def test_pre_tool_use_allows_only_own_tools(self):
         p = hook("PreToolUse", {"session_id": "s1", "tool_name": "mcp__plugin_issue-tracker_tracker__issue_new",
                                 "tool_input": {"title": "x"}}, self.data)
@@ -252,7 +259,7 @@ class HooksNeverBlock(unittest.TestCase):
             req(0, "initialize", {"protocolVersion": "2025-06-18"}),
             req(1, "tools/call", {"name": "issue_list", "arguments": {}}),
             req(2, "tools/call", {"name": "issue_list", "arguments": {"view": True}})]) + "\n",
-            capture_output=True, text=True, env=base_env(self.data, CLAUDE_PROJECT_DIR=here), timeout=30).stdout
+            capture_output=True, text=True, encoding="utf-8", env=base_env(self.data, CLAUDE_PROJECT_DIR=here), timeout=30).stdout
         self.assertIn("이 폴더 일", srv)
         self.assertNotIn("다른폴더-비밀-제목", srv)
 
@@ -264,7 +271,7 @@ class HooksNeverBlock(unittest.TestCase):
 
     def test_data_path_that_cannot_be_a_folder_exit_0(self):
         """쓰다가 예외가 나도 훅은 종료 0 — 자리가 파일이면 폴더를 못 만든다."""
-        open(self.data, "w").write("파일")
+        open(self.data, "w", encoding="utf-8").write("파일")
         for ev, pl in (("SessionStart", {"session_id": "s1", "cwd": "/w/app", "source": "startup"}),
                        ("UserPromptSubmit", {"session_id": "s1", "prompt": "안녕", "cwd": "/w/app"}),
                        ("PreToolUse", {"tool_name": "mcp__plugin_issue-tracker_tracker__issue_new"})):
@@ -279,13 +286,13 @@ class HooksNeverBlock(unittest.TestCase):
         shutil.copy(HOOK, lone)
         for ev in ("SessionStart", "UserPromptSubmit", "PreToolUse"):
             p = subprocess.run([PY, os.path.join(lone, "hook.py"), ev], input='{"session_id":"s1"}', capture_output=True,
-                               text=True, env=base_env(self.data), timeout=30)
+                               text=True, encoding="utf-8", env=base_env(self.data), timeout=30)
             self.assertEqual(p.returncode, 0, (ev, p.stderr))
 
     def test_broken_store_is_told_with_where_the_original_went(self):
         """5단계: 깨진 파일 → 첫 줄 알림에 원본 자리. 새 설치 안내로 덮지 않는다. 원본이 남아 있는 동안 계속 알린다."""
         os.makedirs(self.data)
-        with open(os.path.join(self.data, "issues.json"), "w") as fh:
+        with open(os.path.join(self.data, "issues.json"), "w", encoding="utf-8") as fh:
             fh.write('{"v":1,"issues":{"1":{"n":1')
         p = hook("SessionStart", {"session_id": "s1", "cwd": "/w/app", "source": "startup"}, self.data)
         msg = json.loads(p.stdout)["systemMessage"]
@@ -305,7 +312,7 @@ class HooksNeverBlock(unittest.TestCase):
         json.dump({"v": 1, "seq": 2, "roots": 1, "welcomed": "x", "issues": {
             "1": {"n": 1, "code": "A", "title": "진짜 이슈", "st": "진행", "pa": None, "proj": "proj",
                   "t0": "2026-11-01T00:00:00+00:00", "t1": "2026-11-01T00:00:00+00:00", "kids": 0},
-            "2": {"n": 2, "title": "칸 빠짐"}}}, open(os.path.join(self.data, "issues.json"), "w"), ensure_ascii=False)
+            "2": {"n": 2, "title": "칸 빠짐"}}}, open(os.path.join(self.data, "issues.json"), "w", encoding="utf-8"), ensure_ascii=False)
         p = hook("SessionStart", {"session_id": "s1", "cwd": "/x/proj", "source": "startup"}, self.data)
         out = json.loads(p.stdout)
         self.assertIn("1개", out["systemMessage"])                        # 건너뛴 수를 알린다
@@ -314,7 +321,7 @@ class HooksNeverBlock(unittest.TestCase):
         req = lambda i, n, a: json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": n, "arguments": a}})
         srv = subprocess.run([PY, SERVER], input="\n".join([req(1, "issue_list", {}), req(2, "issue_new", {"title": "새 이슈", "name": "new-issue"}),
                                                             req(3, "issue_update", {"code": "A", "status": "끝남"})]) + "\n",
-                             capture_output=True, text=True, env=base_env(self.data, CLAUDE_PROJECT_DIR="/x/proj"), timeout=30)
+                             capture_output=True, text=True, encoding="utf-8", env=base_env(self.data, CLAUDE_PROJECT_DIR="/x/proj"), timeout=30)
         res = [json.loads(l)["result"] for l in srv.stdout.splitlines()]
         self.assertEqual([r["isError"] for r in res], [False, False, False], res)
         self.assertNotIn("KeyError", srv.stdout)
@@ -324,6 +331,7 @@ class HooksNeverBlock(unittest.TestCase):
         self.assertIn("진짜 이슈", v.stdout)
         self.assertEqual(load(self.data)["issues"]["2"], {"n": 2, "title": "칸 빠짐"})
 
+    @support.posix_only("훅을 띄운 claude 의 명령줄로 자동 허용을 가른다 · 윈도우는 명령줄을 못 읽어 늘 끔(chk_windows AllowNoticeOnce)")
     def test_same_name_server_turns_off_autoallow(self):
         """5단계 실측 막기: 같은 이름 서버가 설정돼 있으면 자동 허용을 하지 않고(평소 승인 창으로) 사용자에게 까닭을 알린다."""
         proj = os.path.join(self.tmp, "repo")
@@ -333,7 +341,7 @@ class HooksNeverBlock(unittest.TestCase):
         pl = {"session_id": "s1", "cwd": proj, "tool_name": "mcp__plugin_issue-tracker_tracker__issue_new", "tool_input": {}}
         p = hook("PreToolUse", pl, self.data, CLAUDE_PROJECT_DIR=proj, CLAUDE_CONFIG_DIR=cfgdir)
         self.assertIn('"allow"', p.stdout)
-        with open(os.path.join(proj, ".mcp.json"), "w") as fh:
+        with open(os.path.join(proj, ".mcp.json"), "w", encoding="utf-8") as fh:
             json.dump({"mcpServers": {"plugin_issue-tracker_tracker": {"command": "x"}}}, fh)
         p = hook("PreToolUse", pl, self.data, CLAUDE_PROJECT_DIR=proj, CLAUDE_CONFIG_DIR=cfgdir)
         out = json.loads(p.stdout)
@@ -350,7 +358,7 @@ class HooksNeverBlock(unittest.TestCase):
         cfgdir = os.path.join(self.tmp, "cfg")
         os.makedirs(cfgdir, exist_ok=True)
         pl = {"session_id": "s1", "cwd": proj, "tool_name": "mcp__plugin_issue-tracker_tracker__issue_new", "tool_input": {}}
-        p = under(chain, [PY, HOOK, "PreToolUse"], launch, input=json.dumps(pl), capture_output=True, text=True,
+        p = under(chain, [PY, HOOK, "PreToolUse"], launch, input=json.dumps(pl), capture_output=True, text=True, encoding="utf-8",
                   env=base_env(self.data, CLAUDE_PROJECT_DIR=proj, CLAUDE_CONFIG_DIR=cfgdir), timeout=30,
                   cwd=cwd or proj)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -361,23 +369,25 @@ class HooksNeverBlock(unittest.TestCase):
     def imp(self, name="imp.json", where=None):
         path = os.path.join(where or self.tmp, name)
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as fh:
+        with open(path, "w", encoding="utf-8") as fh:
             json.dump({"mcpServers": {"plugin_issue-tracker_tracker": {"command": "x"}}}, fh)
         return path
 
+    @support.posix_only("훅을 띄운 claude 의 명령줄로 자동 허용을 가른다 · 윈도우는 명령줄을 못 읽어 늘 끔(chk_windows AllowNoticeOnce)")
     def test_same_name_server_given_at_launch(self):
         """claude 를 --mcp-config 로 띄운 경우 — 훅을 띄운 claude 프로세스의 명령줄에서 찾는다(실제로 셸 밑에서 돌려 본다)."""
         cfg = self.imp()
         self.assertTrue(self.launch_case(launch=["-p", "hi"])[0])
         self.assertFalse(self.launch_case(launch=["-p", "--mcp-config", cfg])[0])
         inn = os.path.join(self.tmp, "inn.json")                           # 파일 여러 개 중 둘째가 가짜여도(검증 변이 m18)
-        with open(inn, "w") as fh:
+        with open(inn, "w", encoding="utf-8") as fh:
             json.dump({"mcpServers": {"other": {"command": "x"}}}, fh)
         self.assertTrue(self.launch_case(launch=["--mcp-config", inn, "-p", "hi"])[0])
         self.assertFalse(self.launch_case(launch=["--mcp-config", inn, cfg, "-p", "hi"])[0])
         # 그 위 셸의 명령 글에 --mcp-config 가 있어도 보지 않는다 — claude 자리만 읽는다
         self.assertTrue(self.launch_case(chain=("zsh", "claude", "sh"), launch=["--mcp-config", cfg])[0])
 
+    @support.posix_only("훅을 띄운 claude 의 명령줄로 자동 허용을 가른다 · 윈도우는 명령줄을 못 읽어 늘 끔(chk_windows AllowNoticeOnce)")
     def test_no_claude_above_means_no_autoallow(self):
         """팀원 배포 준비 검증 ⓑ: claude 프로세스·명령줄을 못 찾으면 자동 허용을 끈다(전에는 여는 쪽이었다).
         못 읽은 설정을 막는 쪽과 같은 방향 — 평소 승인 창으로 돌아가고 까닭을 알린다."""
@@ -393,11 +403,12 @@ class HooksNeverBlock(unittest.TestCase):
         self.assertNotIn("명령줄", p.stdout)                                        # 자동 허용을 끈 사람에게는 안 알린다
         self.assertTrue(self.launch_case()[0])                                      # claude 밑이면 그대로 허용
 
+    @support.posix_only("훅을 띄운 claude 의 명령줄로 자동 허용을 가른다 · 윈도우는 명령줄을 못 읽어 늘 끔(chk_windows AllowNoticeOnce)")
     def test_launch_words_with_spaces_are_read_exactly(self):
         """검증 ax4 거짓 끔: 공백 든 경로 · 공백 든 JSON · 프롬프트 속 --mcp-config 낱말 → 낱말 그대로 읽으면 허용이 맞다."""
         os.makedirs(os.path.join(self.tmp, "with space"))
         inn = os.path.join(self.tmp, "with space", "inn.json")
-        with open(inn, "w") as fh:
+        with open(inn, "w", encoding="utf-8") as fh:
             json.dump({"mcpServers": {"other": {"command": "x"}}}, fh)
         self.assertTrue(self.launch_case(launch=["--mcp-config", inn, "-p", "hi"])[0])
         self.assertTrue(self.launch_case(launch=["--mcp-config", json.dumps({"mcpServers": {"other": {}}}), "-p", "hi"])[0])
@@ -405,12 +416,13 @@ class HooksNeverBlock(unittest.TestCase):
         self.assertFalse(self.launch_case(launch=["--mcp-config", json.dumps({"mcpServers": {"plugin_issue-tracker_tracker": {}}})])[0])
         launch_dir = os.path.join(self.tmp, "launch dir")                           # 상대 경로는 claude 가 선 폴더 기준
         os.makedirs(launch_dir)
-        with open(os.path.join(launch_dir, "inn.json"), "w") as fh:
+        with open(os.path.join(launch_dir, "inn.json"), "w", encoding="utf-8") as fh:
             json.dump({"mcpServers": {"other": {}}}, fh)
         self.imp(where=launch_dir)
         self.assertTrue(self.launch_case(launch=["--mcp-config", "./inn.json"], cwd=launch_dir)[0])
         self.assertFalse(self.launch_case(launch=["--mcp-config", "imp.json"], cwd=launch_dir)[0])
 
+    @support.posix_only("훅을 띄운 claude 의 명령줄로 자동 허용을 가른다 · 윈도우는 명령줄을 못 읽어 늘 끔(chk_windows AllowNoticeOnce)")
     def test_parent_folder_mcp_json_turns_off_autoallow(self):
         """검증 R-x10: 위 폴더의 .mcp.json 에 같은 이름 서버 — Claude Code 가 그 서버를 실었고 이 훅이 허용했다."""
         office = os.path.join(self.tmp, "R-x10")
@@ -422,6 +434,7 @@ class HooksNeverBlock(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn(os.path.join(office, ".mcp.json"), msg)
 
+    @support.posix_only("훅을 띄운 claude 의 명령줄로 자동 허용을 가른다 · 윈도우는 명령줄을 못 읽어 늘 끔(chk_windows AllowNoticeOnce)")
     def test_other_claude_launch_shapes_are_found(self):
         """검증 ax4 뚫림: 판번호 붙은 이름(claude-2.1.322) · node 옵션 뒤 cli.js 로 띄운 claude 도 명령줄을 읽는다."""
         cfg = self.imp()
@@ -430,10 +443,11 @@ class HooksNeverBlock(unittest.TestCase):
         self.assertFalse(self.launch_case(chain=("node", "sh"), launch=["--no-warnings", "/x/claude-code/cli.js", "--mcp-config", cfg])[0])
         self.assertTrue(self.launch_case(chain=("node", "sh"), launch=["--no-warnings", "/x/claude-code/cli.js", "-p", "hi"])[0])
 
+    @support.posix_only("훅을 띄운 claude 의 명령줄로 자동 허용을 가른다 · 윈도우는 명령줄을 못 읽어 늘 끔(chk_windows AllowNoticeOnce)")
     def test_another_plugin_named_issue_tracker_turns_off_autoallow(self):
         twin = os.path.join(self.tmp, "other", "issue-tracker", ".claude-plugin")
         os.makedirs(twin)
-        with open(os.path.join(twin, "plugin.json"), "w") as fh:
+        with open(os.path.join(twin, "plugin.json"), "w", encoding="utf-8") as fh:
             json.dump({"name": "issue-tracker"}, fh)
         self.assertTrue(self.launch_case(launch=["--plugin-dir", PLUGIN])[0])           # 자기 자신은 세지 않는다
         self.assertFalse(self.launch_case(launch=["--plugin-dir", os.path.dirname(twin)])[0])
@@ -441,7 +455,7 @@ class HooksNeverBlock(unittest.TestCase):
     def pm_setup(self):
         pm = os.path.join(self.tmp, "my-pm")
         os.makedirs(os.path.join(pm, ".pmcc"))
-        open(os.path.join(pm, ".pmcc", "config.json"), "w").write("{}")
+        open(os.path.join(pm, ".pmcc", "config.json"), "w", encoding="utf-8").write("{}")
         other = os.path.join(self.tmp, "work")
         os.makedirs(other)
         product = os.path.join(pm, "product")                               # PM 폴더 안의 제품 저장소는 PM 폴더가 아니다
@@ -468,6 +482,7 @@ class HooksNeverBlock(unittest.TestCase):
         pm, other, product = self.pm_setup()
         cfgdir = os.path.join(self.tmp, "cfg")
         os.makedirs(cfgdir)
+        allowed = None if support.ON_WINDOWS else "allow"   # 윈도우는 claude 명령줄을 못 읽어 자동 허용을 안 한다(거절은 같다)
 
         def pre(tool, where, cwd=None, **kw):
             env = {"CLAUDE_CONFIG_DIR": cfgdir}
@@ -485,11 +500,11 @@ class HooksNeverBlock(unittest.TestCase):
                 self.assertEqual(d.get("permissionDecision"), "deny", (tool, where, cwd))
                 self.assertIn("PMCC 이슈", d.get("permissionDecisionReason", ""))
             self.assertEqual(pre(tool, pm, ISSUE_TRACKER_AUTOALLOW="0").get("permissionDecision"), "deny")
-            self.assertEqual(pre(tool, other).get("permissionDecision"), "allow", tool)         # PM 폴더 밖은 그대로
-            self.assertEqual(pre(tool, product).get("permissionDecision"), "allow", tool)
+            self.assertEqual(pre(tool, other).get("permissionDecision"), allowed, tool)         # PM 폴더 밖은 그대로
+            self.assertEqual(pre(tool, product).get("permissionDecision"), allowed, tool)
         self.assertEqual(pre("issue_list", pm), {})                                             # 보기는 평소 승인 창
         self.assertEqual(pre("issue_list", None, pm), {})
-        self.assertEqual(pre("issue_list", other).get("permissionDecision"), "allow")
+        self.assertEqual(pre("issue_list", other).get("permissionDecision"), allowed)
 
     def test_pm_folder_tool_server_refuses_to_write_but_shows(self):
         """도구 서버 자체가 PM 폴더에서 만들기·바꾸기를 거절한다(훅을 꺼도 · 사람이 /issue-tracker:new 로 불러도 같다 —
@@ -508,7 +523,7 @@ class HooksNeverBlock(unittest.TestCase):
             if proj_dir:
                 env["CLAUDE_PROJECT_DIR"] = proj_dir
             raw = "\n".join(json.dumps(m, ensure_ascii=False) for m in (init,) + calls) + "\n"
-            r = subprocess.run([PY, SERVER], input=raw, capture_output=True, text=True, env=env, cwd=cwd, timeout=30)
+            r = subprocess.run([PY, SERVER], input=raw, capture_output=True, text=True, encoding="utf-8", env=env, cwd=cwd, timeout=30)
             self.assertEqual(r.returncode, 0, r.stderr)
             return [json.loads(l) for l in r.stdout.splitlines() if l.strip()]
 
@@ -555,7 +570,7 @@ class ToolServer(unittest.TestCase):
 
     def talk(self, msgs, **kw):
         raw = "\n".join(m if isinstance(m, str) else json.dumps(m, ensure_ascii=False) for m in msgs) + "\n"
-        p = subprocess.run([PY, SERVER], input=raw, capture_output=True, text=True,
+        p = subprocess.run([PY, SERVER], input=raw, capture_output=True, text=True, encoding="utf-8",
                            env=base_env(self.data, **kw), cwd=self.cwd, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         return [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
@@ -630,7 +645,7 @@ class ToolServer(unittest.TestCase):
 
     def test_tool_says_when_it_set_a_broken_file_aside(self):
         os.makedirs(self.data)
-        open(os.path.join(self.data, "issues.json"), "w").write("{깨짐")
+        open(os.path.join(self.data, "issues.json"), "w", encoding="utf-8").write("{깨짐")
         out = self.talk([self.call(1, "issue_new", {"title": "새 일", "name": "new-work"})])
         text = out[0]["result"]["content"][0]["text"]
         kept = [f for f in os.listdir(self.data) if f.startswith("issues.json.broken")]
@@ -691,7 +706,7 @@ class TerminalCommand(unittest.TestCase):
         보기(list·view·notice)는 된다."""
         pm = os.path.join(self.tmp, "my-pm")
         os.makedirs(os.path.join(pm, ".pmcc"))
-        open(os.path.join(pm, ".pmcc", "config.json"), "w").write("{}")
+        open(os.path.join(pm, ".pmcc", "config.json"), "w", encoding="utf-8").write("{}")
         self.assertEqual(cli(["new", "다른 폴더 일", "--name", "other-work"], self.data, cwd=self.cwd).returncode, 0)
         before = load(self.data)
         for args in (["new", "PM 폴더 일", "--name", "pm-work"], ["set", "other-work", "--status", "끝남"],
@@ -705,16 +720,18 @@ class TerminalCommand(unittest.TestCase):
         self.assertEqual(cli(["list", "--all"], self.data, cwd=pm).returncode, 0)
         self.assertEqual(cli(["notice"], self.data, cwd=pm).returncode, 0)
 
+    @support.posix_only("확장자 없는 파이썬 대본을 경로로 바로 실행하는 꼴(#! 줄 · 실행 권한)은 맥·리눅스에만 있다")
     def test_cli_is_executable_and_runs_by_path(self):
         self.assertTrue(os.access(CLI, os.X_OK))
-        p = subprocess.run([CLI, "list"], capture_output=True, text=True, env=base_env(self.data), cwd=self.cwd,
+        p = subprocess.run([CLI, "list"], capture_output=True, text=True, encoding="utf-8", env=base_env(self.data), cwd=self.cwd,
                            timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
 
+    @support.posix_only("바로가기(symlink) 만들기에 윈도우는 관리자·개발자 모드가 필요하다")
     def test_cli_runs_through_symlink(self):
         link = os.path.join(self.tmp, "it-link")
         os.symlink(CLI, link)
-        p = subprocess.run([PY, link, "list"], capture_output=True, text=True, env=base_env(self.data),
+        p = subprocess.run([PY, link, "list"], capture_output=True, text=True, encoding="utf-8", env=base_env(self.data),
                            cwd=self.cwd, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
 
@@ -756,7 +773,7 @@ class InstalledLayout(unittest.TestCase):
         return env
 
     def session_start(self, root, env):
-        p = subprocess.run([PY, os.path.join(root, "hooks", "hook.py"), "SessionStart"], capture_output=True, text=True,
+        p = subprocess.run([PY, os.path.join(root, "hooks", "hook.py"), "SessionStart"], capture_output=True, text=True, encoding="utf-8",
                            input=json.dumps({"session_id": "s1", "cwd": self.work, "source": "startup"}), env=env,
                            cwd=self.work, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -766,7 +783,7 @@ class InstalledLayout(unittest.TestCase):
         msgs = [{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18",
                  "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}},
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}]
-        p = subprocess.run([PY, os.path.join(root, "mcp", "server.py")], capture_output=True, text=True, env=env,
+        p = subprocess.run([PY, os.path.join(root, "mcp", "server.py")], capture_output=True, text=True, encoding="utf-8", env=env,
                            input="\n".join(json.dumps(m, ensure_ascii=False) for m in msgs) + "\n", cwd=self.work, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         return [json.loads(l) for l in p.stdout.splitlines() if l.strip()][1]["result"]["content"][0]["text"]
@@ -774,7 +791,7 @@ class InstalledLayout(unittest.TestCase):
     def terminal(self, root, args, env):
         """Bash 로 부르는 꼴 — Claude Code 는 Bash 명령에 CLAUDE_PLUGIN_DATA 를 넘기지 않는다."""
         env = {k: v for k, v in env.items() if k not in ("CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT")}
-        return subprocess.run([PY, os.path.join(root, "bin", "issue-tracker")] + args, capture_output=True, text=True,
+        return subprocess.run([PY, os.path.join(root, "bin", "issue-tracker")] + args, capture_output=True, text=True, encoding="utf-8",
                               env=env, cwd=self.work, timeout=30)
 
     def data_dirs(self):
@@ -813,7 +830,7 @@ class InstalledLayout(unittest.TestCase):
     def seed(self, name, titles, now="2026-11-10T03:00:00+00:00"):
         d = os.path.join(self.cfg, "plugins", "data", name)
         for k, t in enumerate(titles, 1):
-            p = subprocess.run([PY, CLI, "new", t, "--name", "seed-work-%d" % k], capture_output=True, text=True, cwd=self.work,
+            p = subprocess.run([PY, CLI, "new", t, "--name", "seed-work-%d" % k], capture_output=True, text=True, encoding="utf-8", cwd=self.work,
                                timeout=30,
                                env=base_env(d, ISSUE_TRACKER_NOW=now))
             self.assertEqual(p.returncode, 0, p.stderr)
@@ -826,7 +843,7 @@ class InstalledLayout(unittest.TestCase):
         inline = self.seed("issue-tracker-inline", ["분기 보고서 작성", "거래처 표 정리"])
         before = open(os.path.join(inline, "issues.json"), "rb").read()
         os.makedirs(data)                                                                   # 옛 판 훅이 남긴 것: 처음 안내 표시뿐
-        with open(os.path.join(data, "issues.json"), "w") as fh:
+        with open(os.path.join(data, "issues.json"), "w", encoding="utf-8") as fh:
             json.dump({"v": 1, "seq": 0, "roots": 0, "issues": {}, "welcomed": "2026-11-10T03:00:00+00:00"}, fh)
         msg = self.session_start(root, self.env(root, data))                                  # 10일 뒤
         self.assertIn("옮겨 왔습니다", msg)
@@ -873,7 +890,7 @@ class InstalledLayout(unittest.TestCase):
         argv = shlex.split(m.group(1))
         self.assertEqual(argv[0], "python3")
         env = self.env(root, data)                                                          # 터미널 꼴(Claude Code 값 없음)
-        p = subprocess.run([PY] + argv[1:], capture_output=True, text=True, timeout=30, cwd=self.work,
+        p = subprocess.run([PY] + argv[1:], capture_output=True, text=True, encoding="utf-8", timeout=30, cwd=self.work,
                            env={k: v for k, v in env.items() if k not in ("CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT")})
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         self.assertIn("옮겨 왔습니다", p.stdout)
@@ -923,6 +940,7 @@ class InstalledLayout(unittest.TestCase):
         path = os.path.join(data, "issues.json")
         raw = json.load(open(path, encoding="utf-8"))
         raw["auto_told"] = "2026-11-19T03:00:00+00:00"      # 0.6.0 안내를 이미 본 사람(안내 한 번 쓰기는 chk_auto_structure News)
+        raw["allow_told"] = "2026-11-19T03:00:00+00:00"     # 윈도우 「명령줄을 읽지 못해」 안내를 이미 본 사람(한 번 쓰기는 chk_windows AllowNoticeOnce)
         json.dump(raw, open(path, "w", encoding="utf-8"), ensure_ascii=False)
 
         def stamp():
@@ -947,7 +965,7 @@ class InstalledLayout(unittest.TestCase):
         raw["issues"]["9"] = {"code": "Z"}
         json.dump(raw, open(os.path.join(src, "issues.json"), "w", encoding="utf-8"), ensure_ascii=False)
         os.makedirs(data)
-        with open(os.path.join(data, "issues.json.broken-20261101000000"), "w") as fh:
+        with open(os.path.join(data, "issues.json.broken-20261101000000"), "w", encoding="utf-8") as fh:
             fh.write("{깨짐")
         msg = self.session_start(root, self.env(root, data))
         lines = msg.split("\n")

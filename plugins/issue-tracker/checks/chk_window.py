@@ -169,6 +169,7 @@ class Launching(unittest.TestCase):
         kw.setdefault("env", {})
         return wl().launch(self.data, self.root, **kw)
 
+    @support.posix_only("맥 창 띄우기의 잠금(fcntl)·osascript 까지 간다 · 윈도우 창은 아직 없다(2단계)")
     def test_spawns_the_plugin_window_with_its_own_feed_and_record(self):
         code, text = self.launch(auto=True)
         self.assertEqual(code, 0, text)
@@ -185,11 +186,13 @@ class Launching(unittest.TestCase):
         self.assertEqual(os.stat(os.path.join(self.data, "window")).st_mode & 0o777, 0o700)
         self.assertIn("띄웠", text)
 
+    @support.posix_only("맥 창 띄우기의 잠금(fcntl)·osascript 까지 간다 · 윈도우 창은 아직 없다(2단계)")
     def test_already_up_at_session_start_does_nothing(self):
         code, text = self.launch(auto=True, _list=lambda: [777])
         self.assertEqual((code, self.spawned, self.shown), (0, [], []))
         self.assertIn("이미 떠 있", text)
 
+    @support.posix_only("맥 창 띄우기의 잠금(fcntl)·osascript 까지 간다 · 윈도우 창은 아직 없다(2단계)")
     def test_already_up_from_the_command_brings_it_forward(self):
         code, text = self.launch(auto=False, _list=lambda: [777])
         self.assertEqual((code, self.spawned, self.shown), (0, [], [1]))
@@ -201,11 +204,13 @@ class Launching(unittest.TestCase):
         self.assertIn("맥에서만", text)
         self.assertEqual(len(text.splitlines()), 1)
 
+    @support.posix_only("맥 창 띄우기의 잠금(fcntl)·osascript 까지 간다 · 윈도우 창은 아직 없다(2단계)")
     def test_a_window_that_dies_at_start_is_reported_with_the_log(self):
         code, text = self.launch(_spawn=lambda cmd, log: self.spawned.append(cmd) or _Proc(1, rc=1), wait=2)
         self.assertEqual(code, 1)
         self.assertIn("issue_window.log", text)
 
+    @support.posix_only("맥 창 띄우기의 잠금(fcntl)·osascript 까지 간다 · 윈도우 창은 아직 없다(2단계)")
     def test_two_launchers_at_once_open_one_window(self):
         """두 세션을 거의 같이 열어도 하나만 — 잠금 안에서 「떠 있나」와 띄우기를 한다."""
         up = []
@@ -235,6 +240,7 @@ class Launching(unittest.TestCase):
         return ["/usr/bin/osascript", "-l", "JavaScript", js, "--root", "/w", "--state", state, "--html",
                 os.path.join(os.path.dirname(js), "issue_window.html"), "--tree", tree, "--python", "/usr/bin/python3"]
 
+    @support.posix_only("맥 창 띄우기의 잠금(fcntl)·osascript 까지 간다 · 윈도우 창은 아직 없다(2단계)")
     def test_a_window_whose_install_folder_is_gone_is_replaced(self):
         """반증 1차 크리티컬 2: 옛 판 설치 폴더가 지워진 창이 떠 있으면 「이미 떠 있습니다」로 끝나 못 되살렸다.
         이제 그 창은 떠 있는 것으로 세지 않고 새 창을 띄우며, 옛 창에는 「입구가 있나 스스로 보라」는 알림만 보낸다(끄지 않는다)."""
@@ -249,6 +255,7 @@ class Launching(unittest.TestCase):
             self.assertIn("띄웠", text)
         self.assertEqual(len(checked), 2)
 
+    @support.posix_only("맥 창 띄우기의 잠금(fcntl)·osascript 까지 간다 · 윈도우 창은 아직 없다(2단계)")
     def test_windows_whose_files_are_alive_are_left_alone(self):
         """파일이 살아 있는 창(PMCC 대본 창 · 다른 설치본 창)은 건드리지 않고 떠 있는 것으로 센다.
         창 파일만 지워졌고 입구가 살아 있는 창(PMCC 가 창 본체를 옮긴 뒤의 PMCC 창)도 살아 있는 것으로 본다."""
@@ -268,10 +275,12 @@ class Launching(unittest.TestCase):
             self.assertIn("이미 떠 있", text)
         self.assertEqual(checked, [])
 
+    @support.posix_only("맥 창 띄우기의 잠금(fcntl)·osascript 까지 간다 · 윈도우 창은 아직 없다(2단계)")
     def test_unreadable_window_words_count_as_alive(self):
         code, text = self.launch(auto=True, _list=lambda: [777], _words=lambda pid: None, _check=lambda: 1 / 0)
         self.assertEqual((code, self.spawned), (0, []))
 
+    @support.posix_only("맥 창 띄우기의 잠금(fcntl)·osascript 까지 간다 · 윈도우 창은 아직 없다(2단계)")
     def test_another_feed_and_state_for_the_pmcc_launcher(self):
         """PMCC 켜는 대본이 이 플러그인 창 본체를 쓰는 길(창 본체 한 벌): 자료 입구와 상태 폴더만 PMCC 것으로 바꾼다.
         기록 자리(--data)는 넘기지 않고(PMCC 입구가 플러그인을 스스로 찾는다), 남의 상태 폴더 권한은 건드리지 않는다."""
@@ -301,12 +310,12 @@ class Launching(unittest.TestCase):
         lib = os.path.join(PLUGIN, "lib", "window_launch.py")
         env = base_env(os.path.join(self.tmp, "data"), ISSUE_TRACKER_WINDOW_DRY=dry, ISSUE_TRACKER_TEST_PLATFORM="darwin")
         p = subprocess.run([PY, "-I", "-B", lib, "--root", self.root, "--tree", tree, "--state", state], capture_output=True,
-                           text=True, env=env, timeout=30)
+                           text=True, encoding="utf-8", env=env, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         argv = read_lines(dry)[0]["argv"]
         self.assertEqual(argv[argv.index("--tree") + 1], tree)
         self.assertNotIn("--data", argv)
-        bad = subprocess.run([PY, "-I", "-B", lib, "--root", self.root, "--tree", tree], capture_output=True, text=True,
+        bad = subprocess.run([PY, "-I", "-B", lib, "--root", self.root, "--tree", tree], capture_output=True, text=True, encoding="utf-8",
                              env=env, timeout=30)
         self.assertEqual(bad.returncode, 2)                          # --tree 에는 --state 가 같이 와야 한다
 
@@ -327,7 +336,7 @@ class HookStartsTheWindow(unittest.TestCase):
     def hook(self, payload, **kw):
         env = base_env(self.data, ISSUE_TRACKER_WINDOW_DRY=self.dry, ISSUE_TRACKER_TEST_PLATFORM="darwin", **kw)
         payload = dict({"session_id": "s1", "cwd": self.work, "hook_event_name": "SessionStart"}, **payload)
-        return subprocess.run([PY, HOOK, "SessionStart"], input=json.dumps(payload), capture_output=True, text=True,
+        return subprocess.run([PY, HOOK, "SessionStart"], input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8",
                               env=env, timeout=30)
 
     def test_session_start_hands_the_window_to_a_separate_launcher(self):
@@ -371,10 +380,10 @@ class HookStartsTheWindow(unittest.TestCase):
 
     def test_not_a_mac_tells_once_and_hands_nothing(self):
         env = {"ISSUE_TRACKER_WINDOW": "1", "ISSUE_TRACKER_TEST_PLATFORM": "linux"}
-        p1 = subprocess.run([PY, HOOK, "SessionStart"], capture_output=True, text=True, timeout=30,
+        p1 = subprocess.run([PY, HOOK, "SessionStart"], capture_output=True, text=True, encoding="utf-8", timeout=30,
                             input=json.dumps({"session_id": "s1", "cwd": self.work, "source": "startup"}),
                             env=base_env(self.data, ISSUE_TRACKER_WINDOW_DRY=self.dry, **env))
-        p2 = subprocess.run([PY, HOOK, "SessionStart"], capture_output=True, text=True, timeout=30,
+        p2 = subprocess.run([PY, HOOK, "SessionStart"], capture_output=True, text=True, encoding="utf-8", timeout=30,
                             input=json.dumps({"session_id": "s2", "cwd": self.work, "source": "startup"}),
                             env=base_env(self.data, ISSUE_TRACKER_WINDOW_DRY=self.dry, **env))
         m1 = json.loads(p1.stdout).get("systemMessage", "")
@@ -392,7 +401,7 @@ class HookStartsTheWindow(unittest.TestCase):
                 "w.spawn_detached([sys.executable, '-c', 'import time,sys; time.sleep(3); open(sys.argv[1], \"w\").write(\"x\")', "
                 "sys.argv[2]])")
         t0 = time.time()
-        p = subprocess.run([PY, "-c", code, os.path.join(PLUGIN, "lib"), mark], capture_output=True, text=True, timeout=30)
+        p = subprocess.run([PY, "-c", code, os.path.join(PLUGIN, "lib"), mark], capture_output=True, text=True, encoding="utf-8", timeout=30)
         took = time.time() - t0
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertLess(took, 2.0)
@@ -414,7 +423,7 @@ class WindowCommand(unittest.TestCase):
 
     def talk(self, msgs, **kw):
         raw = "\n".join(json.dumps(m, ensure_ascii=False) for m in msgs) + "\n"
-        p = subprocess.run([PY, SERVER], input=raw, capture_output=True, text=True, env=base_env(self.data, **kw),
+        p = subprocess.run([PY, SERVER], input=raw, capture_output=True, text=True, encoding="utf-8", env=base_env(self.data, **kw),
                            cwd=self.cwd, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         return {o["id"]: o for o in (json.loads(l) for l in p.stdout.splitlines() if l.strip())}
@@ -449,23 +458,24 @@ class WindowCommand(unittest.TestCase):
         self.assertIn("맥에서만", out[2]["result"]["content"][0]["text"])
         self.assertEqual(read_lines(self.dry), [])
 
+    @support.posix_only("/bin/sh 로 훅을 띄운다(윈도우 셸 셋은 chk_windows LaunchCommands)")
     def test_the_window_tool_is_allowed_without_a_prompt_and_never_denied(self):
         import issues_core as ic
         self.assertIn("issue_window", ic.TOOL_NAMES)
         self.assertNotIn("issue_window", ic.WRITE_TOOLS)              # PM 폴더에서도 거절하지 않는다(보기와 같은 승인 창)
         env = base_env(self.data)
-        p = subprocess.run(["/bin/sh", "-c", '"$0" "$1" PreToolUse', PY, HOOK], capture_output=True, text=True,
+        p = subprocess.run(["/bin/sh", "-c", '"$0" "$1" PreToolUse', PY, HOOK], capture_output=True, text=True, encoding="utf-8",
                            input=json.dumps({"session_id": "s1", "cwd": self.cwd,
                                              "tool_name": "mcp__plugin_issue-tracker_tracker__issue_window"}),
                            env=env, timeout=30)
         self.assertNotIn("deny", p.stdout)
 
     def test_terminal_window_command(self):
-        p = subprocess.run([PY, CLI, "window"], capture_output=True, text=True, cwd=self.cwd, timeout=30,
+        p = subprocess.run([PY, CLI, "window"], capture_output=True, text=True, encoding="utf-8", cwd=self.cwd, timeout=30,
                            env=base_env(self.data, ISSUE_TRACKER_WINDOW_DRY=self.dry, ISSUE_TRACKER_TEST_PLATFORM="darwin"))
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual([l["kind"] for l in read_lines(self.dry)], ["window"])
-        p2 = subprocess.run([PY, CLI, "window"], capture_output=True, text=True, cwd=self.cwd, timeout=30,
+        p2 = subprocess.run([PY, CLI, "window"], capture_output=True, text=True, encoding="utf-8", cwd=self.cwd, timeout=30,
                             env=base_env(self.data, ISSUE_TRACKER_TEST_PLATFORM="linux"))
         self.assertEqual(p2.returncode, 0)
         self.assertIn("맥에서만", p2.stdout)
@@ -473,7 +483,7 @@ class WindowCommand(unittest.TestCase):
 
 class FeedPin(unittest.TestCase):
     def run_feed(self, *args):
-        return subprocess.run([PY, "-I", "-B", FEED] + list(args), capture_output=True, text=True, timeout=30)
+        return subprocess.run([PY, "-I", "-B", FEED] + list(args), capture_output=True, text=True, encoding="utf-8", timeout=30)
 
     def test_pin_and_unpin_from_the_window(self):
         state = os.path.join(support.tmpdir("it-win-", self), "window")
@@ -510,7 +520,7 @@ class KoreanFolderRoot(unittest.TestCase):
         nfd = unicodedata.normalize("NFD", os.path.realpath(work))
         self.assertNotEqual(nfd, os.path.realpath(work))
         p = subprocess.run([PY, "-I", "-B", FEED, "--root", nfd, "--data", data, "--state", os.path.join(tmp, "st"),
-                            "--today", "2026-11-30"], capture_output=True, text=True, timeout=30)
+                            "--today", "2026-11-30"], capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         meta = json.loads(p.stdout)["meta"]
         import registry
@@ -535,7 +545,9 @@ class NoRealWindowsInTests(unittest.TestCase):
 
     def test_children_get_the_trap_even_with_an_env_made_from_scratch(self):
         p = subprocess.run([PY, "-c", "import os,sys; sys.stdout.write(os.environ.get(%r, ''))" % support.TRAP_ENV],
-                           env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=30)
+                           env=dict({"PATH": "/usr/bin:/bin"}, **({"SYSTEMROOT": os.environ.get("SYSTEMROOT", "")} if support.ON_WINDOWS
+                                                                    else {})),  # 윈도우 파이썬은 SYSTEMROOT 없이 못 뜬다
+                           capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(p.stdout, support.TRAP)
 
     def test_a_window_start_is_blocked_and_written_down(self):
@@ -547,7 +559,7 @@ class NoRealWindowsInTests(unittest.TestCase):
                 "c = w.spawn_detached([sys.executable, '-c', 'pass']); "
                 "print(json.dumps([a.pid, b.pid, c.pid > 0]))")
         p = subprocess.run([PY, "-c", code, os.path.join(PLUGIN, "lib"), os.path.dirname(own),
-                            os.path.join(os.path.dirname(own), "log.txt")], capture_output=True, text=True, timeout=30,
+                            os.path.join(os.path.dirname(own), "log.txt")], capture_output=True, text=True, encoding="utf-8", timeout=30,
                            env=dict(os.environ, **{support.TRAP_ENV: own}))
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(json.loads(p.stdout), [-1, -1, True])          # 창과 창 켜기만 막고, 다른 프로그램은 띄운다
