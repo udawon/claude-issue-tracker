@@ -571,7 +571,15 @@ class WindowPage(unittest.TestCase):
         self.assertIn("drawSched", src)
         block = src[src.index("⟦예약 칸 시작⟧"):src.index("⟦예약 칸 끝⟧")]
         self.assertNotIn("<button", block)              # 보기만: 끄기·지우기 단추 없음
-        self.assertNotIn("'button'", block)
+        # 단추는 「끝난 예약 N개」 접기·펼치기 하나뿐(2026-12-03 원님 요청 · 키보드로 여닫게 단추 요소).
+        # 그 밖의 단추가 생기면 여기서 잡는다 — 그리기 시험(chk_window_body ScheduleEndedFold)은 칸 안 단추 수를 센다
+        made = [ln for ln in block.splitlines() if "el('button'" in ln]
+        self.assertEqual(block.count("el('button'"), 1, made)
+        self.assertIn("el('button','skb')", made[0])
+        self.assertNotIn("createElement", block)                     # 다른 길로 단추를 만들지 않는다
+        self.assertEqual(block.count("'button'"), 2)                 # 만들기 한 번 + type='button' 한 번
+        self.assertIn("setAttribute('type','button')", block)
+        self.assertIn("aria-expanded", block)
 
 
 # ─── 원본에 합치며 더한 것(PM 판정 2026-12-01 ①②③) ──────────────────────────

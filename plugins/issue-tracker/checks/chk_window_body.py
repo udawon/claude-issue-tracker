@@ -27,6 +27,9 @@
   SizeGate*         창을 끄는 동안에는 다시 그리지 않고, 놓으면 한 번만 그린다(끄는 동안 버벅임 방지)
 
 예약 칸(원님 결정 2026-12-01): ScheduleFolderLabel* 줄마다 건 폴더 이름 · 모르면 「폴더 모름」 · 분해형 한글은 합친 꼴 · 풍선은 「폴더 이름」 한 번
+예약 칸 끝난 줄 접기(원님 요청 2026-12-03 · ISS-2026-12-01-tracker-schedules): ScheduleEndedFold* ⟦예약 칸⟧ 덩어리를 작은 가짜 화면 요소로
+  그대로 돌린다 — 정상적으로 끝난 줄만 칸 맨 아래 「끝난 예약 N개」 한 줄로 · 0개면 줄 없음 · 처음 닫힘 · 다시 그려도 연 채로 · 새 창은 닫힘 ·
+  도는 중·예정·꺼짐·살펴볼 것은 늘 펼침 · 접기는 단추(초점 유지). 진짜 창의 마우스·그림은 손 점검(창을 따로 띄워 찍음)으로 본다
 """
 from __future__ import annotations
 
@@ -332,6 +335,79 @@ SC.size_gate = function () {
 SCHED_DRIVER = r'''
 SC.sched_folder = function (rows) { return JSON.stringify(rows.map(function (r) { return schedFolder(r); })); };
 SC.sched_folder_tip = function (rows) { return JSON.stringify(rows.map(function (r) { return schedFolderTip(r); })); };
+SC.sched_ended = function (rows) { return JSON.stringify(rows.map(function (r) { return schedEnded(r); })); };
+SC.sched_end_label = function (ns) { return JSON.stringify(ns.map(function (n) { return schedEndText(n); })); };
+'''
+
+# ── 예약 칸 그리기(⟦예약 칸⟧ 덩어리)를 작은 가짜 화면 요소로 그대로 돌린다(ISS-2026-12-01-tracker-schedules · 끝난 예약 접기) ──
+# 가짜 요소는 그 덩어리가 쓰는 것만 흉내 낸다: 만들기 · 붙이기 · 글 · 속성 · hidden · 클래스로 찾기 · closest · contains · 누르기(위로 번짐) ·
+# 초점(document.activeElement). 진짜 창의 누르기·키보드·그림은 손 점검(실제 창을 따로 띄워 찍음)으로 본다.
+SCHED_DOM_PRELUDE = r'''
+var FAKE = {active: null, ids: 0};
+function FNode(tag) { this.tagName = String(tag).toUpperCase(); this.children = []; this.parentNode = null; this.attrs = {};
+  this.className = ''; this._text = ''; this.hidden = false; this.open = false; this.title = ''; this.scrollTop = 0; this.on = {}; }
+FNode.prototype.appendChild = function (c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.push(c); return c; };
+FNode.prototype.removeChild = function (c) { var i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parentNode = null; return c; };
+Object.defineProperty(FNode.prototype, 'textContent', {
+  get: function () { return this._text + this.children.map(function (c) { return c.textContent; }).join(''); },
+  set: function (v) { this.children.forEach(function (c) { c.parentNode = null; }); this.children = []; this._text = String(v); }});
+FNode.prototype.setAttribute = function (k, v) { this.attrs[k] = String(v); if (k === 'class') this.className = String(v); if (k === 'id') this.id = String(v); };
+FNode.prototype.getAttribute = function (k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; };
+FNode.prototype.hasClass = function (c) { return (' ' + this.className + ' ').indexOf(' ' + c + ' ') >= 0; };
+function fmatch(n, sel) { return sel.split(',').some(function (one) { var m = /^([a-z]*)(?:\.([\w-]+))?$/.exec(one.trim());
+  if (!m || n.tagName === '#TEXT') return false; return (!m[1] || n.tagName === m[1].toUpperCase()) && (!m[2] || n.hasClass(m[2])); }); }
+FNode.prototype.querySelectorAll = function (sel) { var out = []; (function walk(n) { n.children.forEach(function (c) { if (fmatch(c, sel)) out.push(c); walk(c); }); })(this); return out; };
+FNode.prototype.querySelector = function (sel) { return this.querySelectorAll(sel)[0] || null; };
+FNode.prototype.closest = function (sel) { var n = this; while (n) { if (fmatch(n, sel)) return n; n = n.parentNode; } return null; };
+FNode.prototype.contains = function (x) { while (x) { if (x === this) return true; x = x.parentNode; } return false; };
+FNode.prototype.addEventListener = function (t, f) { (this.on[t] = this.on[t] || []).push(f); };
+FNode.prototype.focus = function () { FAKE.active = this; };
+FNode.prototype.click = function () { var ev = {type: 'click', target: this, preventDefault: function () {}, stopPropagation: function () {}}, n = this;
+  while (n) { (n.on.click || []).forEach(function (f) { f.call(n, ev); }); n = n.parentNode; } };
+var document = {createElement: function (t) { return new FNode(t); }, createElementNS: function (ns, t) { return new FNode(t); },
+  createTextNode: function (s) { var n = new FNode('#text'); n._text = String(s); return n; }};
+Object.defineProperty(document, 'activeElement', {get: function () { return FAKE.active; }});
+function el(tag, cls, txt) { var e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; }
+function chev(dir) { var s = document.createElementNS('svg', 'svg'); s.setAttribute('class', 'chev'); s.setAttribute('aria-hidden', 'true'); return s; }
+function Sticky() {}
+'''
+
+SCHED_DOM_DRIVER = r'''
+// 화면에 보이는가 = 자기와 윗요소 어디에도 hidden 이 없다(접힌 칸 안 · 숨긴 목록 안이면 안 보임)
+function fshown(n, top) { while (n && n !== top) { if (n.hidden) return false; n = n.parentNode; } return true; }
+function fsnap(s) {
+  var d = s.sched, ul = d.querySelector('ul.skl'), b = d.querySelector('.skb'), all = d.querySelectorAll('li').filter(function (li) { return li.hasClass('skr'); });
+  var last = ul ? ul.children[ul.children.length - 1] : null;
+  return {hidden: d.hidden, head: d.querySelector('summary') ? d.querySelector('summary').textContent : null,
+    shown: all.filter(function (li) { return fshown(li, d); }).map(function (li) { return li.querySelector('.skt').textContent; }),
+    folded: all.filter(function (li) { return !fshown(li, d); }).map(function (li) { return li.querySelector('.skt').textContent; }),
+    fold: b ? {tag: b.tagName, type: b.getAttribute('type'), text: b.textContent, expanded: b.getAttribute('aria-expanded'),
+               controls: b.getAttribute('aria-controls'), is_last_line: !!(last && last.contains(b) && last.children[0] === b)} : null,
+    controlled: b && b.getAttribute('aria-controls') ? (function () { var t = d.querySelectorAll('ul').filter(function (u) { return u.id === b.getAttribute('aria-controls'); })[0];
+      return t ? {found: true, hidden: !!t.hidden, rows: t.children.length} : {found: false}; })() : null,
+    buttons: d.querySelectorAll('button').length,
+    ended_shape: all.filter(function (li) { return !!b && li.parentNode && li.parentNode.id === b.getAttribute('aria-controls') && fshown(li, d); }).map(function (li) {
+      return {end: li.hasClass('end'), dot: !!li.querySelector('.skd'), title: !!li.querySelector('.skt'), right: !!li.querySelector('.skn'), second: !!li.querySelector('.sk2t'),
+              folder: li.querySelector('.skf') ? li.querySelector('.skf').textContent : null, issue: li.querySelector('.sk3') ? li.querySelector('.sk3').textContent : null,
+              tip: !!li.title}; })};
+}
+function fsticky(rows) { var s = new Sticky(); s.T = {meta: {schedules: {rows: rows, alerts: rows.filter(function (r) { return r.alert; }).length}}};
+  s.mountSched(new FNode('div')); return s; }
+SC.sched_fold = function (a) {
+  var o = {}, s = fsticky(a.rows1);
+  s.drawSched(); o.first = fsnap(s);
+  var b = s.sched.querySelector('.skb');
+  if (b) { b.focus(); b.click(); }
+  o.opened = fsnap(s); o.focus_after_click = !!b && document.activeElement === s.sched.querySelector('.skb');
+  s.T = {meta: {schedules: {rows: a.rows2, alerts: 0}}}; s.drawSched();         // 자동 갱신(새 자료로 다시 그리기)
+  o.refreshed = fsnap(s); o.focus_after_refresh = document.activeElement === s.sched.querySelector('.skb') && !!s.sched.querySelector('.skb');
+  s.drawSched(); o.refreshed_again = fsnap(s);
+  b = s.sched.querySelector('.skb'); if (b) b.click();
+  o.closed = fsnap(s); s.drawSched(); o.closed_refreshed = fsnap(s);
+  var s2 = fsticky(a.rows2); s2.drawSched(); o.new_window = fsnap(s2);          // 창을 새로 켬 = 새 화면 · 새 Sticky
+  return JSON.stringify(o);
+};
+SC.sched_fold_once = function (rows) { var s = fsticky(rows); s.drawSched(); return JSON.stringify(fsnap(s)); };
 '''
 
 
@@ -343,12 +419,13 @@ class _JS(unittest.TestCase):
         core = cut(JS_FILE, "⟦창 판단 시작⟧", "⟦창 판단 끝⟧")
         page = cut(HTML_FILE, "⟦화면 판단 시작⟧", "⟦화면 판단 끝⟧")
         lay = cut(HTML_FILE, "⟦배치 판단 시작⟧", "⟦배치 판단 끝⟧")
-        cls.core_src, cls.page_src, cls.layout_src = core, page, lay
+        sched = cut(HTML_FILE, "⟦예약 칸 시작⟧", "⟦예약 칸 끝⟧")
+        cls.core_src, cls.page_src, cls.layout_src, cls.sched_src = core, page, lay, sched
         cls.prog = os.path.join(cls.tmp, "driver.js")
         with open(cls.prog, "w", encoding="utf-8") as fh:
             fh.write(core + "\n" + page + "\n" + LAYOUT_PRELUDE + "\n" + lay + "\n" +
                      DRIVER.replace("__DOCS__", json.dumps(DOCS, ensure_ascii=False)) + "\n" + FRAME_DRIVER + "\n" +
-                     LAYOUT_DRIVER + "\n" + SCHED_DRIVER)
+                     LAYOUT_DRIVER + "\n" + SCHED_DRIVER + "\n" + SCHED_DOM_PRELUDE + "\n" + sched + "\n" + SCHED_DOM_DRIVER)
 
     @classmethod
     def tearDownClass(cls):
@@ -623,6 +700,113 @@ class ScheduleFolderLabel(_JS):
         """풍선(마우스 올림) 끝 줄: 「폴더 이름」 · 모르면 「폴더 모름」(실물 2026-12-01: 「폴더 폴더 모름」으로 겹쳐 보였다)."""
         got = self.js("sched_folder_tip", [{"proj": "PMCC"}, {"proj": ""}, {}, {"proj": " \t"}])
         self.assertEqual(got, ["폴더 PMCC", "폴더 모름", "폴더 모름", "폴더 모름"])
+
+
+def srow(title, state, alert=False, proj="PMCC", issue="", nxt="", last="", why="", kind_label="세션 예약", when="한 번"):
+    """lib/schedules.view 가 내는 줄 모양 그대로(지어낸 제목 · 개인정보 없음)."""
+    return {"id": "x:" + title, "kind": "session", "kind_label": kind_label, "title": title, "state": state, "alert": alert,
+            "why": why, "next": nxt, "last": last, "issue": issue, "proj": proj, "when": when, "forg": "", "days": 0}
+
+
+# view 의 정렬(살펴볼 것 → 지금 폴더 → 종류별 순서)대로라 끝남 줄이 살아 있는 줄 사이에 끼어 있다(2026-12-03 실측 그대로의 꼴)
+FOLD_ROWS = [srow("멈춘 반복 점검", "멈춤", True, why="세션이 닫혀 멈춤 · 다시 열면 이어짐", issue="ISS-2026-12-01-sample-build"),
+             srow("나갔는지 모를 발송", "확인 필요", True, proj="예약시험", kind_label="바깥 예약", why="걸 시각이 지남"),
+             srow("도는 회의 알림", "도는 중", nxt="오늘 11:10", when="매일 09:00"),
+             srow("꺼 둔 클라우드 점검", "꺼짐", kind_label="클라우드 예약", why="꺼 둠"),
+             srow("지운 한 번 예약", "끝남", why="지움", last="오늘 09:00", issue="ISS-2026-12-02-sample-deploy"),
+             srow("울린 타이머", "끝남", why="울림", kind_label="타이머", when="30분 뒤 한 번"),
+             srow("곧 나갈 메일", "예정", proj="", nxt="내일 10:30", kind_label="바깥 예약"),
+             srow("빠진 맥 작업", "끝남", proj="예약시험", kind_label="맥 정기 작업", when=""),
+             srow("나간 안내 메일", "끝남", proj="예약시험", kind_label="바깥 예약", why="나감")]
+LIVE = ["멈춘 반복 점검", "나갔는지 모를 발송", "도는 회의 알림", "꺼 둔 클라우드 점검", "곧 나갈 메일"]
+ENDED = ["지운 한 번 예약", "울린 타이머", "빠진 맥 작업", "나간 안내 메일"]
+
+
+class ScheduleEndedFold(_JS):
+    """원님 요청(2026-12-03): 「예약작업이 끝나면 끝난건은 토글 방식으로 기본은 닫힘으로 설정해주고 사용자가 원할때만 그 내용을
+    열어서 보여줬으면 좋겠어 지금은 예약 영역 자체에 다 보여져버리니깐 지저분해」 (ISS-2026-12-01-tracker-schedules).
+    PM 결정: 접는 것은 정상적으로 끝난 줄(상태 「끝남」 · 살펴볼 것 아님)만 · 도는 중·살펴볼 것은 늘 펼침 · 칸 맨 아래 한 줄
+    「끝난 예약 N개」 · 0개면 줄 없음 · 기본 닫힘 · 자동 갱신 뒤에도 연 채로 · 창을 새로 켜면 닫힘 · 키보드로 여닫는 단추."""
+
+    def test_rule_folds_only_rows_that_ended_normally(self):
+        rows = [srow("a", s) for s in ("끝남", "꺼짐", "도는 중", "예정", "멈춤", "실패", "확인 필요", "모름")]
+        rows.append(srow("b", "끝남", True))                      # 끝났어도 살펴볼 것이면 접지 않는다(이 칸의 목적)
+        got = self.js("sched_ended", rows + [{}, {"state": None}, None])
+        self.assertEqual(got, [True, False, False, False, False, False, False, False, False, False, False, False])
+
+    def test_fold_line_says_how_many_and_is_empty_for_none(self):
+        self.assertEqual(self.js("sched_end_label", [0, 1, 4, 12]), ["", "끝난 예약 1개", "끝난 예약 4개", "끝난 예약 12개"])
+
+    def test_ended_rows_start_folded_under_one_line_at_the_bottom(self):
+        o = self.js("sched_fold", {"rows1": FOLD_ROWS, "rows2": FOLD_ROWS})["first"]
+        self.assertEqual(o["shown"], LIVE)                         # 살아 있는 줄은 원래 차례 그대로 · 끝남은 안 보임
+        self.assertEqual(o["folded"], ENDED)
+        self.assertEqual(o["fold"]["text"], "끝난 예약 4개")
+        self.assertEqual(o["fold"]["expanded"], "false")
+        self.assertTrue(o["fold"]["is_last_line"])                 # 칸 맨 아래 한 줄
+        self.assertEqual(o["controlled"], {"found": True, "hidden": True, "rows": 4})
+        self.assertEqual(o["buttons"], 1)                          # 누를 수 있는 것은 이 접기 단추 하나(끄기·지우기 없음)
+        self.assertEqual(o["head"], "예약 5건 · 끝남 4살펴볼 것 2")    # 머리 줄 셈은 그대로(접은 수와 같은 규칙)
+
+    def test_running_and_warning_rows_are_never_folded(self):
+        rows = [srow("끝났지만 살펴볼 것", "끝남", True, why="지어낸 경고")] + FOLD_ROWS
+        o = self.js("sched_fold_once", rows)
+        self.assertEqual(o["shown"], ["끝났지만 살펴볼 것"] + LIVE)
+        self.assertEqual(o["fold"]["text"], "끝난 예약 4개")
+        self.assertTrue(o["head"].startswith("예약 6건 · 끝남 4"))
+
+    def test_no_fold_line_when_nothing_ended(self):
+        o = self.js("sched_fold_once", [r for r in FOLD_ROWS if r["state"] != "끝남"])
+        self.assertIsNone(o["fold"])
+        self.assertEqual(o["buttons"], 0)
+        self.assertEqual(o["shown"], LIVE)
+        self.assertEqual(o["head"], "예약 5건살펴볼 것 2")
+
+    def test_only_ended_rows_still_show_the_section_with_the_fold_line(self):
+        o = self.js("sched_fold_once", [r for r in FOLD_ROWS if r["state"] == "끝남"])
+        self.assertFalse(o["hidden"])
+        self.assertEqual(o["shown"], [])
+        self.assertEqual(o["fold"]["text"], "끝난 예약 4개")
+
+    def test_opening_shows_ended_rows_below_the_line_in_the_same_shape(self):
+        o = self.js("sched_fold", {"rows1": FOLD_ROWS, "rows2": FOLD_ROWS})["opened"]
+        self.assertEqual(o["fold"]["expanded"], "true")
+        self.assertEqual(o["shown"], LIVE + ENDED)                 # 그 아래에 끝난 줄(차례 그대로)
+        self.assertEqual(o["controlled"], {"found": True, "hidden": False, "rows": 4})
+        self.assertEqual([s["folder"] for s in o["ended_shape"]], ["PMCC", "PMCC", "예약시험", "예약시험"])
+        self.assertEqual(o["ended_shape"][0]["issue"], "이슈 ISS-2026-12-02-sample-deploy")
+        for s in o["ended_shape"]:
+            self.assertTrue(s["end"] and s["dot"] and s["title"] and s["right"] and s["second"] and s["tip"], s)
+
+    def test_open_survives_auto_refresh_and_a_new_window_starts_closed(self):
+        more = FOLD_ROWS + [srow("새로 끝난 알림", "끝남", why="울림")]
+        o = self.js("sched_fold", {"rows1": FOLD_ROWS, "rows2": more})
+        self.assertEqual(o["refreshed"]["fold"]["expanded"], "true")         # 자동 갱신 때 툭 닫히지 않는다
+        self.assertEqual(o["refreshed"]["fold"]["text"], "끝난 예약 5개")
+        self.assertEqual(o["refreshed"]["shown"], LIVE + ENDED + ["새로 끝난 알림"])
+        self.assertEqual(o["refreshed_again"]["fold"]["expanded"], "true")
+        self.assertEqual(o["closed"]["fold"]["expanded"], "false")            # 다시 누르면 접힘
+        self.assertEqual(o["closed"]["shown"], LIVE)
+        self.assertEqual(o["closed_refreshed"]["fold"]["expanded"], "false")
+        self.assertEqual(o["new_window"]["fold"]["expanded"], "false")        # 새로 켠 창은 닫힘
+        self.assertEqual(o["new_window"]["shown"], LIVE)
+
+    def test_fold_is_a_keyboard_button_that_keeps_focus(self):
+        o = self.js("sched_fold", {"rows1": FOLD_ROWS, "rows2": FOLD_ROWS})
+        f = o["first"]["fold"]
+        self.assertEqual((f["tag"], f["type"]), ("BUTTON", "button"))         # Enter·Space 로 눌리는 단추(맥 웹 보기 기본 동작)
+        self.assertTrue(f["controls"])
+        self.assertTrue(o["focus_after_click"])                               # 누른 뒤 초점이 그 단추에 남는다
+        self.assertTrue(o["focus_after_refresh"])                             # 자동 갱신으로 새로 그려도 초점을 잃지 않는다
+
+    def test_open_state_lives_only_in_the_schedule_block(self):
+        """연 상태는 창(Sticky) 하나에 붙는다 — 프로젝트가 바뀌어 접기 자리를 새로 시작해도(freshFold · carryPlace) 안 닫힌다.
+        예약 칸은 폴더와 상관없이 모든 예약을 한 칸에 모으기 때문이다. 다른 자리에서 그 값을 건드리면 「툭 닫힘」이 생긴다."""
+        with open(HTML_FILE, encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertGreater(self.sched_src.count("skEnd"), 0)
+        self.assertEqual(src.count("skEnd"), self.sched_src.count("skEnd"))
+        self.assertIn("this.mountSched(w);", src)                             # 창을 만들 때 한 번(새로 켜면 닫힘에서 시작)
 
 
 if __name__ == "__main__":
