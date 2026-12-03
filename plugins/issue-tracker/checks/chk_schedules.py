@@ -881,11 +881,13 @@ class WakeupAtTurnEnd(Base):
         r = rows(self.data, t + dt.timedelta(seconds=31), _start=ALIVE)
         self.assertEqual(r[0]["state"], "끝남")
         self.assertIn("다시 걸지 않음", r[0]["why"])
+        self.assertTrue(r[0]["fold"])                                         # 깨어난 것을 봤다 = 끝난 까닭이 기록으로 확실
         other = "other-session-0001"
         t3 = wake(self.data, "/loop 큐 길이 다시 보기", T0, sid=other)
         stop(self.data, [], T0 + dt.timedelta(minutes=1), sid=other)        # 깨어날 시각 전에 목록에서 빠짐 = 취소
         r = [x for x in rows(self.data, T0 + dt.timedelta(minutes=1), _start=ALIVE) if "길이 다시" in x["title"]]
         self.assertEqual((r[0]["state"], "취소" in r[0]["why"]), ("끝남", True))
+        self.assertFalse(r[0]["fold"])                                        # 취소하는 것을 본 것이 아니라 목록에서 빠진 것만 봄(칸에 그대로)
         self.assertTrue(t3 > T0)
 
     def test_closed_session_says_it_resumes_only_before_the_wake_time(self):
@@ -928,7 +930,7 @@ class TurnEndListShape(Base):
             self.assertEqual(rows(self.data, T0 + dt.timedelta(minutes=2), _start=ALIVE)[0]["state"], "도는 중", repr(odd))
         stop(self.data, [], T0 + dt.timedelta(minutes=3))                    # 진짜 빈 목록이면 맞춘다
         r = rows(self.data, T0 + dt.timedelta(minutes=4), _start=ALIVE)[0]
-        self.assertEqual((r["state"], r["why"]), ("끝남", "지움"))
+        self.assertEqual((r["state"], r["why"], r["fold"]), ("끝남", "목록에서 빠짐", False))   # 지우는 도구를 못 봄 = 까닭 모름(칸에 그대로)
 
 
 class ProcessStartGuard(Base):
@@ -1301,8 +1303,8 @@ class Timer(Base):
 
     def test_turn_end_list_is_the_truth_and_a_missing_or_odd_list_changes_nothing(self):
         s = S()
+        self.alive_session()                     # 건 프로그램이 기록된 뒤 건다(반증 A1 수리 · 그 프로그램이 살아 있어야 끝을 적는다)
         bg_bash(self.data, TIMER_CMD)
-        self.alive_session()
         at = T0 + dt.timedelta(minutes=1)
         for bad in ({}, {"background_tasks": None}, {"background_tasks": "x"}, {"background_tasks": [{"id": 5}]},
                     {"background_tasks": [{"type": "shell"}]}):
@@ -1311,17 +1313,17 @@ class Timer(Base):
         s.on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": [shell()]}, env={}, at=at, pid=0)
         self.assertEqual(rows(self.data, at, _start=ALIVE)[0]["state"], "도는 중")
         # 세션 예약 목록(session_crons) 칸이 없어도 타이머는 맞춘다 · 빈 목록이면 끝남(시각 전이면 울리기 전에 멈춤)
-        s.on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": []}, env={}, at=at, pid=0)
+        s.on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": []}, env={}, at=at, pid=0, _start=ALIVE)
         r = rows(self.data, at, _start=ALIVE)[0]
         self.assertEqual(r["state"], "끝남")
         self.assertIn("울리기 전에 멈춤", r["why"])
 
     def test_turn_end_after_the_ring_time_says_it_rang(self):
         s = S()
-        bg_bash(self.data, TIMER_CMD)
         self.alive_session()
+        bg_bash(self.data, TIMER_CMD)
         s.on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": []}, env={},
-                  at=T0 + dt.timedelta(seconds=180), pid=0)
+                  at=T0 + dt.timedelta(seconds=180), pid=0, _start=ALIVE)
         r = rows(self.data, T0 + dt.timedelta(minutes=4), _start=ALIVE)[0]
         self.assertEqual(r["state"], "끝남")
         self.assertIn("울림", r["why"])
@@ -1564,12 +1566,12 @@ class TimerRearmBounds(Base):
 
     def test_another_sessions_empty_turn_end_never_ends_this_one(self):
         """검증 2회차 N2: 턴 끝의 진행 중 목록은 그 세션 것이다. 다른 세션이 빈 목록으로 턴을 끝내도 이 세션 타이머는 돈다."""
-        bg_bash(self.data, "sleep 600; echo '첫째 세션 알림'", task="b0000001")
-        bg_bash(self.data, "sleep 60; echo '둘째 세션 알림'", task="b0000002", sid="other-session")
         self.alive_session()
         self.alive_session(sid="other-session")
+        bg_bash(self.data, "sleep 600; echo '첫째 세션 알림'", task="b0000001")
+        bg_bash(self.data, "sleep 60; echo '둘째 세션 알림'", task="b0000002", sid="other-session")
         S().on_stop(self.data, {"session_id": "other-session", "cwd": "/w/app", "background_tasks": []}, env={},
-                    at=T0 + dt.timedelta(seconds=120), pid=0)
+                    at=T0 + dt.timedelta(seconds=120), pid=0, _start=ALIVE)
         got = {x["title"]: (x["state"], x["why"]) for x in rows(self.data, T0 + dt.timedelta(seconds=121), _start=ALIVE)}
         self.assertEqual(got, {"첫째 세션 알림": ("도는 중", "세션이 열려 있는 동안 돎"), "둘째 세션 알림": ("끝남", "울림")})
 
@@ -1878,6 +1880,234 @@ class ScheduleCommand(Base):
         self.assertEqual(p.returncode, 0, p.stderr)
         cmd = "python3 '%s' schedule --data '%s' --title \"팀장 Slack DM 예약 발송\" --when \"2026-12-02 09:00\" --via aside" % (BIN, self.data)
         self.assertFalse(S().outside_cmd(cmd, cwd=pm))
+
+
+# ─── 접어도 되는 끝남(2026-12-03 반증 4ff1e0c 뒤 PM 크리티컬 판정 · ISS-2026-12-01-tracker-schedules) ─────────────────
+# 「끝난 이유가 기록으로 확실한 것만 접는다」 — 판정은 이 모듈이 줄마다 fold 로 내고 창은 그 값만 따른다(근거가 한 곳).
+#   접음  : 지움(CronDelete) · 멈춤 요청 · 한 번 돌고 끝남(돈 것을 봄) · 바깥 예약 나감·취소 · 울림·울리기 전에 멈춤(알림이나
+#           그 타이머를 건 프로그램이 살아 있는 채 진행 중 목록에서 빠짐) · 앱 예약 한 번 돌고 끝남
+#   안 접음: 맥에서 사라진 정기 작업 · crontab 빔 · 소식 없이 시각이 지난 타이머 · 만료 · 목록에서 빠짐(까닭 모름) ·
+#           클라우드 목록에 없음 · 깨기 전에 취소됨/깨어난 뒤 다시 걸지 않음(깬 것을 못 봄)
+OTHER = lambda pid: 222      # noqa: E731  그 번호에 다른 프로그램(시작 시각이 다름) = 타이머를 건 프로그램은 죽었다
+
+
+class FoldOnlySureEnds(Base):
+    def fold_of(self, at, **kw):
+        return {r["title"][:4]: (r["state"], r["alert"], r["fold"]) for r in rows(self.data, at, **kw)}
+
+    def test_every_row_says_whether_it_may_fold_and_only_quiet_ends_do(self):
+        create(self.data, "aaaa1111", REC_PROMPT, "*/30 * * * *", pid=0)
+        self.alive_session()
+        for r in rows(self.data, T0, _start=ALIVE):
+            self.assertIn("fold", r)
+            self.assertIs(r["fold"], False)                                   # 도는 중은 접지 않는다
+        for r in rows(self.data, T0, _start=DEAD):
+            self.assertIs(r["fold"], False)                                   # 멈춤(살펴볼 것)도
+
+    def test_recorded_session_ends_fold_and_inferred_ones_do_not(self):
+        s = S()
+        self.alive_session()
+        create(self.data, "aaaa1111", "[지움] 시험용 반복 예약", "*/30 * * * *", pid=0)
+        create(self.data, "bbbb2222", "[한번] 시험용 한 번 예약", "11 17 1 12 *", recurring=False,
+               nxt=(T0 + dt.timedelta(minutes=1)).timestamp() * 1000, pid=0)
+        create(self.data, "cccc3333", "[빠짐] 시험용 반복 예약", "*/10 * * * *", pid=0)
+        create(self.data, "dddd4444", "[못봄] 시험용 한 번 예약", "12 17 1 12 *", recurring=False,
+               nxt=(T0 + dt.timedelta(minutes=2)).timestamp() * 1000, pid=0)
+        s.post_tool(self.data, {"session_id": SID, "tool_name": "CronDelete", "tool_input": {"id": "aaaa1111"},
+                                "tool_response": {"id": "aaaa1111"}}, env={}, at=T0 + dt.timedelta(minutes=1), pid=0)
+        s.on_prompt(self.data, {"session_id": SID, "prompt": "[한번] 시험용 한 번 예약"}, env={}, at=T0 + dt.timedelta(minutes=1), pid=0)
+        stop(self.data, [], T0 + dt.timedelta(minutes=5))                    # 둘 다 목록에서 빠짐 · 돈 것은 못 봄
+        got = self.fold_of(T0 + dt.timedelta(minutes=6), _start=ALIVE)
+        self.assertEqual(got["[지움]"], ("끝남", False, True))
+        self.assertEqual(got["[한번]"], ("끝남", False, True))
+        self.assertEqual(got["[빠짐]"], ("끝남", False, False))
+        self.assertEqual(got["[못봄]"], ("끝남", False, False))
+        why = {r["title"][:4]: r["why"] for r in rows(self.data, T0 + dt.timedelta(minutes=6), _start=ALIVE)}
+        self.assertEqual(why["[빠짐]"], "목록에서 빠짐")                      # 「지움」은 지운 것을 본 때만(까닭을 지어내지 않음)
+        self.assertEqual(why["[지움]"], "지움")
+        self.assertNotEqual(why["[못봄]"], "한 번 돌고 끝남")                  # 돈 것을 못 봤으면 그렇게 적지 않는다
+
+    def test_expired_recurring_and_wakeup_ends_without_a_seen_wake_stay_open(self):
+        create(self.data, "aaaa1111", REC_PROMPT, "*/30 * * * *", pid=0)
+        self.alive_session()
+        r = rows(self.data, T0 + dt.timedelta(days=31), _start=ALIVE)[0]
+        self.assertEqual((r["state"], r["fold"]), ("끝남", False))           # 만료는 접지 않는다(반증 A4)
+        self.assertIn("만료", r["why"])
+        stop(self.data, [], T0 + dt.timedelta(days=31))                       # 만료 뒤 목록에서 빠져 끝난 것도
+        r = rows(self.data, T0 + dt.timedelta(days=31), _start=ALIVE)[0]
+        self.assertEqual((r["state"], r["why"], r["fold"]), ("끝남", "만료", False))
+        t = wake(self.data, "/loop 배포 상태 다시 보기", T0, sid="wake-only-0001")
+        stop(self.data, [], t + dt.timedelta(minutes=2), sid="wake-only-0001")  # 깨어난 것을 못 본 채 시각이 지나 빠짐
+        r = [x for x in rows(self.data, t + dt.timedelta(minutes=2), _start=ALIVE) if "상태 다시" in x["title"]][0]
+        self.assertEqual((r["state"], r["fold"]), ("끝남", False))
+        self.assertNotIn("다시 걸지 않음", r["why"])
+
+    def test_outside_sent_or_cancelled_fold_and_failed_never(self):
+        s = S()
+        when = (T0 + dt.timedelta(hours=1)).astimezone().strftime("%Y-%m-%d %H:%M")
+        ids = []
+        for t in ("[나감] 팀장 DM", "[취소] 팀장 DM", "[실패] 팀장 DM"):
+            txt = s.note(self.data, {"title": t, "when": when, "via": "Slack 예약(aside)"}, env={}, proj="app", at=T0)
+            ids.append(txt.split("id=")[1].split(" ")[0])
+        for rid, res in zip(ids, ("sent", "cancelled", "failed")):
+            s.note(self.data, {"id": rid, "result": res}, env={}, at=T0 + dt.timedelta(hours=2))
+        got = self.fold_of(T0 + dt.timedelta(hours=2))
+        self.assertEqual(got["[나감]"], ("끝남", False, True))
+        self.assertEqual(got["[취소]"], ("끝남", False, True))
+        self.assertEqual(got["[실패]"], ("실패", True, False))
+
+    def test_mac_jobs_that_vanished_and_an_empty_crontab_stay_open(self):
+        s = S()
+        s.post_tool(self.data, {"tool_name": "Bash", "tool_input": {"command": "launchctl load ~/Library/LaunchAgents/com.example.a.plist"}},
+                    env={}, at=T0, pid=0)
+        s.post_tool(self.data, {"tool_name": "Bash", "tool_input": {"command": "crontab my.cron"}}, env={}, at=T0, pid=0)
+        gone = lambda argv: ("", 1) if argv[0].endswith("crontab") else ("", 113)  # noqa: E731
+        for r in rows(self.data, T0 + dt.timedelta(hours=1), launch_runner=gone):
+            self.assertEqual((r["state"], r["fold"]), ("끝남", False), r["title"])   # 반증 A5: 도는 줄 알았는데 없어진 것
+
+    def test_cloud_missing_from_the_list_stays_open(self):
+        s = S()
+        resp = lambda ts: {"status": 200, "json": json.dumps({"data": ts}), "summary": "ok"}  # noqa: E731
+        s.post_tool(self.data, {"session_id": SID, "tool_name": "RemoteTrigger", "tool_input": {"action": "list"},
+                                "tool_response": resp([{"id": "trig_1", "name": "주간 보고", "cron_expression": "0 0 * * 1"}])},
+                    env={}, at=T0, pid=0)
+        s.post_tool(self.data, {"session_id": SID, "tool_name": "RemoteTrigger", "tool_input": {"action": "list"},
+                                "tool_response": resp([])}, env={}, at=T0 + dt.timedelta(hours=1), pid=0)
+        r = rows(self.data, T0 + dt.timedelta(hours=1))[0]
+        self.assertEqual((r["state"], r["fold"]), ("끝남", False))
+
+    def test_app_one_shot_that_ran_folds(self):
+        d = os.path.join(self.tmp, "app", "claude-code-sessions", "acc", "org")
+        os.makedirs(d)
+        with open(os.path.join(d, "scheduled-tasks.json"), "w", encoding="utf-8") as fh:
+            json.dump({"scheduledTasks": [{"id": "one", "displayName": "한 번 돈 앱 예약", "fireAt": (T0 - dt.timedelta(hours=1)).timestamp() * 1000,
+                                           "lastRunAt": (T0 - dt.timedelta(hours=1)).timestamp() * 1000, "enabled": True,
+                                           "madeByClaude": True, "cwd": "/w/app", "createdAt": (T0 - dt.timedelta(hours=2)).timestamp() * 1000}]}, fh)
+        r = S().view(self.data, at=T0, env={"ISSUE_TRACKER_DESKTOP_DIR": os.path.join(self.tmp, "app")}, ps_text="")["rows"]
+        self.assertEqual([(x["state"], x["fold"]) for x in r], [("끝남", True)])
+
+    def test_fold_rows_are_always_quiet_ends(self):
+        """접는 줄은 언제나 상태 「끝남」 · 살펴볼 것 아님 — 화면은 fold 만 따르므로 여기서 지킨다."""
+        s = S()
+        self.alive_session()
+        create(self.data, "aaaa1111", REC_PROMPT, "*/30 * * * *", pid=0)
+        s.post_tool(self.data, {"session_id": SID, "tool_name": "CronDelete", "tool_input": {"id": "aaaa1111"},
+                                "tool_response": {"id": "aaaa1111"}}, env={}, at=T0, pid=0)
+        with s.tx(self.data) as db:                                          # 잊힘(8일) 표시가 붙은 끝남 줄이 있다 해도
+            for it in db["items"].values():
+                it["touched"] = s.iso(T0 - dt.timedelta(days=20))
+        for at in (T0, T0 + dt.timedelta(hours=1)):
+            for r in rows(self.data, at, _start=ALIVE):
+                if r["fold"]:
+                    self.assertEqual((r["state"], r["alert"]), ("끝남", False))
+
+
+class TimerSessionClosed(Base):
+    """반증 A1: 세션을 닫아 죽은 타이머가 같은 세션을 다시 연 뒤 첫 턴 끝에 「끝남 · 울림」으로 바뀌었다(_stop_timers 가 진행 중 목록에
+    없고 시각이 지났으면 무조건 「울림」). 울렸다는 기록(끝 알림 · 그 타이머를 건 프로그램이 살아 있는 채 목록에서 빠짐)이 없으면
+    「울림」으로 적지 않는다 — 건 프로그램이 죽었으면 「멈춤 · 안 울림」(살펴볼 것) 그대로, 프로그램을 못 읽으면 「모름」."""
+    def arm(self):
+        self.alive_session()                                                 # 건 때의 claude 프로그램(4242 · 시작 111)
+        bg_bash(self.data, TIMER_CMD)
+
+    def test_resumed_after_the_ring_time_stays_stopped_not_rang(self):
+        self.arm()
+        at = T0 + dt.timedelta(minutes=40)
+        S().on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": []}, env={}, at=at, pid=0, _start=OTHER)
+        r = rows(self.data, at, _start=OTHER)[0]
+        self.assertEqual((r["state"], r["alert"], r["fold"]), ("멈춤", True, False))
+        self.assertIn("안 울림", r["why"])
+        it = json.loads(read(os.path.join(self.data, "schedules.json")))["items"]
+        self.assertFalse(any(x.get("gone") or x.get("fires") for x in it.values()))   # 울림 기록을 지어내지 않는다
+        self.assertEqual(rows(self.data, T0 + dt.timedelta(hours=26), _start=OTHER), [])   # 울릴 시각 하루 뒤 빠지는 것은 그대로
+
+    def test_resumed_before_the_ring_time_stays_stopped(self):
+        self.arm()
+        at = T0 + dt.timedelta(minutes=1)
+        S().on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": []}, env={}, at=at, pid=0, _start=OTHER)
+        r = rows(self.data, at, _start=OTHER)[0]
+        self.assertEqual((r["state"], r["alert"], r["fold"]), ("멈춤", True, False))
+
+    def test_same_program_alive_keeps_the_measured_ends(self):
+        self.arm()
+        S().on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": []}, env={},
+                    at=T0 + dt.timedelta(minutes=4), pid=0, _start=ALIVE)
+        r = rows(self.data, T0 + dt.timedelta(minutes=4), _start=ALIVE)[0]
+        self.assertEqual((r["state"], r["why"], r["fold"]), ("끝남", "울림", True))
+
+    def test_another_live_program_of_the_same_session_does_not_end_it(self):
+        """건 프로그램(4242)이 살아 있는데 같은 세션을 다른 프로그램(5555)에서 열어 턴을 끝냈다 — 그 진행 중 목록은 5555 의 것이라 맞추지 않는다."""
+        self.arm()
+        at = T0 + dt.timedelta(minutes=4)
+        S().on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": []}, env={}, at=at, pid=5555, _start=ALIVE)
+        it = json.loads(read(os.path.join(self.data, "schedules.json")))["items"]
+        self.assertFalse(any(x.get("gone") or x.get("lost") for x in it.values()))
+        S().on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": []}, env={}, at=at, pid=4242, _start=ALIVE)
+        r = rows(self.data, at, _start=ALIVE)[0]                             # 건 프로그램의 턴 끝이면 맞춘다
+        self.assertEqual((r["state"], r["why"]), ("끝남", "울림"))
+
+    def test_program_unknown_says_unknown_not_rang(self):
+        bg_bash(self.data, TIMER_CMD)                                         # 건 프로그램을 못 읽음(번호 기록 없음)
+        at = T0 + dt.timedelta(minutes=40)
+        S().on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": []}, env={}, at=at, pid=0, _start=ALIVE)
+        r = rows(self.data, at, _start=ALIVE)[0]
+        self.assertEqual((r["state"], r["alert"], r["fold"]), ("모름", True, False))
+        self.assertNotIn("울림", r["why"].replace("울렸는지", ""))
+
+    def test_an_old_record_without_the_program_is_unknown_even_if_the_session_was_reopened(self):
+        """이 수리 전 기록(타이머에 건 프로그램이 없음)은 세션 기록으로 대신 가리지 않는다 — 다시 연 세션이 첫 턴에 세션 기록을 새 프로그램으로
+        덮으므로 그 값으로 보면 「울림」이 그대로 난다(반증 A1)."""
+        self.arm()
+        with S().tx(self.data) as db:
+            for it in db["items"].values():
+                it.pop("pid", None)
+                it.pop("pst", None)
+            for k in db["sessions"]:
+                db["sessions"][k].update({"pid": 5555, "pst": 333})            # 다시 연 새 프로그램(살아 있음)
+        at = T0 + dt.timedelta(minutes=40)
+        S().on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": []}, env={}, at=at, pid=0, _start=ALIVE)
+        r = rows(self.data, at, _start=ALIVE)[0]
+        self.assertEqual((r["state"], r["alert"], r["fold"]), ("모름", True, False))
+
+    def test_time_passed_without_word_is_an_end_that_stays_open(self):
+        """소식 없이 울릴 시각이 지난 타이머 = 끝남 「시각이 지남」 · 접지 않는다(울렸는지 기록이 없다 · PM 판정 2026-12-03)."""
+        self.arm()
+        r = rows(self.data, T0 + dt.timedelta(minutes=10), _start=ALIVE)[0]          # 건 프로그램이 살아 있고 시각이 지남
+        self.assertEqual((r["state"], r["why"], r["fold"]), ("끝남", "시각이 지남", False))
+        with S().tx(self.data) as db:                                                  # 그 프로그램을 울릴 시각 뒤에 본 다음 닫힘
+            for k in db["sessions"]:
+                db["sessions"][k]["seen"] = S().iso(T0 + dt.timedelta(minutes=5))
+        r = rows(self.data, T0 + dt.timedelta(minutes=10), _start=DEAD)[0]
+        self.assertEqual((r["state"], r["why"], r["fold"]), ("끝남", "시각이 지남", False))
+
+    def test_rows_follow_the_program_that_armed_the_timer_before_any_turn_end(self):
+        """다시 연 세션이 아직 턴을 안 끝냈어도(세션 기록이 새 프로그램으로 바뀜) 그 타이머는 「도는 중」이 아니다."""
+        self.arm()
+        with S().tx(self.data) as db:                                          # 다시 열어 새 프로그램이 세션 기록을 덮음
+            for k in db["sessions"]:
+                db["sessions"][k].update({"pid": 5555, "pst": 333})
+        start = lambda pid: 333 if pid == 5555 else 999   # noqa: E731     새 프로그램은 살아 있고 건 프로그램은 죽음
+        r = rows(self.data, T0 + dt.timedelta(minutes=1), _start=start)[0]
+        self.assertEqual((r["state"], r["alert"]), ("멈춤", True))
+
+    def test_an_end_notice_still_wins(self):
+        self.arm()
+        at = T0 + dt.timedelta(minutes=40)
+        S().on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": []}, env={}, at=at, pid=0, _start=OTHER)
+        S().on_prompt(self.data, {"session_id": SID, "prompt": notice()}, env={}, at=at, pid=0)
+        r = rows(self.data, at, _start=OTHER)[0]
+        self.assertEqual((r["state"], r["why"], r["fold"]), ("끝남", "울림", True))
+
+    def test_a_stopped_timer_is_never_joined_as_a_ring_by_a_rearm(self):
+        cmd = 'sleep 180; echo "약 먹을 시간"'                                # 알릴 글이 있어야 잇기 후보가 된다(TIMER_CMD 는 없음)
+        self.alive_session()
+        bg_bash(self.data, cmd, task="cccccc111")
+        S().on_stop(self.data, {"session_id": SID, "cwd": "/w/app", "background_tasks": []}, env={},
+                    at=T0 + dt.timedelta(minutes=4), pid=0, _start=OTHER)
+        bg_bash(self.data, cmd, task="cccccc222", at=T0 + dt.timedelta(minutes=5))
+        got = sorted((r["state"], r["when"]) for r in rows(self.data, T0 + dt.timedelta(minutes=5), _start=OTHER))
+        self.assertEqual(len(got), 2)                                          # 「3분마다 반복」 한 줄로 잇지 않는다
+        self.assertNotIn("반복", " ".join(w for _, w in got))
 
 if __name__ == "__main__":
     unittest.main()

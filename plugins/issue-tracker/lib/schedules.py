@@ -949,7 +949,9 @@ def _timer(db, payload, secs, at, proj):
                     int(round(float(it.get("secs") or 0))) != int(round(secs)):
                 continue
             end = parse_t(it.get("gone")) if it.get("gone") else parse_t(it.get("fire_at"))
-            rang = it.get("gone_why") == "울림" if it.get("gone") else (end is not None and end <= at + dt.timedelta(seconds=TIMER_GRACE))
+            rang = it.get("gone_why") == "울림" if it.get("gone") else (not it.get("lost") and end is not None and
+                                                                      end <= at + dt.timedelta(seconds=TIMER_GRACE))
+            # 건 프로그램이 죽어 멈춘 타이머(lost)는 울린 것으로 보지 않는다(반증 A1 · 같은 글로 다시 걸어도 「반복」으로 잇지 않음)
             if rang and end and dt.timedelta(0) <= at - end <= dt.timedelta(seconds=TIMER_REARM_MIN) and \
                     (prev_end is None or end > prev_end):
                 prev, prev_end = k, end
@@ -968,11 +970,16 @@ def _timer(db, payload, secs, at, proj):
         it["issue"], it["issue_via"] = issue, via
     it.pop("gone", None)
     it.pop("gone_why", None)
+    it.pop("gone_sure", None)
+    it.pop("lost", None)
     db["items"][rid] = it
+    return rid
 
 
 def _end_timer(it, at, why, last=None):
-    it["gone"], it["gone_why"] = iso(at), why
+    """타이머 끝 — 끝 알림을 받았거나 그 타이머를 건 프로그램이 살아 있는 채 진행 중 목록에서 빠진 때만 부른다(기록으로 확실 · 접어도 됨)."""
+    it["gone"], it["gone_why"], it["gone_sure"] = iso(at), why, True
+    it.pop("lost", None)
     if why == "울림":
         it["last"] = iso(last or at)
         it["fires"] = int(it.get("fires") or 0) + 1
@@ -1065,9 +1072,16 @@ def post_tool(data_dir, payload, env=None, at=None, pid=None):
             if not _task_id(res):
                 return None               # 번호가 없으면 끝을 맞출 길이 없다(판이 칸을 바꾸면 잡지 않는다 · 한계에 적음)
             with tx(data_dir) as db:
-                _timer(db, payload, tm[1], at, proj_of(payload, env))
+                trid = _timer(db, payload, tm[1], at, proj_of(payload, env))
                 if payload.get("session_id"):
-                    _note_session(db, fp(db, payload["session_id"]), pid if pid is not None else claude_pid(), at, proj_of(payload, env))
+                    sess = fp(db, payload["session_id"])
+                    _note_session(db, sess, pid if pid is not None else claude_pid(), at, proj_of(payload, env))
+                    owner = db["sessions"].get(sess) or {}
+                    if trid in db["items"]:   # 이 타이머를 건 claude 프로그램(번호 + 시작 시각) — 울렸나를 그 프로그램이 살아 있나로 가린다(반증 A1)
+                        db["items"][trid].pop("pid", None)
+                        db["items"][trid].pop("pst", None)
+                        if owner.get("pid"):
+                            db["items"][trid]["pid"], db["items"][trid]["pst"] = owner["pid"], owner.get("pst")
             return None
         regs = mac_regs(cmd)
         if regs:
@@ -1105,7 +1119,7 @@ def post_tool(data_dir, payload, env=None, at=None, pid=None):
                 if inp.get("stop"):
                     for it in db["items"].values():
                         if it.get("sess") == sess and it.get("tool") == "ScheduleWakeup" and not it.get("gone"):
-                            it["gone"], it["gone_why"] = iso(at), "멈춤 요청"
+                            it["gone"], it["gone_why"], it["gone_sure"] = iso(at), "멈춤 요청", True
                 elif res.get("scheduledFor") != 0:          # 0 = 걸리지 않음(실행 파일 2.1.332: 못 걸면 scheduledFor 0)
                     delay = inp.get("delaySeconds")
                     nxt = parse_t(res.get("scheduledFor")) or (at + dt.timedelta(seconds=float(delay)) if isinstance(delay, (int, float)) else None)
@@ -1118,7 +1132,7 @@ def post_tool(data_dir, payload, env=None, at=None, pid=None):
                 nid = inp.get("id")
                 it = db["items"].get("session:%s:%s" % (sess, nid))
                 if it and not it.get("gone"):
-                    it["gone"], it["gone_why"] = iso(at), "지움"
+                    it["gone"], it["gone_why"], it["gone_sure"] = iso(at), "지움", True       # 지우는 도구를 부른 것을 봄
             elif name == "CronList":
                 jobs = res.get("jobs") if isinstance(res.get("jobs"), list) else []
                 for j in jobs:
@@ -1221,7 +1235,7 @@ def _cloud(data_dir, inp, res, at, proj):
         if action == "list":             # 목록에 없는 옛 클라우드 예약 = 지워진 것
             for rid, it in db["items"].items():
                 if it.get("kind") == "cloud" and rid not in seen_ids and not it.get("gone"):
-                    it["gone"], it["gone_why"] = iso(at), "목록에 없음"
+                    it["gone"], it["gone_why"], it["gone_sure"] = iso(at), "목록에 없음", False   # 지웠는지 다른 까닭인지 모름
     return None
 
 
@@ -1253,9 +1267,14 @@ def tasks_ok(tasks):
     return crons_ok(tasks)
 
 
-def _stop_timers(data_dir, payload, sid, env, at, pid):
-    """Stop 의 background_tasks(이 세션에서 아직 도는 백그라운드 일)에 없는 타이머는 끝난 것이다. 울릴 시각이 지났으면 「울림」,
-    전이면 「울리기 전에 멈춤」. 칸이 없거나 모양이 다르면 맞추지 않는다. 이 세션에 도는 타이머가 없으면 파일을 건드리지 않는다."""
+def _stop_timers(data_dir, payload, sid, env, at, pid, _start=proc_start):
+    """Stop 의 background_tasks(이 세션에서 아직 도는 백그라운드 일)에 없는 타이머를 맞춘다. 칸이 없거나 모양이 다르면 맞추지 않는다.
+    이 세션에 맞출 타이머가 없으면 파일을 건드리지 않는다.
+    ★ 목록에 없다는 것만으로 「울림」이라 하지 않는다(반증 A1 · 2026-12-03 실제 claude 로 재현: 타이머를 건 claude 를 닫고 울릴 시각 뒤
+    같은 세션을 --resume 으로 열자 첫 턴 끝에 「울림」으로 적혔다 · 다시 연 claude 의 진행 중 목록은 비어 있다).
+    그 타이머를 건 claude 프로그램(번호 + 시작 시각)이 아직 살아 있을 때만 끝을 적는다: 시각이 지났으면 「울림」, 전이면 「울리기 전에 멈춤」.
+    건 프로그램이 죽었으면 lost=dead(「멈춤 · 안 울림」 살펴볼 것 그대로) · 그 프로그램을 모르면 lost=unknown(「모름」).
+    lost 는 끝이 아니다(gone 없음) — 울릴 시각 하루 뒤 칸에서 빠지는 규칙 · 끝 알림으로 끝나는 길은 그대로."""
     tasks = payload.get("background_tasks")
     if "background_tasks" not in payload or not tasks_ok(tasks):
         return
@@ -1263,17 +1282,31 @@ def _stop_timers(data_dir, payload, sid, env, at, pid):
     if db0 is None:
         return
     sess0 = fp(db0, sid)
-    if not any(it.get("kind") == "timer" and it.get("sess") == sess0 and not it.get("gone") for it in db0["items"].values()):
+    if not any(it.get("kind") == "timer" and it.get("sess") == sess0 and not it.get("gone") and not it.get("lost")
+               for it in db0["items"].values()):
         return
     env = os.environ if env is None else env
     at = at or now(env)
     running = {t["id"] for t in tasks}
+    cur = pid if pid is not None else claude_pid()
+    cur_st = _start(cur) if cur else None          # 이 턴을 끝낸 프로그램 — 진행 중 목록은 이 프로그램의 것이다
     with tx(data_dir) as db:
         sess = fp(db, sid)
-        _note_session(db, sess, pid if pid is not None else claude_pid(), at, proj_of(payload, env))
+        _note_session(db, sess, cur, at, proj_of(payload, env))
         for it in db["items"].values():
-            if it.get("kind") != "timer" or it.get("sess") != sess or it.get("gone") or it.get("nid") in running:
+            if it.get("kind") != "timer" or it.get("sess") != sess or it.get("gone") or it.get("lost") or it.get("nid") in running:
                 continue
+            # 건 프로그램을 모르면(번호를 못 읽은 기계 · 이 수리 전 옛 기록) 세션 기록으로 대신하지 않는다 — 다시 연 세션은 첫 턴에 세션 기록을
+            # 새 프로그램으로 덮으므로(on_prompt) 그 값으로 가리면 반증 A1 이 그대로 난다. 「모름」으로 둔다(끝 알림이 오면 그것이 이긴다).
+            opid, opst = it.get("pid"), it.get("pst")
+            if not opid:
+                it["lost"] = "unknown"
+                continue
+            if _start(opid) != opst:
+                it["lost"] = "dead"
+                continue
+            if cur and cur_st is not None and (cur, cur_st) != (opid, opst):
+                continue                    # 건 프로그램은 살아 있고 이 목록은 다른 프로그램 것(같은 세션을 두 곳에서 엶) — 그 프로그램의 턴 끝에 맞춘다
             fa = parse_t(it.get("fire_at"))
             if fa and fa <= at + dt.timedelta(seconds=TIMER_GRACE):
                 _end_timer(it, at, "울림", last=min(fa, at))
@@ -1281,7 +1314,7 @@ def _stop_timers(data_dir, payload, sid, env, at, pid):
                 _end_timer(it, at, "울리기 전에 멈춤")
 
 
-def on_stop(data_dir, payload, env=None, at=None, pid=None):
+def on_stop(data_dir, payload, env=None, at=None, pid=None, _start=proc_start):
     """Stop: session_crons 가 그 세션의 진짜 목록이다. 기록과 맞춘다. 막는 출력은 내지 않는다.
     다시 깨우기(ScheduleWakeup)도 이 목록에 새로 뽑은 번호로 실린다(2026-12-01 격리 실측) → 그 번호와 잇는다."""
     env = os.environ if env is None else env
@@ -1290,7 +1323,7 @@ def on_stop(data_dir, payload, env=None, at=None, pid=None):
     sid = payload.get("session_id")
     if not isinstance(sid, str) or not sid:
         return
-    _stop_timers(data_dir, payload, sid, env, at, pid)
+    _stop_timers(data_dir, payload, sid, env, at, pid, _start)
     if "session_crons" not in payload or not crons_ok(payload["session_crons"]):
         return                            # 칸 없음·모양 다름: 맞추지 않는다(살아 있는 예약을 「지움」으로 만들지 않는다)
     crons = payload["session_crons"]
@@ -1325,16 +1358,24 @@ def on_stop(data_dir, payload, env=None, at=None, pid=None):
         for rid, it in mine.items():
             if rid in live or it.get("gone"):
                 continue
-            fa, ex = parse_t(it.get("fire_at")), parse_t(it.get("expires"))
+            fa, ex, lt = parse_t(it.get("fire_at")), parse_t(it.get("expires")), parse_t(it.get("last"))
+            # 목록에서 빠진 것만 보고 까닭을 지어내지 않는다(2026-12-03 반증 뒤 PM 판정): 돈 것을 봤을 때만 「한 번 돌고 끝남」·
+            # 「깨어난 뒤 다시 걸지 않음」(gone_sure · 접어도 됨). 그 밖은 「목록에서 빠짐」 류(칸에 그대로).
+            sure = False
             if it.get("tool") == "ScheduleWakeup":            # 목록에서 빠진 다시 깨우기
-                why = "깨기 전에 취소됨" if fa and fa > at else ("깨어난 뒤 다시 걸지 않음" if fa else "목록에서 빠짐")
+                if fa and fa > at:
+                    why = "깨기 전에 취소됨"
+                elif fa and lt and lt >= fa - dt.timedelta(seconds=60):
+                    why, sure = "깨어난 뒤 다시 걸지 않음", True
+                else:
+                    why = "시각이 지나 목록에서 빠짐" if fa else "목록에서 빠짐"
             elif not it.get("recurring") and (it.get("fires") or (fa and fa <= at)):
-                why = "한 번 돌고 끝남"
+                why, sure = ("한 번 돌고 끝남", True) if it.get("fires") else ("시각이 지나 목록에서 빠짐", False)
             elif ex and ex <= at:
                 why = "만료"
             else:
-                why = "지움"
-            it["gone"], it["gone_why"] = iso(at), why
+                why = "목록에서 빠짐"         # 지우는 도구를 부른 것을 봤으면 이미 「지움」으로 끝나 있다(PostToolUse CronDelete)
+            it["gone"], it["gone_why"], it["gone_sure"] = iso(at), why, sure
 
 
 def on_prompt(data_dir, payload, env=None, at=None, pid=None):
@@ -1360,7 +1401,7 @@ def on_prompt(data_dir, payload, env=None, at=None, pid=None):
                 it["last"] = iso(at)
                 it["seen"] = iso(at)
                 if not it.get("recurring") and it.get("tool") == "CronCreate":
-                    it["gone"], it["gone_why"] = iso(at), "한 번 돌고 끝남"
+                    it["gone"], it["gone_why"], it["gone_sure"] = iso(at), "한 번 돌고 끝남", True   # 돈 것을 봄(예약 글이 들어옴)
         _note_session(db, sess, pid if pid is not None else claude_pid(), at, proj_of(payload, env))
     return True
 
@@ -1564,13 +1605,18 @@ def _forg(touched, at):
 
 
 def _row(kind, title, state, alert, why, at, nxt=None, last=None, issue=None, proj=None, when=None, touched=None,
-         sort=5, rid=None, long_running=False):
+         sort=5, rid=None, long_running=False, fold=False):
+    """fold = 창이 「끝난 예약 N개」 아래로 접어도 되나. 끝난 까닭이 기록으로 확실한 끝남만(지움 · 멈춤 요청 · 돈 것을 본 한 번짜리 ·
+    나감·취소 · 울림 확인 · 울리기 전에 멈춤 확인 · 앱 예약 한 번 돎). 까닭 모를 끝남(맥에서 사라짐 · crontab 빔 · 만료 · 소식 없이
+    시각이 지남 · 목록에서 빠짐)은 칸에 그대로 둔다(2026-12-03 반증 뒤 PM 판정 · 판정 자리는 여기 한 곳 · 창은 이 값만 따른다).
+    「끝남」이 아니거나 살펴볼 것이면 언제나 False."""
     forg, days = (_forg(touched, at) if long_running else (None, 0))
     if forg:
         alert = True
     return {"id": rid, "kind": kind, "kind_label": KIND_LABEL.get(kind, kind), "title": title or "(이름 없음)", "state": state,
             "alert": bool(alert), "why": why or "", "next": when_text(nxt, at) if nxt else "", "last": when_text(last, at) if last else "",
             "issue": issue or "", "proj": folder(proj), "when": when or "", "forg": forg or "", "days": days,
+            "fold": bool(fold) and state == "끝남" and not alert,
             "_sort": (0 if alert else 1, sort, iso(nxt) or "9999")}
 
 
@@ -1623,7 +1669,7 @@ def view(data_dir, at=None, env=None, proj=None, _start=proc_start, ps_text=None
                              proj=(os.path.basename(t["cwd"].rstrip("/")) if t["cwd"] else "") or link.get("proj"),   # 도는 폴더 · 없으면 Claude 가 만든 폴더
                              when=cron_text(t["cron"]) if t["cron"] else "한 번",
                              touched=link.get("touched") or iso(t["created"]), sort=3, rid="desktop:" + t["id"],
-                             long_running=st == "도는 중" and bool(t["cron"])))
+                             long_running=st == "도는 중" and bool(t["cron"]), fold=st == "끝남"))   # 앱 기록의 lastRunAt = 돈 것을 봄
     if proj:                              # 지금 보는 프로젝트를 앞으로(줄의 이름과 같은 꼴로 견준다 · 분해형 한글)
         want = folder(proj)
         for r in rows:
@@ -1651,7 +1697,7 @@ def _rows_for(rid, it, db, at, keep, _start, launch_runner):
         when = cron_text(it.get("cron")) if it.get("cron") else ("스스로 다시 깨우기" if it.get("tool") == "ScheduleWakeup" else "한 번")
         if gone:
             return [_row("session", title, "끝남", False, it.get("gone_why", ""), at, last=last, issue=issue, proj=proj, when=when,
-                         sort=9, rid=rid)]
+                         sort=9, rid=rid, fold=it.get("gone_sure") is True)]
         exp = parse_t(it.get("expires"))
         if exp and exp <= at:
             return [_row("session", title, "끝남", False, "만료(%s)" % when_text(exp, at), at, last=last, issue=issue, proj=proj,
@@ -1704,9 +1750,9 @@ def _rows_for(rid, it, db, at, keep, _start, launch_runner):
         if it.get("result") == "failed":
             return [_row("outside", title, "실패", True, via + " · 나가지 않음", at, last=parse_t(it.get("checked")), issue=issue,
                          proj=proj, when=when, sort=0, rid=rid)]
-        if gone:
+        if gone:                          # 나감·취소 = Claude 가 결과를 적은 것(기록으로 확실)
             return [_row("outside", title, "끝남", False, via + " · " + it.get("gone_why", ""), at, last=parse_t(it.get("checked")) or fa,
-                         issue=issue, proj=proj, when=when, sort=9, rid=rid)]
+                         issue=issue, proj=proj, when=when, sort=9, rid=rid, fold=it.get("result") in ("sent", "cancelled"))]
         if it.get("cron"):
             return [_row("outside", title, "도는 중", False, via + " · 이 컴퓨터에서 확인할 길 없음", at, nxt=cron_next(it["cron"], at),
                          issue=issue, proj=proj, when=when, touched=it.get("touched"), sort=3, rid=rid, long_running=True)]
@@ -1751,10 +1797,18 @@ def _timer_rows(rid, it, db, at, keep, _start):
     last, fa = parse_t(it.get("last")), parse_t(it.get("fire_at"))
     if it.get("gone"):
         return [_row("timer", title, "끝남", False, it.get("gone_why", ""), at, last=last, issue=issue, proj=proj, when=when,
-                     sort=9, rid=rid)]
+                     sort=9, rid=rid, fold=it.get("gone_sure") is True)]
     if fa and fa < keep:
         return []
-    alive = session_alive(db, it.get("sess"), _start)
+    srec = db.get("sessions", {}).get(it.get("sess")) or {}
+    if it.get("pid"):                     # 건 프로그램이 살아 있나(다시 연 세션의 새 프로그램이 아니라 · 반증 A1)
+        alive = it.get("lost") != "dead" and _start(it["pid"]) == it.get("pst")
+        same = (srec.get("pid"), srec.get("pst")) == (it["pid"], it.get("pst"))   # 세션 「마지막으로 본 때」가 그 프로그램 것인가
+    else:
+        alive, same = (False if it.get("lost") == "dead" else session_alive(db, it.get("sess"), _start)), True
+    if it.get("lost") == "unknown":
+        return [_row("timer", title, "모름", True, "그 세션 프로그램을 못 읽어 울렸는지 모름", at, last=last, issue=issue, proj=proj,
+                     when=when, sort=4, rid=rid)]
     if alive and fa and fa <= at:
         return [_row("timer", title, "끝남", False, "시각이 지남", at, last=last or fa, issue=issue, proj=proj, when=when,
                      sort=9, rid=rid)]
@@ -1764,8 +1818,8 @@ def _timer_rows(rid, it, db, at, keep, _start):
     if alive is None:
         return [_row("timer", title, "모름", True, "세션이 열려 있는지 못 읽음", at, nxt=fa if fa and fa > at else None, last=last,
                      issue=issue, proj=proj, when=when, sort=4, rid=rid)]
-    seen = parse_t((db.get("sessions", {}).get(it.get("sess")) or {}).get("seen"))
-    if fa and fa <= at and seen and seen >= fa:
+    seen = parse_t(srec.get("seen"))
+    if fa and fa <= at and seen and seen >= fa and same and it.get("lost") != "dead":
         return [_row("timer", title, "끝남", False, "시각이 지남", at, last=last or fa, issue=issue, proj=proj, when=when,
                      sort=9, rid=rid)]
     # 340 폭 창에서 둘째 줄이 잘려도 앞은 보이게 「다시 열어도 안 이어짐」(세션 예약의 「다시 열면 이어짐」과 갈리는 점)을 앞에 둔다(2026-12-01 실물 그림)

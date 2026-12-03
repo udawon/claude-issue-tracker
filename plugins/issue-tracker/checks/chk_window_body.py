@@ -408,6 +408,13 @@ SC.sched_fold = function (a) {
   return JSON.stringify(o);
 };
 SC.sched_fold_once = function (rows) { var s = fsticky(rows); s.drawSched(); return JSON.stringify(fsnap(s)); };
+SC.sched_fold_zero = function (a) {        // 연 뒤 → 끝난 줄 0개로 다시 그림 → 끝난 줄이 다시 생김(반증 V5)
+  var o = {}, s = fsticky(a.rows1);
+  s.drawSched(); var b = s.sched.querySelector('.skb'); if (b) b.click(); o.opened = fsnap(s);
+  s.T = {meta: {schedules: {rows: a.rows2, alerts: 0}}}; s.drawSched(); o.zero = fsnap(s);
+  s.T = {meta: {schedules: {rows: a.rows3, alerts: 0}}}; s.drawSched(); o.back = fsnap(s);
+  return JSON.stringify(o);
+};
 '''
 
 
@@ -702,10 +709,10 @@ class ScheduleFolderLabel(_JS):
         self.assertEqual(got, ["폴더 PMCC", "폴더 모름", "폴더 모름", "폴더 모름"])
 
 
-def srow(title, state, alert=False, proj="PMCC", issue="", nxt="", last="", why="", kind_label="세션 예약", when="한 번"):
-    """lib/schedules.view 가 내는 줄 모양 그대로(지어낸 제목 · 개인정보 없음)."""
+def srow(title, state, alert=False, proj="PMCC", issue="", nxt="", last="", why="", kind_label="세션 예약", when="한 번", fold=False):
+    """lib/schedules.view 가 내는 줄 모양 그대로(지어낸 제목 · 개인정보 없음). fold = 접어도 되는 끝남인가(lib 가 정함 · 창은 따르기만)."""
     return {"id": "x:" + title, "kind": "session", "kind_label": kind_label, "title": title, "state": state, "alert": alert,
-            "why": why, "next": nxt, "last": last, "issue": issue, "proj": proj, "when": when, "forg": "", "days": 0}
+            "why": why, "next": nxt, "last": last, "issue": issue, "proj": proj, "when": when, "forg": "", "days": 0, "fold": fold}
 
 
 # view 의 정렬(살펴볼 것 → 지금 폴더 → 종류별 순서)대로라 끝남 줄이 살아 있는 줄 사이에 끼어 있다(2026-12-03 실측 그대로의 꼴)
@@ -713,26 +720,30 @@ FOLD_ROWS = [srow("멈춘 반복 점검", "멈춤", True, why="세션이 닫혀 
              srow("나갔는지 모를 발송", "확인 필요", True, proj="예약시험", kind_label="바깥 예약", why="걸 시각이 지남"),
              srow("도는 회의 알림", "도는 중", nxt="오늘 11:10", when="매일 09:00"),
              srow("꺼 둔 클라우드 점검", "꺼짐", kind_label="클라우드 예약", why="꺼 둠"),
-             srow("지운 한 번 예약", "끝남", why="지움", last="오늘 09:00", issue="ISS-2026-12-02-sample-deploy"),
-             srow("울린 타이머", "끝남", why="울림", kind_label="타이머", when="30분 뒤 한 번"),
+             srow("지운 한 번 예약", "끝남", why="지움", last="오늘 09:00", issue="ISS-2026-12-02-sample-deploy", fold=True),
+             srow("울린 타이머", "끝남", why="울림", kind_label="타이머", when="30분 뒤 한 번", fold=True),
              srow("곧 나갈 메일", "예정", proj="", nxt="내일 10:30", kind_label="바깥 예약"),
-             srow("빠진 맥 작업", "끝남", proj="예약시험", kind_label="맥 정기 작업", when=""),
-             srow("나간 안내 메일", "끝남", proj="예약시험", kind_label="바깥 예약", why="나감")]
-LIVE = ["멈춘 반복 점검", "나갔는지 모를 발송", "도는 회의 알림", "꺼 둔 클라우드 점검", "곧 나갈 메일"]
-ENDED = ["지운 한 번 예약", "울린 타이머", "빠진 맥 작업", "나간 안내 메일"]
+             srow("빠진 맥 작업", "끝남", proj="예약시험", kind_label="맥 정기 작업", when="", why="맥에 등록돼 있지 않음"),   # 까닭 모름 = 안 접음
+             srow("나간 안내 메일", "끝남", proj="예약시험", kind_label="바깥 예약", why="나감", fold=True),
+             srow("다른 폴더 나간 메일", "끝남", proj="예약시험", kind_label="바깥 예약", why="나감", fold=True)]
+LIVE = ["멈춘 반복 점검", "나갔는지 모를 발송", "도는 회의 알림", "꺼 둔 클라우드 점검", "곧 나갈 메일", "빠진 맥 작업"]
+ENDED = ["지운 한 번 예약", "울린 타이머", "나간 안내 메일", "다른 폴더 나간 메일"]
 
 
 class ScheduleEndedFold(_JS):
     """원님 요청(2026-12-03): 「예약작업이 끝나면 끝난건은 토글 방식으로 기본은 닫힘으로 설정해주고 사용자가 원할때만 그 내용을
     열어서 보여줬으면 좋겠어 지금은 예약 영역 자체에 다 보여져버리니깐 지저분해」 (ISS-2026-12-01-tracker-schedules).
-    PM 결정: 접는 것은 정상적으로 끝난 줄(상태 「끝남」 · 살펴볼 것 아님)만 · 도는 중·살펴볼 것은 늘 펼침 · 칸 맨 아래 한 줄
-    「끝난 예약 N개」 · 0개면 줄 없음 · 기본 닫힘 · 자동 갱신 뒤에도 연 채로 · 창을 새로 켜면 닫힘 · 키보드로 여닫는 단추."""
+    PM 결정: 칸 맨 아래 한 줄 「끝난 예약 N개」 · 0개면 줄 없음 · 기본 닫힘 · 자동 갱신 뒤에도 연 채로 · 창을 새로 켜면 닫힘 · 키보드로 여닫는 단추.
+    무엇을 접나(반증 뒤 PM 크리티컬 판정 2026-12-03): 끝난 까닭이 기록으로 확실한 끝남만 — 판정은 lib/schedules 가 줄마다 fold 로 내고
+    창은 그 값만 따른다(맥에서 사라진 작업 · 만료 · 소식 없이 시각이 지난 타이머 · 목록에서 빠짐 같은 까닭 모를 끝남은 칸에 그대로)."""
 
-    def test_rule_folds_only_rows_that_ended_normally(self):
+    def test_rule_follows_only_the_fold_value_from_the_module(self):
         rows = [srow("a", s) for s in ("끝남", "꺼짐", "도는 중", "예정", "멈춤", "실패", "확인 필요", "모름")]
         rows.append(srow("b", "끝남", True))                      # 끝났어도 살펴볼 것이면 접지 않는다(이 칸의 목적)
-        got = self.js("sched_ended", rows + [{}, {"state": None}, None])
-        self.assertEqual(got, [True, False, False, False, False, False, False, False, False, False, False, False])
+        rows.append(srow("c", "끝남", fold=True))                 # lib 가 접어도 된다고 한 끝남만 접는다
+        rows.append(dict(srow("d", "끝남"), fold="true"))         # 참 값은 true 하나뿐(글자 "true" 는 아님)
+        got = self.js("sched_ended", rows + [{}, {"state": None}, None, {"state": "끝남", "alert": False}])
+        self.assertEqual(got, [False] * 9 + [True, False, False, False, False, False])
 
     def test_fold_line_says_how_many_and_is_empty_for_none(self):
         self.assertEqual(self.js("sched_end_label", [0, 1, 4, 12]), ["", "끝난 예약 1개", "끝난 예약 4개", "끝난 예약 12개"])
@@ -746,24 +757,24 @@ class ScheduleEndedFold(_JS):
         self.assertTrue(o["fold"]["is_last_line"])                 # 칸 맨 아래 한 줄
         self.assertEqual(o["controlled"], {"found": True, "hidden": True, "rows": 4})
         self.assertEqual(o["buttons"], 1)                          # 누를 수 있는 것은 이 접기 단추 하나(끄기·지우기 없음)
-        self.assertEqual(o["head"], "예약 5건 · 끝남 4살펴볼 것 2")    # 머리 줄 셈은 그대로(접은 수와 같은 규칙)
+        self.assertEqual(o["head"], "예약 6건 · 끝남 4살펴볼 것 2")    # 머리 줄 「끝남 M」 = 접은 수(까닭 모를 끝남은 N 쪽에 · 칸에 보임)
 
     def test_running_and_warning_rows_are_never_folded(self):
         rows = [srow("끝났지만 살펴볼 것", "끝남", True, why="지어낸 경고")] + FOLD_ROWS
         o = self.js("sched_fold_once", rows)
         self.assertEqual(o["shown"], ["끝났지만 살펴볼 것"] + LIVE)
         self.assertEqual(o["fold"]["text"], "끝난 예약 4개")
-        self.assertTrue(o["head"].startswith("예약 6건 · 끝남 4"))
+        self.assertTrue(o["head"].startswith("예약 7건 · 끝남 4"))
 
     def test_no_fold_line_when_nothing_ended(self):
-        o = self.js("sched_fold_once", [r for r in FOLD_ROWS if r["state"] != "끝남"])
+        o = self.js("sched_fold_once", [r for r in FOLD_ROWS if not r["fold"]])
         self.assertIsNone(o["fold"])
         self.assertEqual(o["buttons"], 0)
         self.assertEqual(o["shown"], LIVE)
-        self.assertEqual(o["head"], "예약 5건살펴볼 것 2")
+        self.assertEqual(o["head"], "예약 6건살펴볼 것 2")
 
     def test_only_ended_rows_still_show_the_section_with_the_fold_line(self):
-        o = self.js("sched_fold_once", [r for r in FOLD_ROWS if r["state"] == "끝남"])
+        o = self.js("sched_fold_once", [r for r in FOLD_ROWS if r["fold"]])
         self.assertFalse(o["hidden"])
         self.assertEqual(o["shown"], [])
         self.assertEqual(o["fold"]["text"], "끝난 예약 4개")
@@ -774,12 +785,13 @@ class ScheduleEndedFold(_JS):
         self.assertEqual(o["shown"], LIVE + ENDED)                 # 그 아래에 끝난 줄(차례 그대로)
         self.assertEqual(o["controlled"], {"found": True, "hidden": False, "rows": 4})
         self.assertEqual([s["folder"] for s in o["ended_shape"]], ["PMCC", "PMCC", "예약시험", "예약시험"])
+        self.assertTrue(o["shown"].index("빠진 맥 작업") < len(LIVE))   # 까닭 모를 끝남은 접힌 묶음이 아니라 위 칸에
         self.assertEqual(o["ended_shape"][0]["issue"], "이슈 ISS-2026-12-02-sample-deploy")
         for s in o["ended_shape"]:
             self.assertTrue(s["end"] and s["dot"] and s["title"] and s["right"] and s["second"] and s["tip"], s)
 
     def test_open_survives_auto_refresh_and_a_new_window_starts_closed(self):
-        more = FOLD_ROWS + [srow("새로 끝난 알림", "끝남", why="울림")]
+        more = FOLD_ROWS + [srow("새로 끝난 알림", "끝남", why="울림", fold=True)]
         o = self.js("sched_fold", {"rows1": FOLD_ROWS, "rows2": more})
         self.assertEqual(o["refreshed"]["fold"]["expanded"], "true")         # 자동 갱신 때 툭 닫히지 않는다
         self.assertEqual(o["refreshed"]["fold"]["text"], "끝난 예약 5개")
@@ -798,6 +810,18 @@ class ScheduleEndedFold(_JS):
         self.assertTrue(f["controls"])
         self.assertTrue(o["focus_after_click"])                               # 누른 뒤 초점이 그 단추에 남는다
         self.assertTrue(o["focus_after_refresh"])                             # 자동 갱신으로 새로 그려도 초점을 잃지 않는다
+
+    def test_open_state_survives_the_ended_rows_going_to_zero_and_coming_back(self):
+        """반증 V5(살아남은 변이: 끝난 줄이 0개가 되면 닫힘으로 되돌림): 지금 동작 = 연 상태는 창에 붙어 있어 끝난 줄이 0개가 됐다가
+        다시 생겨도 연 채로 돌아온다(0개일 때는 단추가 없을 뿐 · 2026-12-03 PM 이 시험으로 못 박음)."""
+        none = [r for r in FOLD_ROWS if not r["fold"]]
+        o = self.js("sched_fold_zero", {"rows1": FOLD_ROWS, "rows2": none, "rows3": FOLD_ROWS})
+        self.assertEqual(o["opened"]["fold"]["expanded"], "true")
+        self.assertIsNone(o["zero"]["fold"])                                   # 0개: 단추 없음
+        self.assertEqual(o["zero"]["shown"], LIVE)
+        self.assertEqual(o["back"]["fold"]["expanded"], "true")                # 다시 생김: 연 채로
+        self.assertEqual(o["back"]["shown"], LIVE + ENDED)
+        self.assertEqual(o["back"]["controlled"], {"found": True, "hidden": False, "rows": 4})
 
     def test_open_state_lives_only_in_the_schedule_block(self):
         """연 상태는 창(Sticky) 하나에 붙는다 — 프로젝트가 바뀌어 접기 자리를 새로 시작해도(freshFold · carryPlace) 안 닫힌다.

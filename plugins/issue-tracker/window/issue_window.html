@@ -1319,10 +1319,11 @@ function schedFolderName(r){var p=r&&typeof r.proj==='string'?r.proj:'';if(p.nor
   return p.replace(/\s+/g,' ').replace(/^ | $/g,'');}
 function schedFolder(r){return schedFolderName(r)||'폴더 모름';}
 function schedFolderTip(r){var n=schedFolderName(r);return n?'폴더 '+n:'폴더 모름';}     /* 풍선 끝 줄(「폴더 폴더 모름」으로 겹치지 않게) */
-/* 예약 칸에서 접어 둘 줄 = 정상적으로 끝난 줄(상태 「끝남」 · 살펴볼 것 아님). 도는 중·예정·꺼짐·살펴볼 것(멈춤·실패·확인 필요·모름)은 늘 펼친다
-   — 이 칸은 멈췄는데 도는 줄 아는 것을 놓치지 않으려고 있다. 꺼짐은 끝난 것이 아니라 꺼 둔 것이라 접지 않는다(머리 줄 셈과 같은 규칙)
-   (2026-12-03 원님 「끝난건은 토글 방식으로 기본은 닫힘」 · ISS-2026-12-01-tracker-schedules) */
-function schedEnded(r){return !!r&&r.state==='끝남'&&!r.alert;}
+/* 예약 칸에서 접어 둘 줄 = lib/schedules 가 줄마다 낸 fold 가 true 인 줄만(끝난 까닭이 기록으로 확실한 끝남 · 판정은 그 한 곳).
+   도는 중·예정·꺼짐·살펴볼 것과, 까닭 모를 끝남(맥에서 사라짐 · 만료 · 소식 없이 시각이 지남 · 목록에서 빠짐)은 늘 펼친다
+   — 이 칸은 멈췄는데 도는 줄 아는 것을 놓치지 않으려고 있다. fold 가 없는 옛 자료도 펼친다(머리 줄 셈과 같은 규칙)
+   (2026-12-03 원님 「끝난건은 토글 방식으로 기본은 닫힘」 · 반증 뒤 PM 판정 · ISS-2026-12-01-tracker-schedules) */
+function schedEnded(r){return !!r&&r.fold===true;}
 function schedEndText(n){return n>0?'끝난 예약 '+n+'개':'';}
 function makeSizeGate(shortMs,longMs){var live=false,dirty=false,moved=false;
   return {
