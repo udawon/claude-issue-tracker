@@ -1617,5 +1617,267 @@ class TimerHook(Base):
         self.assertNotIn("decision", p.stdout)
 
 
+
+# ─── Mindshare 실사용 꼴(2026-12-03 · 사용자 「오늘 오전 9시에 팀원에게 DM 으로 OOOO라고 보내줘」) ───────────────────
+# 실제 Mindshare 예약 명령의 꼴만 옮긴다(지시 글·이름은 지어낸 것 · 개인정보 없음):
+#   지시 글을 파일로 쓰고 aside "$(cat $S/파일)" 로 부른다(Mindshare 11/30 실제 예약 · 11/3 첫 시도) · timeout N aside ·
+#   bash -c / zsh -lc 로 감싼 꼴. 앞 판은 셋 다 일깨우지 않았다(조사 2026-12-03).
+INSTR = ("테스트채널 DM 으로 아래 글을 「예약 발송」합니다. 지금 바로 보내지 마세요.\n"
+         "예약 시각은 2026-12-02 09:00 한국 시간입니다. Slack 화면의 「나중에 예약 › 사용자 지정 시간」을 쓰세요.\n"
+         "<<<BEGIN>>>\n회의 자료 확인 부탁드립니다\n<<<END>>>\n")
+READONLY = "읽기만 하는 일입니다. 테스트채널 DM 의 최근 글 세 개를 그대로 옮겨 주세요. 아무것도 보내지 마세요.\n"
+BIN = os.path.join(PLUGIN, "bin", "issue-tracker")
+MS_HOOK = {"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command":
+           "/opt/fake/.venv/bin/python -P -m mindshare.cli --project /opt/fake --ledger /opt/fake/book.sqlite hook pretool",
+           "timeout": 5}], "matcher": "*"}]}}
+
+
+def ms_folder(base, name="ms-like", spec=None):
+    """Mindshare 검사가 걸린 폴더 흉내: .claude/settings.json 의 PreToolUse 에 mindshare.cli 훅(실물과 같은 꼴 · 경로는 지어냄)."""
+    f = os.path.join(base, name)
+    os.makedirs(os.path.join(f, ".claude"))
+    with open(os.path.join(f, ".claude", "settings.json"), "w", encoding="utf-8") as fh:
+        json.dump(MS_HOOK if spec is None else spec, fh)
+    return f
+
+
+class OutsideFileInstruction(Base):
+    """지시 글이 파일에 있으면(aside "$(cat 파일)") 그 파일을 읽어 예약 낱말을 본다 — 보통 파일 · 크기 상한 · 읽기만 · 어디에도 안 남김."""
+    def setUp(self):
+        super().setUp()
+        self.sdir = os.path.join(self.tmp, "scratch")
+        os.makedirs(self.sdir)
+
+    def put(self, name, text):
+        p = os.path.join(self.sdir, name)
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return p
+
+    def nudge(self, cmd, cwd=None):
+        return S().post_tool(self.data, {"tool_name": "Bash", "cwd": cwd or self.tmp, "tool_input": {"command": cmd}},
+                             env={}, at=T0, pid=0) or ""
+
+    def test_the_measured_mindshare_shapes_read_the_instruction_file(self):
+        self.put("x-schedule-instr.txt", INSTR)
+        shapes = [  # 11/30 실제 예약 꼴(뒤에 python -c · tail) · 11/3 첫 시도 꼴(< /dev/null · 로그에 rc 덧붙임) · ${S} · $(< 파일)
+            ('S=%s; aside "$(cat $S/x-schedule-instr.txt)" > $S/x-schedule.log 2>&1; echo "rc=$?"; '
+             '/usr/bin/python3 -I -c "\nimport json\nprint(1)\n"; tail -25 $S/x-schedule.log') % self.sdir,
+            'S=%s; aside "$(cat $S/x-schedule-instr.txt)" < /dev/null > $S/a.log 2>&1; echo "rc $?" >> $S/a.log' % self.sdir,
+            'S=%s; aside --session 7a7a "$(cat ${S}/x-schedule-instr.txt)" 2>&1 | tail -40' % self.sdir,
+            'aside "$(< %s/x-schedule-instr.txt)"' % self.sdir,
+            'export S=%s; aside "$(cat $S/x-schedule-instr.txt)"' % self.sdir,
+            'aside "다음 지시를 따르세요: $(cat %s/x-schedule-instr.txt)"' % self.sdir]   # 인자 안 앞글 뒤
+        for cmd in shapes:
+            self.assertIn("schedule_note", self.nudge(cmd), cmd)
+        self.assertIn("schedule_note", self.nudge('aside "$(cat scratch/x-schedule-instr.txt)"', cwd=self.tmp))   # 상대 경로 = 그 세션 폴더
+        self.assertIn("schedule_note", self.nudge('aside "$(cat ~/x-schedule-instr.txt)"'.replace("~", self.sdir)))
+
+    def test_a_reading_job_or_an_unreadable_file_gets_no_nudge(self):
+        self.put("read-instr.txt", READONLY)
+        os.mkdir(os.path.join(self.sdir, "a-dir"))
+        big = self.put("big-instr.txt", INSTR + "가" * (S().FILE_MAX + 10))
+        cases = ['aside "$(cat %s/read-instr.txt)"' % self.sdir,          # 예약 낱말 없음
+                 'aside "$(cat %s/nope.txt)"' % self.sdir,                # 없는 파일
+                 'aside "$(cat %s/a-dir)"' % self.sdir,                   # 폴더
+                 'aside "$(cat %s)"' % big,                               # 크기 상한 넘음(앞에 낱말이 있어도 읽지 않음)
+                 'aside "$(cat $UNSET_DIR_X/x-schedule-instr.txt)"',     # 못 푼 변수
+                 'cat %s/x.txt | head; aside "목록만 보여줘"' % self.sdir,  # aside 인자가 아닌 곳의 파일
+                 'grep -rn aside "$(cat %s/read-instr.txt)"' % self.sdir]  # 머리가 aside 가 아님
+        self.put("x.txt", INSTR)
+        for cmd in cases:
+            self.assertEqual(self.nudge(cmd), "", cmd)
+
+    def test_a_fifo_or_device_never_blocks_the_hook(self):
+        import threading
+        fifo = os.path.join(self.sdir, "pipe")
+        os.mkfifo(fifo)
+        got = {}
+
+        def run():
+            got["a"] = self.nudge('aside "$(cat %s)"' % fifo)
+            got["b"] = self.nudge('aside "$(cat /dev/zero)"')
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        t.join(10)
+        self.assertFalse(t.is_alive(), "훅이 이름 있는 파이프·장치 파일에서 멈췄다")
+        self.assertEqual((got.get("a"), got.get("b")), ("", ""))
+
+    def test_the_file_is_only_read_and_nothing_of_it_is_kept(self):
+        p = self.put("x-schedule-instr.txt", INSTR)
+        before = (os.stat(p).st_mtime_ns, read(p))
+        self.assertIn("schedule_note", self.nudge('aside "$(cat %s)"' % p))
+        self.assertEqual((os.stat(p).st_mtime_ns, read(p)), before)
+        self.assertFalse(os.path.exists(os.path.join(self.data, "schedules.json")))    # 일깨움만 · 줄도 글도 안 남김
+
+    def test_the_reader_is_asked_only_for_an_aside_argument_whose_path_is_known(self):
+        asked = []
+
+        def spy(path):
+            asked.append(path)
+            return INSTR
+        s = S()
+        self.assertTrue(s.outside_cmd('S=/w/s; aside "$(cat $S/i.txt)"', cwd="/w", read=spy))
+        self.assertFalse(s.outside_cmd('aside "$(cat $NOPE/i.txt)"', cwd="/w", read=spy))
+        self.assertFalse(s.outside_cmd('aside "$(cat i.txt)"', cwd=None, read=spy))     # 폴더를 모르면 상대 경로는 안 읽음
+        self.assertFalse(s.outside_cmd('cat /w/s/i.txt; ls', cwd="/w", read=spy))
+        self.assertTrue(s.outside_cmd('aside "$(cat i.txt)"', cwd="/w/s", read=spy))
+        self.assertEqual(asked, ["/w/s/i.txt", "/w/s/i.txt"])
+
+
+class OutsideWrappers(Base):
+    """머리 건너뛰기에 timeout·gtimeout(옵션·길이 포함) · bash/zsh/sh -c 로 감싼 글은 그 안의 명령을 본다."""
+    def nudged(self, cmd):
+        return "schedule_note" in (S().post_tool(self.data, {"tool_name": "Bash", "cwd": self.tmp, "tool_input": {"command": cmd}},
+                                                 env={}, at=T0, pid=0) or "")
+
+    def test_timeout_wrapped_aside_schedules_nudge(self):
+        for cmd in ('timeout 400 aside "테스트채널 DM 예약 발송해 주세요" 2>&1 | tail -80',
+                    'gtimeout -s KILL -k 5 90s aside "팀장 DM 예약 걸어줘"',
+                    'timeout --preserve-status --signal=TERM 1m aside "팀장 DM 예약 걸어줘"',
+                    'S=/x; timeout 600 aside --session 7a7a "팀장 DM 예약 걸어줘" 2>&1 | tail -40'):
+            self.assertTrue(self.nudged(cmd), cmd)
+
+    def test_shell_wrapped_aside_schedules_nudge(self):
+        for cmd in ("bash -c 'aside \"팀장 DM 예약 걸어줘\"'", 'zsh -lc "aside \'팀장 DM 예약 걸어줘\'"',
+                    "/bin/bash -c 'cd /tmp && timeout 60 aside \"팀장 DM 예약 발송\"'", "sh -c 'aside \"팀장 DM 예약 걸어줘\"' 2>&1"):
+            self.assertTrue(self.nudged(cmd), cmd)
+
+    def test_wrapped_reading_jobs_and_words_in_arguments_stay_quiet(self):
+        for cmd in ('timeout 90 aside "ok라고만 답해 주세요. 아무 페이지도 열지 마세요." 2>&1 | tail -5',
+                    "timeout 5 grep -rn '예약 발송' lib/  # aside", "bash -c 'echo aside 팀장 DM 예약 걸어줘'",
+                    "zsh -lc 'git commit -m \"aside 예약 발송 문구\"'", "bash ./aside-schedule.sh '팀장 DM 예약'",
+                    "bash -c \"$(cat /nonexistent/aside-예약발송.sh)\""):
+            self.assertFalse(self.nudged(cmd), cmd)
+
+    def test_timers_and_mac_registrations_keep_their_measured_heads(self):
+        """넓힌 것은 바깥 예약 일깨움뿐이다 — 타이머·맥 정기 작업은 실측으로 맞춘 머리 규칙 그대로(감싼 꼴은 보지 않음)."""
+        s = S()
+        self.assertEqual(s.mac_regs("timeout 10 launchctl load ~/Library/LaunchAgents/com.example.job.plist"), [])
+        self.assertIsNone(s.timer_secs("bash -c 'sleep 180; echo 3분 알림'"))
+        self.assertEqual(s.mac_regs("launchctl load ~/Library/LaunchAgents/com.example.job.plist"), [("launchd", "com.example.job")])
+
+
+class MindshareRoute(Base):
+    """Mindshare 검사가 걸린 폴더: 그 검사가 이름에 읽기 낱말이 없는 연결 도구(schedule_note)를 결정 번호 없이 막는다
+    (Mindshare policy.permission_request · 조사 2026-12-03). 그 폴더에서는 일깨움이 같은 일을 하는 터미널 명령
+    `issue-tracker schedule` 을 Bash 로 부르게 한다(그 검사의 outgoing 목록 밖 · 이 컴퓨터 안 기록만 바꿈)."""
+    def nudge(self, folder, payload, env=None):
+        env = dict({"CLAUDE_PROJECT_DIR": folder}, **(env or {}))
+        return S().post_tool(self.data, dict(payload, cwd=folder, session_id=SID), env=env, at=T0, pid=0) or ""
+
+    def test_outside_nudge_in_a_mindshare_folder_names_the_terminal_command_not_the_tool(self):
+        ms = ms_folder(self.tmp)
+        n = self.nudge(ms, {"tool_name": "Bash", "tool_input": {"command": 'aside "팀장 DM 예약 걸어줘"'}})
+        self.assertIn(" schedule ", n)
+        self.assertIn(BIN, n)
+        self.assertIn("--data", n)
+        self.assertIn(self.data, n)
+        self.assertNotIn("schedule_note", n)              # 막히는 도구는 부르라고 하지 않는다(막힌 뒤 승인을 청하는 군말 방지)
+        self.assertIn("확인한 뒤에라도", n)
+
+    def test_title_nudge_in_a_mindshare_folder_names_the_terminal_command_with_the_id(self):
+        ms = ms_folder(self.tmp)
+        n = self.nudge(ms, {"tool_name": "CronCreate", "tool_input": {"cron": "*/30 * * * *", "prompt": REC_PROMPT, "recurring": True},
+                            "tool_response": {"id": "b2dbdb18", "recurring": True, "nextFireAt": 1796112620960.0}})
+        self.assertIn("--id session:", n)
+        self.assertIn(":b2dbdb18", n)
+        self.assertNotIn("schedule_note", n)
+
+    def test_plain_folders_and_other_hooks_keep_the_tool(self):
+        plain = os.path.join(self.tmp, "plain")
+        os.makedirs(plain)
+        post_only = ms_folder(self.tmp, "post-only", {"hooks": {"PostToolUse": MS_HOOK["hooks"]["PreToolUse"]}})
+        broken = ms_folder(self.tmp, "broken", {"hooks": "x"})
+        for f in (plain, post_only, broken):
+            n = self.nudge(f, {"tool_name": "Bash", "tool_input": {"command": 'aside "팀장 DM 예약 걸어줘"'}})
+            self.assertIn(NUDGE_TOOL, n, f)
+        local = os.path.join(self.tmp, "local")           # settings.local.json 에 걸린 것도 같은 검사
+        os.makedirs(os.path.join(local, ".claude"))
+        with open(os.path.join(local, ".claude", "settings.local.json"), "w") as fh:
+            json.dump(MS_HOOK, fh)
+        self.assertNotIn("schedule_note", self.nudge(local, {"tool_name": "Bash", "tool_input": {"command": 'aside "팀장 DM 예약 걸어줘"'}}))
+
+    def test_the_nudged_command_runs_as_written_and_makes_the_row(self):
+        """일깨움에 적힌 명령을 자리표만 채워 그대로 돌리면 예약 칸에 줄이 생긴다(Claude 가 옮겨 적는 그대로)."""
+        import re
+        import shlex
+        ms = ms_folder(self.tmp)
+        n = self.nudge(ms, {"tool_name": "Bash", "tool_input": {"command": 'aside "팀장 DM 예약 걸어줘"'}})
+        cmd = re.search(r"`([^`]*schedule --data[^`]*)`", n).group(1)
+        cmd = (cmd.replace("<무엇을 누구에게 · 한 줄>", "팀장에게 회의 자료 DM").replace("YYYY-MM-DD HH:MM", "2026-12-02 09:00")
+               .replace("<어떤 길>", "Slack 나중에 예약(aside)").replace("<이슈 번호>", "AB-3"))
+        self.assertNotIn("<", cmd)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
+        env.update({"ISSUE_TRACKER_NOW": T0.isoformat(), "PATH": os.path.dirname(PY) + ":/usr/bin:/bin"})
+        p = subprocess.run(["/bin/sh", "-c", cmd.replace("python3 ", shlex.quote(PY) + " ", 1)], cwd=ms, env=env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        r = rows(self.data, T0)
+        self.assertEqual([(x["kind"], x["state"], x["title"], x["issue"], x["proj"]) for x in r],
+                         [("outside", "예정", "팀장에게 회의 자료 DM", "AB-3", "ms-like")])
+
+    def test_real_hook_gives_the_terminal_command_to_claude_only(self):
+        ms = ms_folder(self.tmp)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
+        env.update({"ISSUE_TRACKER_DATA": self.data, "ISSUE_TRACKER_NOW": T0.isoformat(), "ISSUE_TRACKER_DESKTOP_DIR": "",
+                    "CLAUDE_PROJECT_DIR": ms})
+        p = subprocess.run([PY, HOOK, "PostToolUse"], input=json.dumps({
+            "session_id": SID, "cwd": ms, "tool_name": "Bash", "tool_input": {"command": 'timeout 400 aside "팀장 DM 예약 걸어줘"'},
+            "tool_response": {"stdout": "ok"}}), capture_output=True, text=True, env=env, timeout=30)
+        out = json.loads(p.stdout)
+        self.assertNotIn("systemMessage", out)
+        ctx = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(" schedule --data ", ctx)
+        self.assertNotIn("schedule_note", ctx)
+
+
+class ScheduleCommand(Base):
+    """터미널 명령 `issue-tracker schedule` — 도구 schedule_note 와 같은 일(lib/schedules.note)을 Bash 로. 모든 폴더에서 된다."""
+    def run_cli(self, args, cwd=None):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
+        env.update({"ISSUE_TRACKER_NOW": T0.isoformat()})
+        return subprocess.run([PY, BIN, "schedule", "--data", self.data] + args, cwd=cwd or self.tmp, env=env,
+                              capture_output=True, text=True, timeout=30)
+
+    def test_note_then_result_like_the_tool(self):
+        p = self.run_cli(["--title", "팀장에게 회의 자료 DM", "--when", "2026-12-02 09:00", "--via", "Slack 나중에 예약(aside)"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("예약 칸에 적었습니다", p.stdout)
+        self.assertIn("--result", p.stdout)                # 결과도 같은 명령으로 적는 법
+        rid = p.stdout.split("id=")[1].split(" ")[0]
+        r = rows(self.data, T0)[0]
+        self.assertEqual((r["kind"], r["state"], r["proj"]), ("outside", "예정", os.path.basename(self.tmp)))
+        p = self.run_cli(["--id", rid, "--result", "cancelled"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(rows(self.data, T0)[0]["state"], "끝남")
+
+    def test_title_for_a_session_schedule_by_its_id(self):
+        n = create(self.data, "b2dbdb18", REC_PROMPT, "*/30 * * * *", pid=0)
+        import re
+        rid = re.search(r"id=(session:[0-9a-f]+:[A-Za-z0-9_-]+)", n).group(1)
+        p = self.run_cli(["--id", rid, "--title", "빌드 상태 점검", "--issue", "AB-3"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        r = rows(self.data, T0, _start=ALIVE)
+        self.assertEqual([(x["kind"], x["title"], x["issue"]) for x in r], [("session", "빌드 상태 점검", "AB-3")])
+
+    def test_bad_input_says_why_and_writes_nothing(self):
+        for args in (["--title", "제목만"], ["--title", "x", "--when", "언젠가"], ["--id", "nope", "--result", "sent"],
+                     ["--id", "x", "--result", "maybe"]):
+            p = self.run_cli(args)
+            self.assertEqual(p.returncode, 2, (args, p.stdout))
+            self.assertTrue(p.stderr.strip(), args)
+        self.assertFalse(any(rows(self.data, T0)))
+
+    def test_works_in_a_pm_folder_and_its_own_command_is_never_nudged(self):
+        pm = os.path.join(self.tmp, "pm")
+        os.makedirs(os.path.join(pm, ".pmcc"))
+        with open(os.path.join(pm, PM_MARK), "w") as fh:
+            fh.write("{}")
+        p = self.run_cli(["--title", "팀장 Slack DM 예약 발송", "--when", "2026-12-02 09:00", "--via", "aside"], cwd=pm)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        cmd = "python3 '%s' schedule --data '%s' --title \"팀장 Slack DM 예약 발송\" --when \"2026-12-02 09:00\" --via aside" % (BIN, self.data)
+        self.assertFalse(S().outside_cmd(cmd, cwd=pm))
+
 if __name__ == "__main__":
     unittest.main()

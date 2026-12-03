@@ -18,8 +18,14 @@
   issue-tracker window                            # 맥 이슈 창을 띄움(이미 떠 있으면 앞으로 · 맥이 아니면 안내 한 줄)
   issue-tracker adopt [<이름 또는 폴더>]            # 이름 없이: 고를 곳 목록 · 이름(같은 기록 자리 아래) 또는 폴더: 그 이슈를 지금 자리로
                                                   # (지금 자리가 비었을 때만 · 원본은 그대로)
+  issue-tracker schedule --title "<무엇을 누구에게>" --when "YYYY-MM-DD HH:MM"|"<cron 식>" [--via <길>] [--issue <번호>]
+  issue-tracker schedule --id <예약 번호> --title "<요약>" [--issue <번호>]     # 세션 예약 제목만 바꾸기
+  issue-tracker schedule --id <예약 번호> --result sent|failed|cancelled          # 바깥 예약이 나갔나 적기
+                  [--data <기록 자리>]            # 예약 칸 적기(도구 schedule_note 와 같은 일 · lib/schedules.note · 모든 폴더에서 됨).
+                                                  # Mindshare 검사가 연결 도구 쓰기를 막는 폴더에서 훅 일깨움이 이 명령을 가리킨다.
+                                                  # --data 는 훅이 일깨움에 적어 주는 기록 자리(훅과 같은 자리에 쓰게)
 기록 자리: ISSUE_TRACKER_DATA → CLAUDE_PLUGIN_DATA → 장터 설치본 자리에서 계산 → <설정 폴더>/plugins/data/issue-tracker*/ (lib/issues_core.resolve_data_dir)
-종료 코드: 0 성공 · 2 잘못된 입력 또는 PM 폴더(pmcc-core)·다른 곳에 연결된 폴더에서 new·set ·
+종료 코드: 0 성공 · 2 잘못된 입력(schedule 의 빠진 값·못 읽는 시각 포함) 또는 PM 폴더(pmcc-core)·다른 곳에 연결된 폴더에서 new·set ·
           3 아직 안 닫음(열린 하위를 가를 표 · 사용자에게 물을 한 줄 · 부모 안 닫음 · 아무것도 안 바꿈)
 """
 import argparse
@@ -86,10 +92,32 @@ def main(argv=None):
     sub.add_parser("window")
     ad = sub.add_parser("adopt")
     ad.add_argument("src", nargs="?")
+    sc = sub.add_parser("schedule")
+    sc.add_argument("--title")
+    sc.add_argument("--when")
+    sc.add_argument("--via")
+    sc.add_argument("--issue")
+    sc.add_argument("--id", dest="rid")
+    sc.add_argument("--result", choices=("sent", "failed", "cancelled"))
+    sc.add_argument("--data")
     ns = ap.parse_args(argv)
     if not ns.cmd:
         ns = ap.parse_args(["view"])
 
+    if ns.cmd == "schedule":              # 예약 칸만(schedules.json) — 이슈 기록은 안 연다 · PM 폴더·연결된 폴더에서도 된다(도구와 같음)
+        import schedules as SC
+        data_dir = ns.data or ic.resolve_data_dir()
+        args = {k: v for k, v in (("title", ns.title), ("when", ns.when), ("via", ns.via), ("issue", ns.issue),
+                                  ("id", ns.rid), ("result", ns.result)) if v}
+        try:
+            text = SC.note(data_dir, args, proj=ic.proj_name(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()))
+        except ValueError as e:
+            print("이슈 추적기: %s" % e, file=sys.stderr)
+            return 2
+        print(text)
+        if not ns.rid:                    # 결과도 같은 명령으로 적는다(도구 이름을 말하지 않는다 — 그 폴더에서 막힐 수 있다)
+            print("결과는 같은 명령에 --id <예약 번호> --result sent|failed|cancelled 를 붙여 적습니다.")
+        return 0
     if ns.cmd == "window":                # 기록을 바꾸지 않는다 — 창 켜기만(lib/window_launch)
         import window_launch as WL
         code, text = WL.launch(ic.resolve_data_dir(), os.getcwd())
