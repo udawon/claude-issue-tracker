@@ -1791,11 +1791,44 @@ def _forg(touched, at):
     return None, days
 
 
+_OLD_SURE = ("지움", "멈춤 요청")       # 앞 판 훅이 도구를 보고 적은 까닭(지움 = PostToolUse CronDelete · 멈춤 요청 = ScheduleWakeup stop)
+
+
+def _gone_sure(it):
+    """세션 예약·타이머의 끝남 줄을 접어도 되나(끝난 까닭이 기록으로 확실한가).
+    0.7.0 부터 훅은 끝을 적을 때 gone_sure 를 함께 적는다 — 열쇠가 있으면 그 값만 따른다.
+    열쇠가 없으면 앞 판 훅이 적은 끝(2026-12-03 실물: 0.6.0 훅이 CronDelete 를 보고 「지움」만 적은 세션 예약 3개가 0.7.0 창에서
+    접히지 않았다 · 판을 올려도 먼저 열어 둔 세션은 앞 판 훅으로 계속 적을 수 있다)이거나 결과 적기(note)가 적은 끝이다.
+    남은 까닭 글과 기록으로 지금 판과 같은 근거를 다시 가린다.
+      세션 예약 — 접음: 지움 · 멈춤 요청 · 돈 것을 본(fires) 한 번짜리 · 깨어난 것을 본(마지막 ≥ 깰 시각 - 60초) 스스로 깨우기 · 나감·취소를 적은 것.
+                  펼침: 만료 · 목록에서 빠짐 · 깨기 전에 취소됨 · 시각이 지나 목록에서 빠짐 · 돈 것을 못 본 한 번짜리 · 모르는 까닭.
+        ★ 앞 판의 「지움」은 턴 끝 목록에서 빠진 반복 예약에도 짐작으로 붙었다(지금 판은 「목록에서 빠짐」) — 글만으로는 둘을 못 가른다.
+          그래도 접는다: 짐작 「지움」 줄도 화면 글은 원래 「지움」(살펴볼 것 아님)이라 접어서 새로 감추는 신호가 없고, 2026-12-03 실측에서
+          앞 판 「지움」 6건이 모두 대화 기록의 CronDelete 와 시각이 맞았다(한계 · README).
+      타이머 — 앞 판은 다시 연 세션의 빈 진행 중 목록으로도 「울림」을 적었다(반증 A1) → 나감·취소를 적은 것만 접는다."""
+    if "gone_sure" in it:
+        return it.get("gone_sure") is True
+    if it.get("result") in ("sent", "cancelled"):   # Claude 가 결과를 적은 것(schedule_note · 바깥 예약 줄과 같은 근거)
+        return True
+    if it.get("kind") != "session":
+        return False
+    why = it.get("gone_why")
+    if why in _OLD_SURE:
+        return True
+    if why == "한 번 돌고 끝남":
+        return bool(it.get("fires"))
+    if why == "깨어난 뒤 다시 걸지 않음":
+        fa, lt = parse_t(it.get("fire_at")), parse_t(it.get("last"))
+        return bool(fa and lt and lt >= fa - dt.timedelta(seconds=60))
+    return False
+
+
 def _row(kind, title, state, alert, why, at, nxt=None, last=None, issue=None, proj=None, when=None, touched=None,
          sort=5, rid=None, long_running=False, fold=False):
     """fold = 창이 「끝난 예약 N개」 아래로 접어도 되나. 끝난 까닭이 기록으로 확실한 끝남만(지움 · 멈춤 요청 · 돈 것을 본 한 번짜리 ·
     나감·취소 · 울림 확인 · 울리기 전에 멈춤 확인 · 앱 예약 한 번 돎). 까닭 모를 끝남(맥에서 사라짐 · crontab 빔 · 만료 · 소식 없이
     시각이 지남 · 목록에서 빠짐)은 칸에 그대로 둔다(2026-12-03 반증 뒤 PM 판정 · 판정 자리는 여기 한 곳 · 창은 이 값만 따른다).
+    세션 예약·타이머의 끝남은 _gone_sure 가 가린다(앞 판 기록 포함).
     「끝남」이 아니거나 살펴볼 것이면 언제나 False."""
     forg, days = (_forg(touched, at) if long_running else (None, 0))
     if forg:
@@ -1884,7 +1917,7 @@ def _rows_for(rid, it, db, at, keep, _start, launch_runner):
         when = cron_text(it.get("cron")) if it.get("cron") else ("스스로 다시 깨우기" if it.get("tool") == "ScheduleWakeup" else "한 번")
         if gone:
             return [_row("session", title, "끝남", False, it.get("gone_why", ""), at, last=last, issue=issue, proj=proj, when=when,
-                         sort=9, rid=rid, fold=it.get("gone_sure") is True)]
+                         sort=9, rid=rid, fold=_gone_sure(it))]
         exp = parse_t(it.get("expires"))
         if exp and exp <= at:
             return [_row("session", title, "끝남", False, "만료(%s)" % when_text(exp, at), at, last=last, issue=issue, proj=proj,
@@ -1984,7 +2017,7 @@ def _timer_rows(rid, it, db, at, keep, _start):
     last, fa = parse_t(it.get("last")), parse_t(it.get("fire_at"))
     if it.get("gone"):
         return [_row("timer", title, "끝남", False, it.get("gone_why", ""), at, last=last, issue=issue, proj=proj, when=when,
-                     sort=9, rid=rid, fold=it.get("gone_sure") is True)]
+                     sort=9, rid=rid, fold=_gone_sure(it))]
     if fa and fa < keep:
         return []
     srec = db.get("sessions", {}).get(it.get("sess")) or {}

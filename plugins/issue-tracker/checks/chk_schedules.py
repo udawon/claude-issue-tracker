@@ -2002,6 +2002,95 @@ class FoldOnlySureEnds(Base):
                     self.assertEqual((r["state"], r["alert"]), ("끝남", False))
 
 
+class LegacyEndsFold(Base):
+    """2026-12-03 실물: 0.6.0 까지의 훅은 끝을 적을 때 gone_sure 를 적지 않았다. 그 판 훅이 CronDelete 를 보고 적은 세션 예약 3개가
+    「끝남 · 지움」인데 fold=False 라 「끝난 예약 N개」 아래로 접히지 않고 칸에 펼쳐져 있었다(0.7.0 창 · 접힌 줄 없음).
+    gone_sure 가 없는 끝남 줄은 앞 판 훅이 남긴 까닭 글과 기록으로 지금 판과 같은 근거를 다시 가린다:
+      접음 = 지움 · 멈춤 요청 · 돈 것을 본 한 번짜리 · 깨어난 것을 본 스스로 깨우기 · Claude 가 나감·취소를 적은 것
+      펼침 = 만료 · 목록에서 빠짐 · 깨기 전에 취소됨 · 시각이 지나 목록에서 빠짐 · 돈 것을 못 본 한 번짜리 · 모르는 까닭
+    타이머는 앞 판이 다시 연 세션의 빈 진행 중 목록으로도 「울림」을 적었으므로(반증 A1) 접지 않는다.
+    gone_sure 가 적힌 줄(0.7.0 부터의 훅)은 그 값만 따른다."""
+    SESS = "f00dfeedf00dfeed"
+    AT = T0 + dt.timedelta(hours=1)
+
+    def put(self, rid, it):
+        s = S()
+        with s.tx(self.data) as db:
+            db["items"][rid] = it
+
+    def old_session(self, nid, title, why, **extra):
+        """0.6.0 훅이 남긴 꼴 그대로(열쇠 이름·값 모양은 2026-12-03 실제 기록과 같고 글·번호는 지어낸 것) — gone_sure 열쇠가 없다."""
+        s = S()
+        it = {"kind": "session", "nid": nid, "tool": "CronCreate", "title": title, "cron": "14,29,44,59 * * * *", "recurring": True,
+              "sess": self.SESS, "proj": "app", "created": s.iso(T0 - dt.timedelta(hours=3)), "seen": s.iso(T0 - dt.timedelta(minutes=1)),
+              "ph": "0123456789abcdef", "issue": None, "issue_via": None, "touched": s.iso(T0 - dt.timedelta(hours=3)),
+              "expires": s.iso(T0 + dt.timedelta(days=29)), "next": s.iso(T0 - dt.timedelta(hours=2)), "ctitle": True,
+              "fires": 6, "last": s.iso(T0 - dt.timedelta(minutes=1)), "gone": s.iso(T0), "gone_why": why}
+        it.update(extra)
+        self.put("session:%s:%s" % (self.SESS, nid), it)
+
+    def fold_of(self):
+        return {r["title"]: (r["state"], r["alert"], r["fold"]) for r in rows(self.data, self.AT, _start=ALIVE)}
+
+    def test_cron_delete_written_by_an_old_hook_folds(self):
+        """실제 길: 지금 훅으로 CronDelete 를 적은 뒤 gone_sure 만 빼면 0.6.0 훅이 적은 것과 같다(그 판은 같은 자리에서 gone · gone_why 만 적음)."""
+        s = S()
+        create(self.data, "aaaa1111", "[옛지움] 시험용 반복 예약", "*/30 * * * *", pid=0)
+        s.post_tool(self.data, {"session_id": SID, "tool_name": "CronDelete", "tool_input": {"id": "aaaa1111"},
+                                "tool_response": {"id": "aaaa1111"}}, env={}, at=T0, pid=0)
+        with s.tx(self.data) as db:
+            for it in db["items"].values():
+                self.assertIs(it.pop("gone_sure"), True)
+        self.old_session("bbbb2222", "[실물꼴] 진행 점검", "지움")
+        got = self.fold_of()
+        self.assertEqual(got["[옛지움] 시험용 반복 예약"], ("끝남", False, True))
+        self.assertEqual(got["[실물꼴] 진행 점검"], ("끝남", False, True))
+
+    def test_old_ends_fold_only_when_the_record_shows_why(self):
+        s = S()
+        self.old_session("c0000001", "[멈춤요청]", "멈춤 요청", tool="ScheduleWakeup", cron=None)
+        self.old_session("c0000002", "[한번돎]", "한 번 돌고 끝남", recurring=False, cron="11 17 1 12 *", fires=1)
+        self.old_session("c0000003", "[한번못봄]", "한 번 돌고 끝남", recurring=False, cron="11 17 1 12 *", fires=None, last=None)
+        self.old_session("c0000004", "[깸봄]", "깨어난 뒤 다시 걸지 않음", tool="ScheduleWakeup", cron=None,
+                         fire_at=s.iso(T0 - dt.timedelta(minutes=5)), last=s.iso(T0 - dt.timedelta(minutes=5)))
+        self.old_session("c0000005", "[깸못봄]", "깨어난 뒤 다시 걸지 않음", tool="ScheduleWakeup", cron=None,
+                         fire_at=s.iso(T0 - dt.timedelta(minutes=5)), last=s.iso(T0 - dt.timedelta(hours=2)))
+        self.old_session("c0000006", "[나감]", "나감", recurring=False, result="sent", checked=s.iso(T0))
+        self.old_session("c0000007", "[취소]", "취소", result="cancelled", checked=s.iso(T0))
+        for nid, why in (("d0000001", "만료"), ("d0000002", "목록에서 빠짐"), ("d0000003", "깨기 전에 취소됨"),
+                         ("d0000004", "시각이 지나 목록에서 빠짐"), ("d0000005", ""), ("d0000006", "앞으로 생길 까닭")):
+            self.old_session(nid, "[펼침]" + why, why)
+        got = self.fold_of()
+        for t in ("[멈춤요청]", "[한번돎]", "[깸봄]", "[나감]", "[취소]"):
+            self.assertEqual(got[t], ("끝남", False, True), t)
+        for t in ("[한번못봄]", "[깸못봄]", "[펼침]만료", "[펼침]목록에서 빠짐", "[펼침]깨기 전에 취소됨",
+                  "[펼침]시각이 지나 목록에서 빠짐", "[펼침]", "[펼침]앞으로 생길 까닭"):
+            self.assertEqual(got[t], ("끝남", False, False), t)
+
+    def test_a_written_gone_sure_wins_over_the_reason_text(self):
+        self.old_session("e0000001", "[적힌거짓]", "지움", gone_sure=False)
+        self.old_session("e0000002", "[적힌참]", "목록에서 빠짐", gone_sure=True)
+        got = self.fold_of()
+        self.assertEqual(got["[적힌거짓]"], ("끝남", False, False))
+        self.assertEqual(got["[적힌참]"], ("끝남", False, True))
+
+    def test_old_timer_ends_stay_open(self):
+        """앞 판 타이머의 「울림」은 다시 연 세션의 빈 목록으로도 적혔다(반증 A1) — gone_sure 없는 타이머 끝남은 접지 않는다."""
+        s = S()
+        base = {"kind": "timer", "tool": "Bash", "sess": self.SESS, "proj": "app", "secs": 180.0, "created": s.iso(T0 - dt.timedelta(minutes=3)),
+                "fire_at": s.iso(T0), "seen": s.iso(T0 - dt.timedelta(minutes=3)), "touched": s.iso(T0 - dt.timedelta(minutes=3)),
+                "tfp": "0123456789abcdef", "gone": s.iso(T0), "last": s.iso(T0), "fires": 1}
+        for nid, why in (("t1", "울림"), ("t2", "울리기 전에 멈춤")):
+            self.put("timer:%s:%s" % (self.SESS, nid), dict(base, nid=nid, title="[옛타이머]" + why, gone_why=why))
+        self.put("timer:%s:t3" % self.SESS, dict(base, nid="t3", title="[새타이머]울림", gone_why="울림", gone_sure=True))
+        self.put("timer:%s:t4" % self.SESS, dict(base, nid="t4", title="[옛타이머]취소 적음", gone_why="취소", result="cancelled"))
+        got = self.fold_of()
+        self.assertEqual(got["[옛타이머]울림"], ("끝남", False, False))
+        self.assertEqual(got["[옛타이머]울리기 전에 멈춤"], ("끝남", False, False))
+        self.assertEqual(got["[새타이머]울림"], ("끝남", False, True))
+        self.assertEqual(got["[옛타이머]취소 적음"], ("끝남", False, True))     # Claude 가 결과를 적은 것은 종류와 상관없이 접는다
+
+
 class TimerSessionClosed(Base):
     """반증 A1: 세션을 닫아 죽은 타이머가 같은 세션을 다시 연 뒤 첫 턴 끝에 「끝남 · 울림」으로 바뀌었다(_stop_timers 가 진행 중 목록에
     없고 시각이 지났으면 무조건 「울림」). 울렸다는 기록(끝 알림 · 그 타이머를 건 프로그램이 살아 있는 채 목록에서 빠짐)이 없으면
