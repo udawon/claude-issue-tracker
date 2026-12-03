@@ -144,7 +144,7 @@ claude plugin install issue-tracker@claude-issue-tracker --scope user
 「됩니다」는 맥에서 윈도우를 흉내 낸 시험을 통과했다는 뜻입니다. 윈도우 실물에서 본 것은 아직 없습니다.
 
 승인 창 이야기: 맥은 이 플러그인을 띄운 Claude Code 의 명령줄을 읽어, 이름이 같은 다른 도구가 끼어들지 않았는지 본 뒤에 승인 창 없이 씁니다.
-윈도우에서는 그 명령줄을 읽지 못해 평소처럼 승인 창을 띄우고, 세션을 열 때마다 「claude 명령줄을 읽지 못해」로 시작하는 한 줄이 보입니다.
+윈도우에서는 그 명령줄을 읽지 못해 평소처럼 승인 창을 띄웁니다. 세션을 열 때와 이슈 도구를 쓸 때마다 「claude 명령줄을 읽지 못해」가 든 안내 한 줄도 보입니다.
 이 한 줄을 없애려면 `ISSUE_TRACKER_AUTOALLOW` 를 `0` 으로 둡니다(`~/.claude/settings.json` 의 `"env"` 칸에 `"ISSUE_TRACKER_AUTOALLOW": "0"` · 윈도우에서 `~` 는 `C:\Users\내 이름` 입니다).
 
 Git Bash 를 찾지 못하는 컴퓨터에서는 Claude Code 가 훅을 PowerShell 로 돌립니다. 이 플러그인의 훅 명령은 PowerShell 에서도 읽히는 꼴로 적었지만, PowerShell 로 돌려 본 적은 없습니다. 되도록 Git for Windows 를 설치해 둡니다.

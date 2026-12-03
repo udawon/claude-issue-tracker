@@ -682,7 +682,7 @@ python3 <이 폴더>/bin/issue-tracker export --json issues.json --js trees.js -
   Git Bash 가 없을 때 PowerShell 이 훅 명령을 돌리는 모습(PowerShell 로 돌려 본 적 없음 · 이 맥에 PowerShell 이 없음) ·
   훅을 띄운 claude 의 프로세스 사슬(python ← py ← Git Bash 두 겹 ← claude.exe 로 짐작 · 8단계까지 거슬러 봄 · npm 판 claude 는 node.exe 라 못 찾고 「모름」) ·
   앱 예약 파일 자리 · PowerShell 로 건 타이머의 모양(Start-Sleep 꼴로 짐작).
-- 윈도우에서는 이슈 도구를 쓸 때마다 승인 창이 뜨고, 세션을 열 때마다 「claude 명령줄을 읽지 못해」 한 줄이 보입니다(위 「윈도우 · 낯선 실행기」와 같은 까닭 · 프로세스 표로 찾은 claude 는 예약 칸에만 쓰고 자동 허용에는 쓰지 않음).
+- 윈도우에서는 이슈 도구를 쓸 때마다 승인 창이 뜨고, 세션을 열 때와 이슈 도구를 쓸 때마다 「claude 명령줄을 읽지 못해」가 든 안내 한 줄이 보입니다(위 「윈도우 · 낯선 실행기」와 같은 까닭 · 프로세스 표로 찾은 claude 는 예약 칸에만 쓰고 자동 허용에는 쓰지 않음).
 - 윈도우의 맥 정기 작업 꼴(`schtasks` · `Register-ScheduledTask`)과 PowerShell 로 건 바깥 예약(예약 발송 명령)은 예약 칸이 알아보지 않습니다. 예약 칸은 PowerShell 에서 타이머만 봅니다.
 - 긴 대화·대화 요약(compact) 뒤에도 규칙을 계속 지키는지는 시험하지 않았습니다(대본은 2~8마디).
 - **이슈 창 「떠 있나」는 프로그램 이름과 명령줄로 봅니다.** 창 본체 파일 이름(`issue_window.js`)을 바꿔 띄운 창은 못 알아봐 하나 더 띄웁니다. 반대로 `osascript` 로 `issue_window.js` 라는 이름의 다른 대본을 돌리면 창이 떠 있는 것으로 봅니다. 다른 맥 사용자의 창은 보지 않습니다.
