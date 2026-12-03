@@ -1,12 +1,12 @@
 {
-  "description": "issue-tracker — 끝에 || true: 스크립트를 못 열거나 python3 가 없어도 종료 0 (PreToolUse 의 종료 2 는 도구를 막는다 · 3단계 결함). PostToolUse·Stop 은 「예약」 칸만 받는다(lib/schedules · 2026-12-01 · 5단계에서 뺀 세션별 기록 focus 와 다르다 — 이슈 손댄 날은 여전히 도구 서버만 옮긴다). PostToolUse matcher 첫 묶음은 이름 그대로 맞추는 목록(정규식 아님 · claude 2.1.332 는 글자·숫자·_·| 만이면 이름 목록으로 본다), 둘째 묶음은 연결 도구 중 이름에 schedul·remind 가 든 것",
+  "description": "issue-tracker — 끝에 ; exit 0: 스크립트를 못 열거나 python3 가 없어도 종료 0 (PreToolUse 의 종료 2 는 도구를 막는다 · 3단계 결함). 명령은 sh·bash·PowerShell 이 모두 아는 꼴만 쓴다(윈도우에 Git Bash 가 없으면 Claude Code 가 PowerShell 로 돌린다 · || 와 2>/dev/null 은 Windows PowerShell 5.1 이 모른다 · 2026-12-03). PreToolUse 는 onFailure continue(Git Bash 없는 윈도우에서 훅 실패가 도구를 막지 않게). PostToolUse·Stop 은 「예약」 칸만 받는다(lib/schedules · 2026-12-01 · 5단계에서 뺀 세션별 기록 focus 와 다르다 — 이슈 손댄 날은 여전히 도구 서버만 옮긴다). PostToolUse matcher 첫 묶음은 이름 그대로 맞추는 목록(정규식 아님 · claude 2.1.332 는 글자·숫자·_·| 만이면 이름 목록으로 본다 · PowerShell = 윈도우 셸 도구), 둘째 묶음은 연결 도구 중 이름에 schedul·remind 가 든 것",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" SessionStart 2>/dev/null || true",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" SessionStart; exit 0",
             "timeout": 10
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" UserPromptSubmit 2>/dev/null || true",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" UserPromptSubmit; exit 0",
             "timeout": 10
           }
         ]
@@ -29,19 +29,20 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" PreToolUse 2>/dev/null || true",
-            "timeout": 10
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" PreToolUse; exit 0",
+            "timeout": 10,
+            "onFailure": "continue"
           }
         ]
       }
     ],
     "PostToolUse": [
       {
-        "matcher": "CronCreate|CronDelete|CronList|ScheduleWakeup|RemoteTrigger|Bash",
+        "matcher": "CronCreate|CronDelete|CronList|ScheduleWakeup|RemoteTrigger|Bash|PowerShell",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" PostToolUse 2>/dev/null || true",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" PostToolUse; exit 0",
             "timeout": 5
           }
         ]
@@ -51,7 +52,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" PostToolUse 2>/dev/null || true",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" PostToolUse; exit 0",
             "timeout": 5
           }
         ]
@@ -62,7 +63,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" Stop 2>/dev/null || true",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook.py\" Stop; exit 0",
             "timeout": 5
           }
         ]

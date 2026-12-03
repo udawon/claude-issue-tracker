@@ -82,13 +82,14 @@ class HooksNeverBlock(unittest.TestCase):
         self.data = os.path.join(self.tmp, "data")
 
     def test_every_hook_command_is_guarded(self):
-        """3단계 결함: 스크립트를 못 열면 python 이 종료 2 → PreToolUse 에서 담당 호출이 막혔다."""
+        """3단계 결함: 스크립트를 못 열면 python 이 종료 2 → PreToolUse 에서 담당 호출이 막혔다.
+        지키는 꼴은 「; exit 0」(2026-12-03 · 옛 「|| true」 는 윈도우 PowerShell 5.1 이 모른다 · chk_windows LaunchCommands)."""
         with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as fh:
             spec = json.load(fh)
         cmds = [h["command"] for groups in spec["hooks"].values() for g in groups for h in g["hooks"]]
         self.assertTrue(cmds)
         for c in cmds:
-            self.assertTrue(c.rstrip().endswith("|| true"), c)
+            self.assertTrue(c.rstrip().endswith("; exit 0"), c)
         # 실제로 스크립트가 없는 자리를 가리켜 돌려 본다
         empty_root = os.path.join(self.tmp, "no-plugin-here")
         os.makedirs(empty_root)

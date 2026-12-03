@@ -105,6 +105,8 @@ def _connect(name):
 
 
 def main():
+    import oscompat
+    oscompat.utf8_stdio()                 # 윈도우: 관(pipe) 글을 cp949 등 시스템 코드 페이지로 읽고 쓰지 않게(Claude Code 는 UTF-8)
     event = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
         p = json.loads(sys.stdin.read() or "{}")

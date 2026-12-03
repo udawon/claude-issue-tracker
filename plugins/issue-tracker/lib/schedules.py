@@ -40,10 +40,10 @@ import sys
 import tempfile
 import unicodedata
 
-try:
-    import fcntl
-except ImportError:                      # 윈도우 — 잠금 없이 돈다(시제품 범위 밖)
-    fcntl = None
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import oscompat  # noqa: E402  잠금·바꿔 쓰기·윈도우 프로세스(2026-12-03)
 
 FILE = "schedules.json"
 LOCK = ".schedules.lock"
@@ -366,13 +366,12 @@ def tx(data_dir):
         os.chmod(data_dir, 0o700)
     lk = os.open(os.path.join(data_dir, LOCK), os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        if fcntl:
-            fcntl.flock(lk, fcntl.LOCK_EX)
+        oscompat.lock(lk)
         d = load(data_dir)
         if d is None:
             if os.path.exists(_path(data_dir)):
                 with contextlib.suppress(OSError):
-                    os.replace(_path(data_dir), _path(data_dir) + ".broken-" + dt.datetime.now().strftime("%Y%m%d%H%M%S"))
+                    oscompat.replace(_path(data_dir), _path(data_dir) + ".broken-" + dt.datetime.now().strftime("%Y%m%d%H%M%S"))
             d = empty()
         yield d
         fd, tmp = tempfile.mkstemp(prefix=".schedules-", dir=data_dir)
@@ -382,14 +381,13 @@ def tx(data_dir):
                 fh.flush()
                 os.fsync(fh.fileno())
             os.chmod(tmp, 0o600)
-            os.replace(tmp, _path(data_dir))
+            oscompat.replace(tmp, _path(data_dir))
         except BaseException:
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
             raise
     finally:
-        if fcntl:
-            fcntl.flock(lk, fcntl.LOCK_UN)
+        oscompat.unlock(lk)
         os.close(lk)
 
 
@@ -406,7 +404,7 @@ def folder(name):
 def proj_of(payload, env):
     for s in (env.get("CLAUDE_PROJECT_DIR"), payload.get("cwd") if isinstance(payload, dict) else None):
         if isinstance(s, str) and s:
-            return os.path.basename(os.path.normpath(s)) or s
+            return os.path.basename(os.path.normpath(s.replace("\\", "/"))) or s   # 윈도우 훅 입력 cwd 는 역슬래시(issues_core.proj_name 과 같게)
     return ""
 
 
@@ -419,6 +417,8 @@ def proc_start(pid):
         return None
     if pid <= 0:
         return None
+    if oscompat.windows():                # 윈도우: kernel32 로 시작 시각(읽기 권한만 · 끝난 프로세스는 None)
+        return oscompat.proc_start_windows(pid)
     if sys.platform.startswith("linux"):
         try:
             with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as fh:
@@ -439,7 +439,13 @@ def proc_start(pid):
 
 
 def claude_pid():
-    """훅을 띄운 claude 프로세스 번호(issues_core.launch_info) 또는 None."""
+    """훅을 띄운 claude 프로세스 번호(issues_core.launch_info) 또는 None. 윈도우는 명령줄을 읽지 못해 launch_info 가 None 이라,
+    프로세스 표를 거슬러 이름(claude*.exe)으로 찾는다(oscompat.claude_pid_windows · 예약 칸 「살아 있나」에만 · 도구 자동 허용은 아님)."""
+    if oscompat.windows():
+        try:
+            return oscompat.claude_pid_windows()
+        except Exception:  # noqa: BLE001
+            return None
     try:
         here = os.path.dirname(os.path.abspath(__file__))
         if here not in sys.path:
@@ -886,12 +892,169 @@ def tell_text(cmd, whole=False):
             m = _TELL_NOTE.search(" ".join(args))
             if m:
                 bits.append(m.group(1))
+    return _tell_finish(bits, whole)
+
+
+def _tell_finish(bits, whole):
+    """알릴 글 조각들 → 한 줄(짧거나 때만 담으면 빈 글 · whole 이면 가리기·자르기 전 글 전체). Bash · PowerShell 이 같이 쓴다."""
     text = re.sub(r"\$\([^)]*\)|\\[abfnrtv]|%[sdif]", " ", " ".join(bits))
     t = clean_title(text)
     core = re.sub(r"[\W_]+", "", t)
     if len(core) < 4 or t.lower().strip(" .!") in _TELL_PLAIN:
         return ""
     return re.sub(r"\s+", " ", text).strip() if whole else t
+
+
+# ─── PowerShell 타이머(윈도우 · 2026-12-03) ─────────────────────────
+# 윈도우에서 PowerShell 도구가 켜져 있으면 Claude 는 PowerShell 을 주 셸로 쓴다(공식 문서 tools-reference 「PowerShell tool」).
+# 그때 「3분 뒤에 알려줘」는 Bash 의 sleep 대신 Start-Sleep 꼴로 걸릴 것으로 본다(짐작 · 윈도우 실기 기록 없음). 규칙은 Bash 타이머와
+# 같다: 백그라운드 · 본 세션 · 기다리기(Start-Sleep · sleep)와 알리기(Write-Host · Write-Output · echo · Get-Date · [console]::beep ·
+# 폴더 옮기기)만 · 합 1분 이상. 반복문·조건({ }) · 관(|) · 변수·식($ · 괄호) · 백틱이 있으면 타이머로 보지 않는다(울릴 시각을 모름).
+PS_SLEEP = ("start-sleep", "sleep")
+PS_TELL = ("write-host", "write-output", "echo", "write", "out-host", "get-date", "set-location", "cd", "chdir", "sl")
+PS_SAY = ("write-host", "write-output", "echo", "write", "out-host")
+_PS_BEEP = re.compile(r"(?i)^\[console\]::beep\(\s*(?:\d+\s*,\s*\d+\s*)?\)$")
+_PS_UNSAFE = re.compile(r"[{}|()&<>`@$\[\]]")
+_PS_NUM = re.compile(r"^\d+(?:\.\d+)?$")
+
+
+def _ps_statements(cmd):
+    """PowerShell 명령 글 → [(문장, 따옴표 밖 글, 큰따옴표 안 글)] (; 와 줄바꿈으로 나눔). 따옴표가 안 닫히면 None."""
+    out, cur, outside, dq, q = [], [], [], [], None
+    for ch in cmd:
+        if q:
+            cur.append(ch)
+            if ch == q:
+                q = None
+            elif q == '"':
+                dq.append(ch)
+            continue
+        if ch in "'\"":
+            q = ch
+            cur.append(ch)
+            continue
+        if ch in ";\r\n":
+            out.append(("".join(cur).strip(), "".join(outside), "".join(dq)))
+            cur, outside, dq = [], [], []
+            continue
+        cur.append(ch)
+        outside.append(ch)
+    if q:
+        return None
+    out.append(("".join(cur).strip(), "".join(outside), "".join(dq)))
+    return [x for x in out if x[0]]
+
+
+def _ps_words(stmt):
+    lex = shlex.shlex(stmt, posix=True)
+    lex.whitespace_split = True
+    lex.escape = ""                       # 역슬래시는 글자(윈도우 경로) · PowerShell 의 이스케이프는 백틱(위에서 거름)
+    try:
+        return list(lex)
+    except ValueError:
+        return None
+
+
+def _ps_commands(cmd):
+    """→ [(머리 이름 소문자, 인자)] · 타이머로 볼 수 없는 꼴이 하나라도 있으면 None. [console]::beep(…) 은 ("beep", [])."""
+    if not isinstance(cmd, str):
+        return None
+    stmts = _ps_statements(cmd)
+    if not stmts:
+        return None
+    out = []
+    for stmt, outside, dq in stmts:
+        if _PS_BEEP.match(stmt):
+            out.append(("beep", []))
+            continue
+        if _PS_UNSAFE.search(outside) or "$" in dq or "`" in dq:
+            return None
+        words = _ps_words(stmt)
+        if not words:
+            return None
+        out.append((words[0].lower(), words[1:]))
+    return out
+
+
+def _ps_sleep_secs(args):
+    """Start-Sleep 인자 → 초 · 모르면 None. 위치 인자 = 초 · -Seconds(-s · 앞글자 줄임) · -Milliseconds(-ms · 앞글자 줄임) ·
+    -이름:값 꼴 · 그 밖(-Duration 등)은 모름."""
+    vals, i = [], 0
+    while i < len(args):
+        a = args[i]
+        unit = 1.0
+        if a.startswith("-"):
+            name, colon, val = a[1:].partition(":")
+            low = name.lower()
+            if low == "s" or (low and "seconds".startswith(low)):
+                unit = 1.0
+            elif low == "ms" or (low and "milliseconds".startswith(low)):
+                unit = 0.001
+            else:
+                return None
+            if not colon:
+                i += 1
+                if i >= len(args):
+                    return None
+                val = args[i]
+        else:
+            val = a
+        vals.append((val, unit))
+        i += 1
+    if len(vals) != 1 or not _PS_NUM.match(vals[0][0]):
+        return None
+    return float(vals[0][0]) * vals[0][1]
+
+
+def timer_secs_ps(cmd):
+    """PowerShell: 기다리기와 알리기만으로 된 명령이면 기다리는 초(합 · 1분 이상), 아니면 None."""
+    if not isinstance(cmd, str) or "sleep" not in cmd.lower():
+        return None
+    cmds = _ps_commands(cmd)
+    if not cmds:
+        return None
+    total, seen = 0.0, False
+    for head, args in cmds:
+        if head in PS_SLEEP:
+            secs = _ps_sleep_secs(args)
+            if secs is None:
+                return None
+            total += secs
+            seen = True
+        elif head != "beep" and head not in PS_TELL:
+            return None
+    return total if seen and total >= TIMER_MIN_SECS else None
+
+
+def tell_text_ps(cmd, whole=False):
+    """PowerShell 타이머가 울릴 때 알릴 글(Write-Host · Write-Output · echo 의 글 · 색·구분자 옵션은 뺌) → 한 줄(tell_text 와 같은 규칙)."""
+    bits = []
+    for head, args in _ps_commands(cmd) or []:
+        if head not in PS_SAY:
+            continue
+        words, k = [], 0
+        while k < len(args):
+            a = args[k]
+            if a.startswith("-") and len(a) > 1:
+                low = a[1:].split(":", 1)[0].lower()
+                if any(x.startswith(low) for x in ("foregroundcolor", "backgroundcolor", "separator")) and ":" not in a:
+                    k += 2
+                    continue
+                if any(x.startswith(low) for x in ("object", "inputobject")) and ":" not in a:
+                    k += 1
+                    continue
+                k += 1                    # -NoNewline · -NoEnumerate 등 켜기만 하는 옵션
+                continue
+            words.append(a)
+            k += 1
+        bits.append(" ".join(words))
+    return _tell_finish(bits, whole)
+
+
+def _tell(payload, whole=False):
+    inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    cmd = str(inp.get("command") or "")
+    return tell_text_ps(cmd, whole) if payload.get("tool_name") == "PowerShell" else tell_text(cmd, whole)
 
 
 def _task_id(res):
@@ -905,7 +1068,7 @@ def _is_timer_call(payload):
     if inp.get("run_in_background") is not True or payload.get("agent_id") or payload.get("agentId"):
         return None
     cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
-    secs = timer_secs(cmd)
+    secs = timer_secs_ps(cmd) if payload.get("tool_name") == "PowerShell" else timer_secs(cmd)
     return (cmd, secs) if secs else None
 
 
@@ -931,11 +1094,11 @@ def _timer(db, payload, secs, at, proj):
     start = at - dt.timedelta(milliseconds=float(ms)) if isinstance(ms, (int, float)) and 0 <= ms < 60000 else at
     fire = start + dt.timedelta(seconds=secs)
     desc = inp.get("description") if isinstance(inp.get("description"), str) else ""
-    title = tell_text(str(inp.get("command") or "")) or (clean_title(desc) if desc.strip() else "")
+    title = _tell(payload) or (clean_title(desc) if desc.strip() else "")
     # 잇기 열쇠: 명령 속 알릴 글 전체의 지문 · 제목은 36자에서 잘려 뒤가 다른 두 알림이 같아 보이므로 잘리기 전 글로.
     # 알릴 글이 없으면 잇지 않는다 · 설명은 Claude 가 매번 붙이는 이름이라 알릴 내용이 달라도 같다(「3분 타이머 실행」·「Timer」 ·
     # 검증 2회차 N1 · PM 기술 결정 2026-12-02: 틀린 「반복」 한 줄보다 하루 뒤 빠지는 끝남 줄이 쌓이는 쪽) → 설명은 제목 대비로만
-    key = tell_text(str(inp.get("command") or ""), whole=True)
+    key = _tell(payload, whole=True)
     tfp = fp(db, "timer|" + key) if key else None
     issue, via = link_issue(desc + " " + str(inp.get("command") or ""))   # 직접 준 번호가 없으니 그 타이머 글(설명·명령) 속 번호만
     rid = "timer:%s:%s" % (sess, tid)
@@ -962,7 +1125,7 @@ def _timer(db, payload, secs, at, proj):
         it["rearmed"] = True
     else:
         it = db["items"].get(rid) or {"created": iso(at)}
-    it.update({"kind": "timer", "nid": tid, "tool": "Bash", "sess": sess, "proj": proj or it.get("proj"), "secs": secs,
+    it.update({"kind": "timer", "nid": tid, "tool": "PowerShell" if payload.get("tool_name") == "PowerShell" else "Bash", "sess": sess, "proj": proj or it.get("proj"), "secs": secs,
                "fire_at": iso(fire), "seen": iso(at), "touched": iso(at), "tfp": tfp})
     if not it.get("ctitle"):              # Claude 가 schedule_note 로 지은 제목이 있으면 그대로 · 없으면 알릴 글 · Bash 설명(Claude 가 쓴 것) · 길이
         it["title"] = title or "%s 타이머" % dur_text(secs)
@@ -1020,6 +1183,8 @@ def wants(payload):
         inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
         cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
         return bool(mac_regs(cmd) or outside_cmd(cmd, cwd=_bash_cwd(payload, os.environ)) or _is_timer_call(payload))
+    if name == "PowerShell":              # 윈도우 셸 도구: 타이머만(맥 정기 작업 · 바깥 예약 일깨움은 Bash 꼴 규칙이라 보지 않음)
+        return bool(_is_timer_call(payload))
     low = name.lower()
     return name.startswith("mcp__") and ("schedul" in low or "remind" in low)
 
@@ -1065,7 +1230,7 @@ def post_tool(data_dir, payload, env=None, at=None, pid=None):
     inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     res = payload.get("tool_response")
     at = at or now(env)
-    if name == "Bash":
+    if name in ("Bash", "PowerShell"):
         cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
         tm = _is_timer_call(payload)
         if tm:                            # 타이머: 적기만 하고 Claude 에게 더 말하지 않는다(제목은 알릴 글·Claude 가 쓴 설명 · 턴이 안 늘어남)
@@ -1082,6 +1247,8 @@ def post_tool(data_dir, payload, env=None, at=None, pid=None):
                         db["items"][trid].pop("pst", None)
                         if owner.get("pid"):
                             db["items"][trid]["pid"], db["items"][trid]["pst"] = owner["pid"], owner.get("pst")
+            return None
+        if name == "PowerShell":          # PowerShell 은 타이머만 본다(wants 와 같음)
             return None
         regs = mac_regs(cmd)
         if regs:
@@ -1522,9 +1689,24 @@ def _set_title(it, title, issue, at):
 
 # ─── 데스크톱 앱 · 맥 정기 작업(창이 읽을 때마다) ────────────────────
 def desktop_dirs(env):
+    """데스크톱 앱 자료 폴더들. ISSUE_TRACKER_DESKTOP_DIR 가 있으면 그것만(빈 값 = 안 찾음).
+    윈도우(실기 확인 전 · 있는 폴더만): ① %LOCALAPPDATA%\\Claude-Data(공식 문서 desktop 「Windows virtual desktops」가 지키라고 적은
+    앱 자료 폴더 · 그 안의 예약 파일 자리는 짐작) ② %APPDATA%\\Claude(옛 판 자리 · 짐작) ③ 스토어(MSIX) 판의
+    %LOCALAPPDATA%\\Packages\\Claude_*\\LocalCache\\(Local\\Claude-Data · Roaming\\Claude)(3P 판 문서의 자리 꼴을 따라 짐작)."""
     v = env.get("ISSUE_TRACKER_DESKTOP_DIR")
     if v is not None:
         return [v] if v else []
+    if oscompat.windows():
+        local, roaming = env.get("LOCALAPPDATA") or "", env.get("APPDATA") or ""
+        cands = []
+        if local:
+            cands.append(os.path.join(local, "Claude-Data"))
+        if roaming:
+            cands.append(os.path.join(roaming, "Claude"))
+        if local:
+            for pkg in sorted(glob.glob(os.path.join(local, "Packages", "Claude_*", "LocalCache"))):
+                cands += [os.path.join(pkg, "Local", "Claude-Data"), os.path.join(pkg, "Roaming", "Claude")]
+        return [d for d in cands if os.path.isdir(d)]
     return [os.path.join(os.path.expanduser("~"), "Library", "Application Support", "Claude")]
 
 
@@ -1558,8 +1740,11 @@ def desktop_tasks(env):
 
 def app_running(ps_text=None):
     if ps_text is None:
+        if oscompat.windows():            # 윈도우: ps 가 없다 · 앱 본체(Claude.exe)와 claude.exe 를 이름으로 못 가른다 → 모름
+            return None
         try:
-            ps_text = subprocess.run([PS, "-axo", "comm="], capture_output=True, text=True, timeout=3).stdout
+            ps_text = subprocess.run([PS, "-axo", "comm="], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                     timeout=3).stdout
         except (OSError, subprocess.SubprocessError):
             return None
     return APP_PROC in ps_text
@@ -1568,12 +1753,14 @@ def app_running(ps_text=None):
 def mac_status(label, runner=None):
     """launchctl print gui/<uid>/<label> (crontab 이면 crontab -l) → {'loaded', 'running', 'exit', 'runs'} · 못 읽으면 None.
     읽기만 한다. 맥에 없음 = launchctl 113(Could not find service · 실측) · crontab 이 비었거나 없음. crontab 줄 내용은 남기지 않는다."""
+    if not hasattr(os, "getuid"):          # 윈도우: 맥 정기 작업이 없다(launchctl · crontab · 사용자 번호 모두 없음) → 모름
+        return None
     argv = [CRONTAB, "-l"] if label == "crontab" else [LAUNCHCTL, "print", "gui/%d/%s" % (os.getuid(), label)]
     try:
         if runner:
             out, rc = runner(argv)
         else:
-            p = subprocess.run(argv, capture_output=True, text=True, timeout=3)
+            p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3)
             out, rc = p.stdout, p.returncode
     except (OSError, subprocess.SubprocessError):
         return None

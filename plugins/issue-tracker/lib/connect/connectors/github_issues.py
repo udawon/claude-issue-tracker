@@ -24,7 +24,7 @@ QUERY = ("query($o:String!,$n:String!){repository(owner:$o,name:$n){issues(first
 
 
 def default_runner(argv):
-    r = subprocess.run(argv, capture_output=True, text=True, timeout=GH_TIMEOUT)
+    r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=GH_TIMEOUT)
     if r.returncode != 0:
         raise OSError((r.stderr or "gh 실패").strip()[:200])
     return r.stdout

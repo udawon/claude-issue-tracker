@@ -165,7 +165,7 @@ def spawn_auto(data_dir, root, env=None, py=None):
 def _ps_text():
     try:
         r = subprocess.run([PS, "-x", "-U", str(os.getuid()), "-o", "pid=", "-o", "ucomm="], capture_output=True,
-                           text=True, timeout=5)
+                           text=True, encoding="utf-8", errors="replace", timeout=5)
     except (OSError, subprocess.SubprocessError, AttributeError):
         return None
     return r.stdout if r.returncode == 0 else None
@@ -181,15 +181,19 @@ def proc_words_of(pid):
 
 def command_of(pid):
     try:
-        r = subprocess.run([PS, "-ww", "-p", str(int(pid)), "-o", "command="], capture_output=True, text=True, timeout=5)
+        r = subprocess.run([PS, "-ww", "-p", str(int(pid)), "-o", "command="], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=5)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     return r.stdout.strip() or None
 
 
 def pid_alive(pid):
+    import oscompat
+    if oscompat.windows():                  # 윈도우의 os.kill(번호, 0) 은 묻기가 아니다: 0 = CTRL_C_EVENT 를 그 번호(프로세스 무리)에 보낸다
+        return oscompat.proc_start(pid) is not None    # (그 밖의 신호 값은 TerminateProcess 로 끈다 · 파이썬 문서 os.kill) → 시작 시각으로만 본다
     try:
-        os.kill(int(pid), 0)                # 신호 0 = 살아 있나 묻기만 한다(아무것도 끄지 않는다)
+        os.kill(int(pid), 0)                # 맥·리눅스: 신호 0 = 살아 있나 묻기만 한다(아무것도 끄지 않는다)
     except PermissionError:
         return True
     except (OSError, ValueError, TypeError):
@@ -395,7 +399,7 @@ def launch(data_dir, root, auto=False, wait=10.0, env=None, platform=None, py=No
             pass
     log_path = os.path.join(state, LOG_NAME)
     import fcntl                              # 맥에서만 여기까지 온다
-    with open(_lock or lock_path(), "a") as lock:
+    with open(_lock or lock_path(), "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         live, dead = scan(state, _list=_list, _words=_words)
         if dead:                              # 옛 판 설치 폴더가 지워진 창: 세지 않고, 스스로 닫으라고만 알린다

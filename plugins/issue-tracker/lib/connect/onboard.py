@@ -68,7 +68,8 @@ def _git(root, *args, probe=None):
             return None
         timeout = min(timeout, left)
     try:
-        r = subprocess.run(["git", "-C", root] + list(args), capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(["git", "-C", root] + list(args), capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         if probe is not None:
             probe["slow"] = True

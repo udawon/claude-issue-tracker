@@ -442,7 +442,7 @@ class Never(Base):
                 elif re.search(m, tool):
                     return True
             return False
-        for name in ("CronCreate", "CronDelete", "ScheduleWakeup", "CronList", "RemoteTrigger", "Bash",
+        for name in ("CronCreate", "CronDelete", "ScheduleWakeup", "CronList", "RemoteTrigger", "Bash", "PowerShell",
                      "mcp__scheduled-tasks__create_scheduled_task", "mcp__scheduled-tasks__list_scheduled_tasks",
                      "mcp__someslack__slack_schedule_message"):
             self.assertTrue(fires(name), name)

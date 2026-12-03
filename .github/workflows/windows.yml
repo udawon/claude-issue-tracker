@@ -1,0 +1,39 @@
+# 이슈 추적기 윈도우 시험(2026-12-03). 저장소에 올려야 돈다.
+# 순서: ① python3 이름이 있는지 보여 줌(훅·도구 서버가 python3 로 뜬다)
+#       ② 윈도우 시험(chk_windows · 진짜 윈도우 전용 RealWindows 포함)
+#       ③ 전체 시험(②가 실패해도 돈다 · 맥 전용 시험이 많아 처음에는 실패가 나올 수 있음)
+# 문자 코드는 이 컴퓨터 기본값(cp1252) 그대로 둔다. PYTHONUTF8 를 켜면 한글이 깨지는 길을 시험이 못 본다.
+name: windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: python 이름 확인
+        shell: pwsh
+        run: |
+          python --version
+          Get-Command python, python3, py -ErrorAction SilentlyContinue | Format-Table Name, Source -AutoSize
+          python -c "import locale, sys; print(locale.getpreferredencoding(False), sys.stdout.encoding)"
+      - name: 윈도우 시험
+        run: python -m unittest discover -s plugins/issue-tracker/checks -p "chk_windows.py" -v
+      - name: 전체 시험
+        if: always()
+        run: python -m unittest discover -s plugins/issue-tracker/checks -p "chk_*.py"

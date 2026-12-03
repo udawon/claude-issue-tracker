@@ -49,6 +49,11 @@ import sys
 import threading
 import time
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:        # 뒤에서 도는 확인은 -I 로 떠서 이 폴더가 경로에 없다
+    sys.path.insert(0, _HERE)
+import oscompat  # noqa: E402  윈도우 바꿔 쓰기 다시 하기(2026-12-03)
+
 TOOL_NAME = "plugin_update"
 STATE = "update.json"
 LOCK = "update.lock"
@@ -238,7 +243,7 @@ def save(data_dir, st):
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         json.dump(st, fh, ensure_ascii=False)
-    os.replace(tmp, p)
+    oscompat.replace(tmp, p)
 
 
 def headless(env):
@@ -351,7 +356,8 @@ def _gh_get(spec, env, run=None, total=GH_TIMEOUT):
     genv = dict(env)
     genv["GH_PROMPT_DISABLED"] = "1"
     try:
-        r = (run or subprocess.run)(argv, capture_output=True, text=True, timeout=max(0.05, float(total)),
+        r = (run or subprocess.run)(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                    timeout=max(0.05, float(total)),
                                     stdin=subprocess.DEVNULL, env=genv)
     except subprocess.TimeoutExpired:
         raise Unreachable("slow")
@@ -835,7 +841,8 @@ def install(info, env, run=None, launch=None):
     last = None
     for args in steps:
         try:
-            r = run(argv0 + args, capture_output=True, text=True, timeout=INSTALL_TIMEOUT, stdin=subprocess.DEVNULL, env=cenv,
+            r = run(argv0 + args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=INSTALL_TIMEOUT,
+                    stdin=subprocess.DEVNULL, env=cenv,
                     cwd=cwd)
         except subprocess.TimeoutExpired:
             return {"kind": "fail", "version": None, "text": "이슈 추적기: 새 판 받기가 시간 안에 끝나지 않았습니다. " + manual}

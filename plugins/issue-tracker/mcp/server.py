@@ -289,6 +289,7 @@ def handle(store, msg):
 
 
 def main():
+    ic.oscompat.utf8_stdio()              # 윈도우: 한 줄 JSON 을 UTF-8 · 줄 끝 \n 으로(시스템 코드 페이지 · \r\n 이 아님)
     store = ic.Store(ic.resolve_data_dir())
     debug_note(store)
     for line in sys.stdin:

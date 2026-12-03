@@ -385,7 +385,8 @@ def maybe_refresh(data_dir, now=None):
 
 
 def _run_gh(argv, timeout):
-    r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                       stdin=subprocess.DEVNULL)
     if r.returncode != 0:
         raise GhFailed(r.returncode, (r.stderr or "")[:400])
     return r.stdout

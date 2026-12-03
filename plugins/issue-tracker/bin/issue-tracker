@@ -59,6 +59,7 @@ def connected_lines(store, at, show_all):
 
 
 def main(argv=None):
+    ic.oscompat.utf8_stdio()              # 윈도우: Claude 가 Bash·PowerShell 로 읽는 출력을 UTF-8 로
     ap = argparse.ArgumentParser(prog="issue-tracker")
     sub = ap.add_subparsers(dest="cmd")
     a = sub.add_parser("new")

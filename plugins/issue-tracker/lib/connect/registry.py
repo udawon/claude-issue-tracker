@@ -20,6 +20,7 @@ for _p in (_LIB, _HERE):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 import issues_core as ic  # noqa: E402
+import oscompat  # noqa: E402  윈도우 바꿔 쓰기 다시 하기(2026-12-03)
 
 CONN_NAME = "connections.json"
 
@@ -76,7 +77,7 @@ def write_json(path: str, data) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False, sort_keys=True)
         os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        oscompat.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)

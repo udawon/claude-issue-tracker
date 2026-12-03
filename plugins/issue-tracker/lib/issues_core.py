@@ -34,10 +34,10 @@ import sys
 import tempfile
 import unicodedata
 
-try:
-    import fcntl
-except ImportError:          # 윈도우 — 잠금 없이 돈다(시제품 범위 밖)
-    fcntl = None
+_LIB_DIR = os.path.dirname(os.path.abspath(__file__))
+if _LIB_DIR not in sys.path:     # 같은 폴더의 oscompat(훅·도구 서버·터미널 명령은 이미 넣어 두지만 바로 import 하는 쪽을 위해)
+    sys.path.insert(0, _LIB_DIR)
+import oscompat  # noqa: E402  잠금·바꿔 쓰기: 맥은 fcntl·os.replace 그대로 · 윈도우는 msvcrt·다시 하기(2026-12-03)
 
 VERSION = "0.2.0"
 ST_RUN, ST_HOLD, ST_DONE, ST_CANCEL = "진행", "보류", "끝남", "취소"
@@ -801,7 +801,7 @@ class Store:
         while os.path.exists(dest):          # 같은 초에 두 번 깨져도 앞의 원본을 덮지 않는다
             k += 1
             dest = "%s-%d" % (base, k)
-        os.replace(self.path, dest)
+        oscompat.replace(self.path, dest)
         self.moved_aside = dest
 
     @contextlib.contextmanager
@@ -810,8 +810,7 @@ class Store:
         self.ensure()
         lk = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            if fcntl:
-                fcntl.flock(lk, fcntl.LOCK_EX)
+            oscompat.lock(lk)
             db, broken = self._read()
             if broken and os.path.exists(self.path):
                 self._set_aside()
@@ -828,14 +827,13 @@ class Store:
                     fh.flush()
                     os.fsync(fh.fileno())
                 os.chmod(tmp, 0o600)
-                os.replace(tmp, self.path)
+                oscompat.replace(tmp, self.path)
             except BaseException:
                 with contextlib.suppress(OSError):
                     os.unlink(tmp)
                 raise
         finally:
-            if fcntl:
-                fcntl.flock(lk, fcntl.LOCK_UN)
+            oscompat.unlock(lk)
             os.close(lk)
 
 
