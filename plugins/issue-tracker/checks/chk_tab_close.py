@@ -12,7 +12,10 @@ follow.json 은 창이 건드리지 않는다(쓰는 쪽이 하나). 그 폴더�
 지킬 것:
   FeedCloseTab           feed.py --close-tab: 열린 이슈 0이면 바로 끔 · 있으면 끄지 않고 수를 돌려줌(--force 면 끔) · 이슈 기록·따라가기
                          신호는 그대로 · 끈 탭은 탭 목록에서 빠지고 지문이 바뀜 · 고정한 탭을 끄면 자동으로 · 지금 따라가던 탭을 끄면
-                         다음 탭을 따라감 · 이상한 열쇠는 종료 2 · 끈 표시는 64개까지
+                         다음 탭을 따라감 · 이상한 열쇠는 종료 2 · 끈 표시는 64개까지 · 끈 시각 == 말 시각이면 꺼진 채
+  CountingFailureAsks    열린 이슈를 세다 읽기가 실패하면(깨진 기록 · md 폴더 없음·권한 · PM 이슈 폴더 없음·못 읽는 파일 · gh 실패·
+                         없음·이상한 답·시간 초과 · 어느 폴더인지 모름) 0 이 아니라 모름(open=null)으로 묻는다 · 빠진 이슈가 없는
+                         알림(두 곳에 있는 이슈)은 수를 그대로 준다(반증 2026-12-03 T3)
   HookBringsTabBack      입력 훅(실제 hooks/hook.py)으로 그 폴더에서 사람이 다시 말을 걸면 탭이 돌아오고 자동이 그 폴더를 따라감 ·
                          기계 글(완료 알림)로는 안 돌아옴
   WindowCommandBringsTabBack  /issue-tracker:window(도구 issue_window → window_launch.launch)는 그 폴더의 끈 표시를 지운다 ·
@@ -83,10 +86,10 @@ class _Base(unittest.TestCase):
     def tab_names(self, p=None):
         return [t["name"] for t in (p or self.view())["meta"]["tabs"]]
 
-    def close(self, n, force=False, key=None):
+    def close(self, n, force=False, key=None, env=None):
         args = [PY, "-I", "-B", FEED, "--close-tab", self.key(n) if key is None else key, "--state", self.state, "--data", self.data,
                 "--today", T] + (["--force"] if force else [])
-        r = subprocess.run(args, capture_output=True, text=True, timeout=30)
+        r = subprocess.run(args, capture_output=True, text=True, timeout=30, env=env)
         return r.returncode, (json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None), r.stderr
 
     def read(self, path):
@@ -211,6 +214,149 @@ class FeedCloseTab(_Base):
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(buf.getvalue()), {"closed": False, "open": None})
         self.assertEqual(self.tab_names(), ["other", "app"])
+
+    def test_closed_at_the_same_moment_as_the_last_word_stays_closed(self):
+        """끈 시각 == 그 폴더에서 마지막으로 말을 건 시각이면 꺼진 채다 — 돌아오려면 끈 **뒤에** 말을 걸어야 한다(is_closed 의 `>`).
+        반증 2026-12-03 T5: `>=` 로 바꿔도 잡는 시험이 없었다."""
+        self.say("app"), self.say("other")
+        at = [r["at"] for r in follow.load(self.data)["recent"] if r["key"] == self.key("other")][0]
+        feed.close_tab(self.state, self.key("other"), now=at)
+        self.assertEqual(feed.closed_marks(self.state)[self.key("other")], at)        # 같은 값이 그대로 적혔는가(경계를 정말 밟는가)
+        self.assertEqual(self.tab_names(), ["app"])
+        self.assertTrue(feed.is_closed({"k": 5.0}, {"key": "k", "at": 5.0}))
+        self.assertTrue(feed.is_closed({"k": 5.0}, {"key": "k", "at": 4.999999}))
+        self.assertFalse(feed.is_closed({"k": 5.0}, {"key": "k", "at": 5.000001}))
+
+
+class CountingFailureAsks(_Base):
+    """반증 2026-12-03 T3(크리티컬 후보): 열린 이슈를 세다가 읽기가 실패하면 0 으로 세지 않고 「모름」(open=null)으로 답한다 →
+    끄지 않고 창이 「열린 이슈 수를 확인하지 못했습니다」로 묻는다. 옛 판은 연결 대상 읽기가 실패를 빈 목록 + 경고로 돌려주는데
+    경고를 안 봐서 0 으로 세고 묻지 않고 껐다(깨진 기록 · md 폴더 없음 · 권한 없음 · gh 실패·없음·시간 초과 — 여섯 경우 모두).
+    시험이 본 것은 예외가 나는 길뿐이었다(test_when_counting_fails_it_still_asks)."""
+
+    def asks_unknown(self, n, **kw):
+        rc, out, err = self.close(n, **kw)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out, {"closed": False, "open": None})
+        self.assertFalse(os.path.exists(os.path.join(self.state, feed.CLOSED_NAME)), "수를 모르면 끄지 않는다")
+
+    def fake_gh(self, body):
+        """PATH 맨 앞에 둘 가짜 gh(셸 대본) → 그 PATH 를 넣은 환경."""
+        bin_dir = os.path.join(self.tmp, "bin")
+        os.makedirs(bin_dir, exist_ok=True)
+        p = os.path.join(bin_dir, "gh")
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(p, 0o755)
+        return dict(os.environ, PATH=bin_dir + os.pathsep + "/usr/bin:/bin")
+
+    def github_folder(self):
+        self.dirs["ghp"] = os.path.join(self.tmp, "ghp")
+        os.makedirs(self.dirs["ghp"])
+        registry.save_connection(self.data, self.dirs["ghp"],
+                                 {"kind": "github_issues", "cfg": {"repo": "acme/widgets"}, "how": "asked"})
+        self.say("ghp"), self.say("other")
+
+    def test_a_broken_record_file_asks(self):
+        self.say("app"), self.say("other")
+        for body in ("{깨짐", "[]", json.dumps({"issues": ["모양이 다름"]})):
+            with self.subTest(body=body):
+                with open(os.path.join(self.data, "issues.json"), "w", encoding="utf-8") as fh:
+                    fh.write(body)
+                self.asks_unknown("app")
+
+    def test_a_missing_md_folder_asks(self):
+        self.say("projmd"), self.say("other")
+        os.rename(os.path.join(self.dirs["projmd"], "issues"), os.path.join(self.dirs["projmd"], "issues.gone"))
+        self.asks_unknown("projmd")
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "관리자 권한이면 권한 0 파일도 읽힌다")
+    def test_an_unreadable_md_file_or_folder_asks(self):
+        self.say("projmd"), self.say("other")
+        d = os.path.join(self.dirs["projmd"], "issues")
+        f = os.path.join(d, "login-fix.md")
+        self.addCleanup(os.chmod, f, 0o644)            # 정리는 거꾸로 돈다 — 폴더를 먼저 되살려야 파일 권한을 고칠 수 있다
+        self.addCleanup(os.chmod, d, 0o755)
+        os.chmod(f, 0)
+        self.asks_unknown("projmd")
+        os.chmod(f, 0o644)
+        os.chmod(d, 0)
+        self.asks_unknown("projmd")
+
+    def test_github_failures_ask(self):
+        self.github_folder()
+        cases = {"gh 실패(로그인 풀림 흉내)": "echo 'HTTP 401: Bad credentials' >&2; exit 1",
+                 "저장소 칸이 빔": "echo '{\"data\":{\"repository\":null}}'",
+                 "오류가 든 답(빈 목록과 함께)": "echo '{\"data\":{\"repository\":{\"issues\":{\"nodes\":[]}}},\"errors\":[{\"message\":\"x\"}]}'",
+                 "JSON 아님": "echo '<html>점검 중</html>'"}
+        for name, body in cases.items():
+            with self.subTest(case=name):
+                self.asks_unknown("ghp", env=self.fake_gh(body))
+        empty = os.path.join(self.tmp, "empty-bin")
+        os.makedirs(empty)
+        with self.subTest(case="gh 없음"):
+            self.asks_unknown("ghp", env=dict(os.environ, PATH=empty))
+
+    def test_a_slow_github_is_cut_and_asks(self):
+        from connectors import github_issues as GH
+        self.github_folder()
+        env = self.fake_gh("exec /bin/sleep 30")          # exec — 끊으면 gh 자리 프로그램이 곧 그 프로그램(손자 sleep 이 안 남게)
+        buf = io.StringIO()
+        t0 = time.monotonic()
+        with mock.patch.object(GH, "GH_TIMEOUT", 1), mock.patch.dict(os.environ, {"PATH": env["PATH"]}), redirect_stdout(buf):
+            rc = feed.main(["--close-tab", self.key("ghp"), "--state", self.state, "--data", self.data, "--today", T])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(buf.getvalue()), {"closed": False, "open": None})
+        self.assertLess(time.monotonic() - t0, 10)
+        self.assertFalse(os.path.exists(os.path.join(self.state, feed.CLOSED_NAME)))
+
+    def test_a_folder_it_cannot_identify_asks(self):
+        """최근 목록에도 연결 기억에도 없는 열쇠 — 어느 폴더 이슈를 셀지 모른다(옛 판은 빈 목록 = 0 으로 곧바로 껐다)."""
+        self.say("app")
+        rc, out, err = self.close("app", key="deadbeefdeadbeef")
+        self.assertEqual((rc, out), (0, {"closed": False, "open": None}), err)
+
+    def test_a_pm_folder_without_its_issue_folder_asks(self):
+        pm = os.path.join(self.tmp, "PMCC")
+        support.pmcc_folder(pm)
+        registry.save_connection(self.data, pm, {"kind": "pmcc_files", "cfg": {"root": pm}, "how": "auto"})
+        self.dirs["pm"] = pm
+        self.say("pm"), self.say("other")
+        os.rename(os.path.join(pm, "issues"), os.path.join(pm, "issues.gone"))
+        self.asks_unknown("pm")
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "관리자 권한이면 권한 0 파일도 읽힌다")
+    def test_an_unreadable_pm_issue_file_asks(self):
+        """PM 이슈 파일 하나를 못 읽으면 그 이슈가 빠진다 — 「두 곳에 있는 이슈」 같은 알림과 달리 수를 모른다."""
+        pm = os.path.join(self.tmp, "PMCC")
+        support.pmcc_folder(pm)
+        registry.save_connection(self.data, pm, {"kind": "pmcc_files", "cfg": {"root": pm}, "how": "auto"})
+        self.dirs["pm"] = pm
+        self.say("pm"), self.say("other")
+        f = os.path.join(pm, "issues", "ISS-2026-11-02-sub.md")
+        self.addCleanup(os.chmod, f, 0o644)
+        os.chmod(f, 0)
+        self.asks_unknown("pm")
+
+    def test_notes_that_drop_nothing_still_give_the_count(self):
+        """PM 이슈 파일의 「두 곳에 있는 이슈」 알림은 빠진 이슈가 없다(진행 중 폴더 쪽을 셈) — 수는 그대로 준다.
+        모든 경고를 「모름」으로 보면 이런 알림 하나로 늘 「확인하지 못했습니다」가 뜬다."""
+        pm = os.path.join(self.tmp, "PMCC")
+        support.pmcc_folder(pm)
+        arch = os.path.join(pm, "issues", "archive", "2026-11")
+        os.makedirs(arch)
+        with open(os.path.join(pm, "issues", "ISS-2026-11-01-main.md"), encoding="utf-8") as fh:
+            support.write(os.path.join(arch, "ISS-2026-11-01-main.md"), fh.read())
+        registry.save_connection(self.data, pm, {"kind": "pmcc_files", "cfg": {"root": pm}, "how": "auto"})
+        self.dirs["pm"] = pm
+        self.say("pm"), self.say("other")
+        feed.set_pin(self.state, self.key("pm"))
+        p = self.view()
+        feed.set_pin(self.state, None)
+        self.assertTrue(p["meta"]["warnings"], "이 시험은 경고가 있는 채로 세는 길을 본다")
+        self.assertGreater(p["meta"]["counts"]["open"], 0)
+        rc, out, err = self.close("pm")
+        self.assertEqual((rc, out), (0, {"closed": False, "open": p["meta"]["counts"]["open"]}), err)
 
 
 class HookBringsTabBack(_Base):

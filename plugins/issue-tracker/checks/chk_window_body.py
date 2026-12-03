@@ -545,6 +545,32 @@ SC.tab_fail = function () {
   NATIVE = null; xOf(s, 'k2').click(); o.no_native = tsnap(s); NATIVE = true;
   return JSON.stringify(o);
 };
+/* 늦게 온 답(반증 2026-12-03 T4) — 맥 창은 누른 차례마다 답을 하나씩 돌려준다(⟦창 판단⟧ · 둘째 누름은 다음 차례에 실행).
+   화면은 지금 기다리는 탭의 답만 받고, 앞서 누른 탭의 답 · 취소한 뒤 온 답 · 「끄기」를 누른 뒤 온 묻는 답은 버린다 */
+var THREE = [{key: 'k1', name: '앱'}, {key: 'k2', name: '주간보고'}, {key: 'k3', name: '랜딩'}];
+SC.tab_late_other = function () {            // 주간보고 × → 답을 기다리는 사이 랜딩 × → 주간보고 답(5개)이 먼저 옴
+  var o = {}, s = tsticky(tmeta(THREE, 'k1'));
+  xOf(s, 'k2').click(); xOf(s, 'k3').click();
+  s.afterClose({ok: true, key: 'k2', closed: false, open: 5}); o.stale = tsnap(s);
+  s.afterClose({ok: true, key: 'k3', closed: false, open: 1}); o.asked = tsnap(s);
+  s.askGo.click(); o.go = tsnap(s);
+  return JSON.stringify(o);
+};
+SC.tab_late_after_cancel = function () {     // 같은 × 두 번 → 첫 답으로 묻고 취소 → 둘째 답이 늦게 옴
+  var o = {}, s = tsticky(tmeta(THREE, 'k1'));
+  xOf(s, 'k2').click(); xOf(s, 'k2').click();
+  s.afterClose({ok: true, key: 'k2', closed: false, open: 5}); s.askNo.click(); o.cancel = tsnap(s);
+  s.afterClose({ok: true, key: 'k2', closed: false, open: 5}); o.late = tsnap(s);
+  return JSON.stringify(o);
+};
+SC.tab_late_after_go = function () {         // 같은 × 두 번 → 첫 답으로 묻고 「끄기」 → 둘째(묻는) 답이 끄기 답보다 먼저 옴
+  var o = {}, s = tsticky(tmeta(THREE, 'k1'));
+  xOf(s, 'k2').click(); xOf(s, 'k2').click();
+  s.afterClose({ok: true, key: 'k2', closed: false, open: 5}); s.askGo.click();
+  s.afterClose({ok: true, key: 'k2', closed: false, open: 5}); o.late = tsnap(s);
+  s.afterClose({ok: true, key: 'k2', closed: true, open: null}); o.done = tsnap(s);
+  return JSON.stringify(o);
+};
 """
 
 
@@ -1015,8 +1041,9 @@ class TabCloseRow(_JS):
     def test_rules(self):
         o = self.js("tab_rules")
         self.assertEqual(o["closable"], [True, False, False, False])
+        # 수를 모르면(open=null · 반증 2026-12-03 T3 뒤 PM 문구) 「열린 이슈 수를 확인하지 못했습니다 · 끄기 · 취소」
         self.assertEqual(o["ask"], ["열린 이슈 3개가 창에서 안 보이게 됩니다", "열린 이슈 1개가 창에서 안 보이게 됩니다",
-                                    "열린 이슈가 창에서 안 보이게 될 수 있습니다", "열린 이슈가 창에서 안 보이게 될 수 있습니다"])
+                                    "열린 이슈 수를 확인하지 못했습니다", "열린 이슈 수를 확인하지 못했습니다"])
         self.assertEqual(o["step"], ["done", "ask", "fail", "fail"])
 
     def test_every_project_tab_has_a_close_button_but_auto_does_not(self):
@@ -1071,10 +1098,44 @@ class TabCloseRow(_JS):
         self.assertEqual(len(o["cancel"]["posts"]), 1)                        # 처음 물은 것 하나뿐 · 끄라고 보내지 않음
         self.assertEqual(o["cancel"]["ask"]["focus"], "x:k2")
         self.assertEqual([t["asking"] for t in o["cancel"]["tabs"]], [False, False])
-        self.assertEqual(o["unknown"]["ask"]["text"], "열린 이슈가 창에서 안 보이게 될 수 있습니다")
+        self.assertEqual(o["unknown"]["ask"]["text"], "열린 이슈 수를 확인하지 못했습니다")
+        self.assertEqual(o["unknown"]["ask"]["buttons"], [["BUTTON", "button", "끄기"], ["BUTTON", "button", "취소"]])
         self.assertTrue(o["escape"]["ask"]["hidden"])
         self.assertEqual(len(o["escape"]["posts"]), 2)
         self.assertTrue(o["gone"]["ask"]["hidden"])
+
+    def test_a_late_answer_for_another_tab_is_dropped(self):
+        """반증 2026-12-03 T4: 기다리는 사이 다른 탭 × 를 누르면 먼저 누른 탭의 답(5개)이 나중 탭(랜딩)의 물음으로 떴고 「끄기」가
+        랜딩을 껐다. 물음은 답에 실린 탭(r.key)으로만 띄우고, 지금 기다리는 탭이 아닌 답은 버린다."""
+        o = self.js("tab_late_other")
+        st = o["stale"]
+        self.assertTrue(st["ask"]["hidden"], "앞서 누른 탭의 늦은 답으로 묻지 않는다")
+        self.assertTrue(st["wait"], "지금 기다리는 탭(랜딩)의 답은 아직 안 왔다")
+        self.assertEqual(st["flashes"], [])
+        self.assertEqual([t["asking"] for t in st["tabs"]], [False, False, False])
+        a = o["asked"]
+        self.assertFalse(a["ask"]["hidden"])
+        self.assertEqual(a["ask"]["text"], "열린 이슈 1개가 창에서 안 보이게 됩니다")
+        self.assertIn("랜딩", a["ask"]["label"])
+        self.assertEqual([t["asking"] for t in a["tabs"]], [False, False, True])
+        self.assertEqual(o["go"]["posts"], [{"type": "close", "key": "k2", "force": False},
+                                            {"type": "close", "key": "k3", "force": False},
+                                            {"type": "close", "key": "k3", "force": True}])
+
+    def test_a_late_answer_after_cancel_is_dropped(self):
+        o = self.js("tab_late_after_cancel")
+        self.assertTrue(o["cancel"]["ask"]["hidden"])
+        self.assertTrue(o["late"]["ask"]["hidden"], "취소한 뒤 늦게 온 답으로 다시 묻지 않는다")
+        self.assertEqual(o["late"]["posts"], [{"type": "close", "key": "k2", "force": False}] * 2)
+        self.assertEqual([t["asking"] for t in o["late"]["tabs"]], [False, False, False])
+        self.assertEqual(o["late"]["flashes"], [])
+
+    def test_a_late_ask_after_pressing_close_is_dropped(self):
+        o = self.js("tab_late_after_go")
+        self.assertTrue(o["late"]["ask"]["hidden"], "「끄기」를 누른 뒤 온 묻는 답으로 다시 묻지 않는다(끄라는 요청은 묻지 않는다)")
+        self.assertTrue(o["late"]["wait"])
+        self.assertEqual(o["done"]["flashes"], ["주간보고 탭을 껐습니다"])
+        self.assertFalse(o["done"]["wait"])
 
     def test_failure_says_so(self):
         o = self.js("tab_fail")

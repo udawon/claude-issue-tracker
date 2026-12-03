@@ -15,7 +15,10 @@
   쓰는 쪽이 하나). follow.json 의 그 폴더 시각(at)이 끈 시각보다 늦으면(그 폴더에서 사람이 다시 말을 검) 다시 보인다.
   끈 탭은 탭 목록·자동 따라가기에서 빠진다(자동은 다음으로 최근에 말을 건 안 끈 폴더 · 다 껐으면 ③). 고정한 탭을 끄면 고정을 푼다.
   --close-tab 은 그 탭의 열린 이슈 수를 세어 0 이면 끄고, 남았으면 끄지 않고 수만 돌려준다(창이 한 줄로 묻고 --force 로 다시 부름 ·
-  수를 못 세면 open=null 로 묻는다). 이슈 기록·연결 기억은 지우지 않는다. 답은 표준 출력 한 줄 {"closed", "open"[, "unpinned"]}.
+  수를 모르면 open=null 로 묻는다 — 세다 터짐 · 연결 대상 읽기가 경고를 냄(GitHub 실패·시간 초과 · 깨진 기록 · 없는/못 읽는
+  폴더·파일) · 어느 폴더인지 모름. 반증 2026-12-03 T3: 읽기 실패가 빈 목록으로 와서 0 으로 세고 묻지 않고 껐다).
+  이슈 기록·연결 기억은 지우지 않는다. 답은 표준 출력 한 줄 {"closed", "open"[, "unpinned"]}.
+  끈 시각 == 그 폴더에서 마지막으로 말을 건 시각이면 꺼진 채다(돌아오려면 끈 뒤에 말을 건다 · is_closed 의 `>` · 시험이 지킴).
 연결 기억이 없는 폴더: 경로를 알면(③) 주인 표시(PM·Mindshare)만 찾아보고, 아니면 플러그인 기록(그 폴더 이름).
 meta 에 덧붙는 칸: source{kind,label,folder_name,key,pinned,following} · tabs[{key,name,current,pinned}] ·
   schedules{rows,alerts,counts} — 「예약」 칸(lib/schedules · 보이는 폴더와 상관없이 모든 예약 · 지금 폴더 것이 앞). 예약 칸 계산 결과
@@ -49,6 +52,7 @@ CLOSED_NAME = "issue_window_closed.json"
 CLOSED_MAX = 64              # 끈 표시는 최근 64개까지(그보다 오래된 표시는 그 폴더가 이미 최근 목록 8개 밖이라 쓸모가 없다)
 KEY_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")      # 폴더 열쇠 꼴(PMCC issue_window_feed.py 와 같은 검사)
 REMOTE_TICK = 300            # 원격(GitHub) 대상은 5분마다만 다시 읽는다
+UNKNOWN_PROJ = "\u0000이름 모름"    # 이름을 모르는 폴더의 플러그인 기록 칸 — 어느 이슈와도 안 맞는다(빈 목록 · 탭 끄기는 「모름」)
 
 
 def set_pin(state_dir: str, key) -> None:
@@ -166,7 +170,7 @@ def source_for(data_dir: str, key, name, path, env):
     if src is None:
         name = name or (conn or {}).get("name")
         # 이름을 모르면 빈 목록 — proj 가 비면 플러그인 기록 전체(모든 폴더)가 섞여 보인다(자기 리뷰 2026-11-30)
-        src = {"kind": "plugin_store", "cfg": {"data_dir": data_dir, "proj": name or "\u0000이름 모름"}}
+        src = {"kind": "plugin_store", "cfg": {"data_dir": data_dir, "proj": name or UNKNOWN_PROJ}}
     return src, name
 
 
@@ -193,13 +197,22 @@ def resolve(data_dir: str, state_dir: str, root, env) -> dict:
     return {"src": src, "key": key, "name": name, "pinned": pinned, "following": following, "recent": recent}
 
 
-def open_count(data_dir: str, key: str, today: str, env=None) -> int:
+def open_count(data_dir: str, key: str, today: str, env=None):
     """그 탭(폴더 열쇠)의 열린 이슈 수 — 창이 그 탭을 볼 때 바닥줄에 세는 값(나무 자료 meta.counts.open)과 같은 계산.
-    번호 장부(codes)는 쓰지 않는다(읽기만)."""
+    번호 장부(codes)는 쓰지 않는다(읽기만).
+    → 수, 또는 None(모름 · 창이 「열린 이슈 수를 확인하지 못했습니다」로 묻는다):
+      · 어느 폴더인지 모름(최근 목록에도 연결 기억에도 없음 — 셀 목록이 없다)
+      · 연결 대상 읽기가 경고를 냄 = 못 읽은 것이 있을 수 있음(GitHub 실패·없음·시간 초과 · 깨진 기록 · 없는/못 읽는 폴더·파일).
+        대상이 「경고가 있어도 빠진 이슈는 없다」(complete)고 하면 센다 — PM 이슈 파일의 「두 곳에 있는 이슈」 알림처럼
+    반증 2026-12-03 T3: 대상들은 실패를 빈 목록 + 경고로 돌려주는데 경고를 안 봐서 0 으로 세고, 묻지 않고 껐다."""
     fol = follow.load(data_dir)
     hit = [r for r in fol["recent"] if isinstance(r, dict) and r.get("key") == key]
     src, _name = source_for(data_dir, key, hit[0].get("name") if hit else None, None, env)
+    if src["kind"] == "plugin_store" and src["cfg"].get("proj") == UNKNOWN_PROJ:
+        return None
     res = KINDS[src["kind"]].read(src["cfg"], today)
+    if res.get("warnings") and res.get("complete") is not True:
+        return None
     return PL.build(res["records"], today, {}, "", None, None)["meta"]["counts"]["open"]
 
 
@@ -273,7 +286,7 @@ def main(argv=None, env=None) -> int:
                                a.today or dt.date.today().isoformat(), env)
             except Exception:  # noqa: BLE001 — 못 세면 끄지 않고 묻는다(수 모름 · 잊힌 일을 조용히 숨기지 않게)
                 n = None
-            if n != 0:
+            if n != 0:                    # 남았거나(수) 모르면(None) 끄지 않고 묻는다 — 0 일 때만 바로 끈다
                 sys.stdout.write(json.dumps({"closed": False, "open": n}) + "\n")
                 return 0
         unpinned = close_tab(a.state, a.close_tab)

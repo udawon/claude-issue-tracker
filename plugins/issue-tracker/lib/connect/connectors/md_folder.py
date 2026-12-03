@@ -7,6 +7,7 @@
   마지막 활동일 = updated·created·date 와 본문의 날짜 목록 줄(`- 2026-11-27 …`·`- [2026-11-27 …`) 중 오늘 이전 가장 늦은 날
                 · 하나도 없을 때만 파일 고친 날(★git 으로 받은 파일은 받은 날로 보인다 — 날짜를 적는 꼴을 권함)
   기다림 = wait_until·until·wake·follow_up(날짜) · blocked_by·waiting_on·depends_on(다른 이슈) — 적힌 것만
+못 읽은 것은 경고로 남긴다: 폴더가 없음 · 못 연 폴더(권한) · 못 읽은 파일 — 「이슈 0개」와 갈라 둔다(탭 끄기가 경고를 보고 수를 「모름」으로 묻는다).
 """
 from __future__ import annotations
 
@@ -25,9 +26,11 @@ ISSUE_KEYS = ("blocked_by", "waiting_on", "depends_on")
 _LOG = re.compile(r"^\s*[-*]\s+(?:\*\*|\[|\s)*(\d{4}-\d{2}-\d{2})")
 
 
-def files(d):
+def files(d, errors=None):
+    """d 안 md 이슈 파일들. errors(목록)를 주면 못 연 폴더의 오류(없음 · 권한)를 거기 담는다 — os.walk 는 그냥 건너뛰어서
+    「폴더가 없다」와 「이슈 0개」가 같은 빈 목록이었다(반증 2026-12-03 T3). sig 는 예전처럼 건너뛴다."""
     out = []
-    for base, dirs, names in os.walk(d):
+    for base, dirs, names in os.walk(d, onerror=errors.append if errors is not None else None):
         if os.path.realpath(base) != os.path.realpath(d):
             dirs[:] = []                      # 한 층(done/ · archive/)까지만
         dirs[:] = [x for x in dirs if not x.startswith(".")]
@@ -65,8 +68,15 @@ def _as_list(v):
 
 def read(cfg, today):
     d = cfg["dir"]
-    raw, warnings = [], []
-    for p in files(d):
+    raw, warnings, errs = [], [], []
+    if not os.path.isdir(d):
+        return {"records": [], "warnings": ["이슈 폴더를 찾지 못했습니다: %s" % (os.path.basename(os.path.normpath(d)) or d)],
+                "native_codes": False}
+    paths = files(d, errs)
+    for e in errs:
+        rel = os.path.relpath(e.filename, d) if isinstance(getattr(e, "filename", None), str) else "."
+        warnings.append("읽지 못한 폴더: %s" % (os.path.basename(os.path.normpath(d)) if rel == "." else rel))
+    for p in paths:
         try:
             with open(p, encoding="utf-8") as fh:
                 text = fh.read()

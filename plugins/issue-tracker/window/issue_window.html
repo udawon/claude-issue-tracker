@@ -19,7 +19,8 @@
        적고, 실패면 띠를 띄워 다음 차례에 같은 자료로 다시 그린다(verifier 2026-11-30 깨짐 1)
     ⑤ 창 위 프로젝트 탭(「자동」 + 프로젝트 이름) — 누르면 맥 창에 {type:'pin', key} 를 보낸다(PMCC.afterPin 으로 결과)
        탭마다 끄는 단추(×)(2026-12-03 원님 「탭은 가리기 말고 끄기로」 · ISS-2026-12-03-tracker-tab-hide) — {type:'close', key, force} →
-       PMCC.afterClose. 열린 이슈가 남은 탭은 탭 줄 바로 아래 한 줄로 묻는다(「열린 이슈 N개가 창에서 안 보이게 됩니다」 · 끄기 · 취소).
+       PMCC.afterClose. 열린 이슈가 남은 탭은 탭 줄 바로 아래 한 줄로 묻는다(「열린 이슈 N개가 창에서 안 보이게 됩니다」 · 끄기 · 취소 ·
+       수를 모르면 「열린 이슈 수를 확인하지 못했습니다」 · 지금 기다리는 탭의 답만 받는다).
        이슈 기록은 지우지 않고 탭만 닫는다 · 그 프로젝트에서 다시 말을 걸거나 /issue-tracker:window 로 열면 돌아온다 · 「자동」은 못 끔 ·
        탭이 하나뿐이면 단추 없음(⟦탭 칸⟧ · 판단은 ⟦화면 판단⟧ tabClosable · closeAskText · closeStep)
     ③ 누르면 복사 = 맥 창이 클립보드에 넣는다(PMCC.afterCopy 로 결과를 받는다)
@@ -1356,9 +1357,10 @@ function makeSizeGate(shortMs,longMs){var live=false,dirty=false,moved=false;
   };}
 /* 탭 끄기(2026-12-03 원님 「탭은 가리기 말고 끄기로」 · ISS-2026-12-03-tracker-tab-hide) — 끄는 단추를 둘지 · 묻는 줄 글 · 맥 창 답 읽기.
    탭이 하나뿐이면(PMCC 만 보일 때도) 단추를 두지 않는다 — 끄면 자동이 창이 처음 본 폴더로 돌아가 같은 탭이 다시 보여 「안 꺼진」 것처럼
-   보인다. 묻는 줄 = 열린 이슈가 남은 탭만(수를 못 셌으면 「…될 수 있습니다」 · 잊힌 일을 조용히 숨기지 않으려고 만든 창이라 묻는다) */
+   보인다. 묻는 줄 = 열린 이슈가 남은 탭만(수를 모르면(open=null · 읽기 실패 등) 「열린 이슈 수를 확인하지 못했습니다」 · 잊힌 일을
+   조용히 숨기지 않으려고 만든 창이라 묻는다 · 문구 = 반증 2026-12-03 T3 뒤 PM) */
 function tabClosable(L){return !!L&&!L.fixed&&!!L.items&&L.items.length>=2;}
-function closeAskText(n){return typeof n==='number'&&n>0?'열린 이슈 '+n+'개가 창에서 안 보이게 됩니다':'열린 이슈가 창에서 안 보이게 될 수 있습니다';}
+function closeAskText(n){return typeof n==='number'&&n>0?'열린 이슈 '+n+'개가 창에서 안 보이게 됩니다':'열린 이슈 수를 확인하지 못했습니다';}
 function closeStep(r){return !r||!r.ok?'fail':r.closed?'done':'ask';}
 /* ⟦화면 판단 끝⟧ */
 /* ⟦탭 칸 시작⟧ 프로젝트 탭 줄 그리기 · 고정 · 끄기(2026-12-03). 전체 시험(checks/chk_window_body.py TabCloseRow)이 이 줄부터 아래 끝 표시
@@ -1449,15 +1451,21 @@ Sticky.prototype.closeTab=function(key,name,force){
   if(!key)return;
   if(!force&&this.asking)this.hideAsk(false);
   if(!NATIVE){this.flash('끄지 못했습니다',null);return;}
-  this.closeFor={key:key,name:name||''};this.tabs.classList.add('wait');post({type:'close',key:key,force:!!force});
+  this.closeFor={key:key,name:name||'',force:!!force};this.tabs.classList.add('wait');post({type:'close',key:key,force:!!force});
 };
+/* 지금 기다리는 끄기의 답만 받는다(반증 2026-12-03 T4) — 맥 창은 누른 차례마다 답을 하나씩 돌려준다(둘째 누름은 다음 차례에).
+   버리는 답: 지금 기다리는 탭이 아닌 탭의 답(앞서 누른 다른 탭) · 기다리는 것이 없을 때 온 답(취소했거나 이미 받은 뒤 늦게 온 것) ·
+   「끄기」(force)를 기다리는데 온 묻는 답(끄라는 요청은 묻지 않는다 — 앞서 보낸 묻기의 늦은 답). 물음은 답에 실린 탭(r.key)으로 띄운다.
+   옛 판은 마지막 누름(closeFor)으로 띄워서 주간보고의 「5개」가 랜딩의 물음으로 뜨고 「끄기」가 랜딩을 껐다 */
 Sticky.prototype.afterClose=function(r){
-  var w=this.closeFor||{key:r&&r.key,name:''},step=closeStep(r);this.closeFor=null;this.tabs.classList.remove('wait');
+  var w=this.closeFor,step=closeStep(r);
+  if(!w||!r||r.key!==w.key||(w.force&&step==='ask'))return;
+  this.closeFor=null;this.tabs.classList.remove('wait');
   if(step==='fail'){this.hideAsk(false);this.flash('끄지 못했습니다',null);return;}
   /* 껐으면 다시 그릴 때 「자동」에 초점 — 묻는 줄을 숨기면 그 안의 초점이 몸으로 떨어져(실측) 키보드로 끈 사람이 자리를 잃는다.
      마우스로 껐을 때는 :focus-visible 이라 테두리가 안 보인다 */
   if(step==='done'){this.focusAuto=true;this.hideAsk(false);this.flash((w.name?w.name+' ':'')+'탭을 껐습니다',null);return;}
-  this.showAsk(w.key||(r&&r.key),w.name,r.open);
+  this.showAsk(r.key,w.name,r.open);
 };
 Sticky.prototype.showAsk=function(key,name,open){
   var t=closeAskText(open);this.asking={key:key,name:name||''};this.askText.textContent=t;this.askText.title=t;this.markAsking();

@@ -3,6 +3,9 @@
 실제 이슈 창의 읽기 규칙을 그대로 쓴다(vendor/issue_tree_snapshot.py = command-center/lib/issue_tree.py 사본 ·
 읽기만). 기다림 판독(ask_after·blocked_by·결정 장부·멈춤 상태의 결정 번호)은 issue_tree.classify 결과를 옮긴다 —
 PMCC 고유 규칙이 많아 다시 짜지 않는다. 번호(A-1)는 번호 장부를 **읽기만** 해서 계산한다(파일 안 씀).
+issues/ 폴더를 못 열면(없음·권한) 빈 목록 + 경고(glob 은 조용히 빈 목록이라 「이슈 0개」와 갈리지 않았다 · 반증 2026-12-03 T3).
+complete = 경고가 있어도 빠진 이슈가 없다(못 읽은 파일이 없을 때 — 「두 곳에 있는 이슈」·「번호가 겹친 파일」·결정 장부 경고는
+이슈를 빼지 않는다). 탭 끄기가 이것을 보고 경고가 있어도 열린 이슈 수를 센다.
 """
 from __future__ import annotations
 
@@ -24,6 +27,10 @@ def sig(cfg, today):
 
 def read(cfg, today):
     root = cfg["root"]
+    try:
+        os.listdir(os.path.join(root, "issues"))
+    except OSError:
+        return {"records": [], "warnings": ["PM 이슈 폴더(issues)를 읽지 못했습니다."], "native_codes": True}
     ledger, lw = IT.load_ledger(IT.ledger_path_for(root))
     snap = IT.snapshot(IT.issue_paths(root), ledger, today)
     issues = snap["issues"]
@@ -47,4 +54,4 @@ def read(cfg, today):
         if st.get("stalled"):
             r["stalled"] = st["stalled"]
         out.append(r)
-    return {"records": out, "warnings": warnings, "native_codes": True}
+    return {"records": out, "warnings": warnings, "native_codes": True, "complete": not snap["unreadable"]}

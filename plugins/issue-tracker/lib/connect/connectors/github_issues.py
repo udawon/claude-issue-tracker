@@ -4,6 +4,8 @@
 러너가 목록(`gh issue list --json …` 꼴)을 돌려줘도 읽는다(시험·옛 gh).
 본문 대체 규칙: `Parent: #10`·`part of #10` = 부모 · `blocked by #11`·`depends on #11` = 기다림.
 마지막 활동일 = 닫혔으면 closedAt · 열렸으면 updatedAt(★봇 댓글·라벨에도 바뀐다 — 실제보다 덜 잊혀 보임).
+못 읽으면(gh 없음·실패·시간 초과 · JSON 아님 · 답에 errors · 저장소 칸이 비었음) 빈 목록 + 경고 — 「이슈 0개」와 갈라 둔다
+(탭 끄기가 경고를 보고 열린 이슈 수를 「모름」으로 묻는다 · 반증 2026-12-03 T3: 오류만 든 답을 이슈 0개로 읽었다).
 """
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ import subprocess
 
 from ._util import local_date, rec
 
+GH_TIMEOUT = 20      # 초 · gh 한 번. 창은 탭 끄기를 25초에 끊는다 — 그 안에 「모름」 답이 나오게
 PARENT_RE = re.compile(r"(?im)^\s*(?:parent|part of|상위)\s*[:：]?\s*#(\d+)")
 BLOCK_RE = re.compile(r"(?i)\b(?:blocked by|depends on)\s+#(\d+)")
 QUERY = ("query($o:String!,$n:String!){repository(owner:$o,name:$n){issues(first:100,states:[OPEN,CLOSED],"
@@ -21,7 +24,7 @@ QUERY = ("query($o:String!,$n:String!){repository(owner:$o,name:$n){issues(first
 
 
 def default_runner(argv):
-    r = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=GH_TIMEOUT)
     if r.returncode != 0:
         raise OSError((r.stderr or "gh 실패").strip()[:200])
     return r.stdout
@@ -37,15 +40,34 @@ def sig(cfg, today, runner=None):
     return "gh|%s|%s" % (cfg["repo"], today)
 
 
+def _fail(why):
+    return {"records": [], "warnings": ["GitHub 이슈를 읽지 못했습니다(%s)." % why], "native_codes": True}
+
+
+def _nodes(data):
+    """gh 답 → 이슈 칸 목록, 또는 None(못 읽음). 목록 꼴(옛 gh · 시험 러너)은 그대로 · graphql 꼴은 data.repository.issues.nodes."""
+    if isinstance(data, list):
+        return data
+    if not isinstance(data, dict) or data.get("errors"):
+        return None
+    cur = data
+    for k in ("data", "repository", "issues"):
+        cur = cur.get(k) if isinstance(cur, dict) else None
+    if not isinstance(cur, dict):
+        return None
+    nodes = cur.get("nodes")
+    return nodes if isinstance(nodes, list) else ([] if nodes is None else None)
+
+
 def read(cfg, today, runner=None):
     runner = runner or default_runner
     try:
         data = json.loads(runner(_argv(cfg["repo"])))
     except (OSError, ValueError, subprocess.SubprocessError) as e:
-        return {"records": [], "warnings": ["GitHub 이슈를 읽지 못했습니다(%s)." % type(e).__name__],
-                "native_codes": True}
-    nodes = data if isinstance(data, list) else \
-        (((data.get("data") or {}).get("repository") or {}).get("issues") or {}).get("nodes") or []
+        return _fail(type(e).__name__)
+    nodes = _nodes(data)
+    if nodes is None:
+        return _fail("답 모양이 다름")
     nums = {n["number"] for n in nodes if isinstance(n, dict) and isinstance(n.get("number"), int)}
     out = []
     for n in nodes:
