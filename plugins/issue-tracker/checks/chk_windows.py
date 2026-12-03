@@ -662,6 +662,9 @@ class ProcessesOnWindows(unittest.TestCase):
         self.assertEqual(oscompat.walk_to_claude(chain, 11, start_of=ok.get, child=10), 14)
         self.assertIsNone(oscompat.walk_to_claude(chain, 11, start_of={10: 100, 11: 99, 14: 150}.get, child=10))   # 14 번 = 11 보다 늦게 뜬 다른 프로그램
         self.assertIsNone(oscompat.walk_to_claude(chain, 11, start_of={10: 100, 11: 120, 14: 98}.get, child=10))   # 훅의 부모 자리부터
+        self.assertIsNone(oscompat.walk_to_claude(chain, 11, start_of={10: 100, 11: 90, 14: 95}.get, child=10))    # 위 고리는 바로 아래
+        # 고리와 견준다: 14 번(95)은 훅(100)보다 먼저지만 11 번(90)보다 늦게 떴다 = 번호를 다시 쓴 것(재검증 2회차 X02)
+        self.assertIsNone(oscompat.walk_to_claude(chain, 11, start_of={10: 100, 14: 150}.get, child=10))    # 모르는 고리는 건너 그 아래와
         self.assertEqual(oscompat.walk_to_claude(chain, 11, start_of={10: 100, 11: 100, 14: 100}.get, child=10), 14)   # 같은 초
         self.assertEqual(oscompat.walk_to_claude(chain, 11, start_of={10: 100, 14: 98}.get, child=10), 14)   # 11 번 시각 모름
         self.assertEqual(oscompat.walk_to_claude(chain, 11), 14)                   # 시각을 안 주면 예전 그대로
@@ -857,8 +860,7 @@ WIN_HOOK = textwrap.dedent("""
     sys.path[:0] = [sys.argv[1], sys.argv[2]]
     import oscompat
     import issues_core as ic
-    if sys.argv[5] == "win":
-        oscompat.windows = lambda: True
+    oscompat.windows = (lambda: True) if sys.argv[5] == "win" else (lambda: False)   # 맥 흉내는 진짜 윈도우에서도 맥 길로(재검증 2회차 크리티컬)
     ic.launch_info = lambda limit=3: None
     sys.argv = [sys.argv[3], sys.argv[4]]
     runpy.run_path(sys.argv[0], run_name="__main__")
@@ -890,8 +892,10 @@ class AllowNoticeOnce(unittest.TestCase):
         return json.loads(p.stdout.decode("utf-8") or "{}")
 
     def start(self, sid, os_name="win", **kw):
-        return self.run_hook("SessionStart", {"session_id": sid, "cwd": self.work, "source": "startup"}, os_name,
-                             **kw).get("systemMessage", "")
+        return self.start_out(sid, os_name, **kw).get("systemMessage", "")
+
+    def start_out(self, sid, os_name="win", **kw):
+        return self.run_hook("SessionStart", {"session_id": sid, "cwd": self.work, "source": "startup"}, os_name, **kw)
 
     def pre(self, os_name="win", **kw):
         return self.run_hook("PreToolUse", {"session_id": "s1", "cwd": self.work, "tool_name": self.TOOL, "tool_input": {}},
@@ -922,7 +926,9 @@ class AllowNoticeOnce(unittest.TestCase):
 
     def test_on_a_mac_that_cannot_read_the_launch_it_still_tells_every_time(self):
         for sid in ("s1", "s2"):
-            self.assertIn("명령줄을 읽지 못해", self.start(sid, "mac"))
+            said = self.start(sid, "mac")
+            self.assertIn("명령줄을 읽지 못해", said)
+            self.assertIn("ISSUE_TRACKER_AUTOALLOW=0", said)                  # 맥은 끄는 법을 함께 적는다(윈도우 글과 다름)
         for _ in range(2):
             out = self.pre("mac")
             self.assertIn("명령줄을 읽지 못해", out.get("systemMessage", ""))
@@ -945,6 +951,52 @@ class AllowNoticeOnce(unittest.TestCase):
         self.assertIn("명령줄을 읽지 못해", self.start("s1", CLAUDE_CODE_ENTRYPOINT="cli"))
         self.assertTrue(self.told())
         self.assertNotIn("명령줄", self.start("s2", CLAUDE_CODE_ENTRYPOINT="cli"))
+
+    def test_when_the_mark_cannot_be_written_the_notice_is_said_every_time(self):
+        """표시를 못 남기면(기록 자리가 파일이라 못 씀) 말을 아끼지 않고 매번 낸다 — 못 알리는 쪽보다 되풀이하는 쪽(재검증 2회차 X07)."""
+        with open(self.data, "w", encoding="utf-8") as fh:
+            fh.write("폴더가 아니라 파일")
+        for sid in ("s1", "s2"):
+            self.assertIn("명령줄을 읽지 못해", self.start(sid))
+        for _ in range(2):
+            out = self.pre()
+            self.assertIn("명령줄을 읽지 못해", out.get("systemMessage", ""))
+            self.assertNotIn("hookSpecificOutput", out)
+
+    def app_first_line(self, sid):
+        out = self.start_out(sid, CLAUDE_CODE_ENTRYPOINT="claude-desktop")
+        ctx = (out.get("hookSpecificOutput") or {}).get("additionalContext") or ""
+        return ctx.split("\n\n")[0] if ctx.startswith("[이슈 추적기 · 첫 답 첫머리") else "", out.get("systemMessage", "")
+
+    def test_in_the_app_the_one_time_notice_rides_on_claudes_first_answer(self):
+        """앱 Code 화면은 사람 화면 글(systemMessage)을 「Claude Code 알림」으로 접는다(2026-12-01 맥 실측 · hook.py 머리글).
+        그 한 번을 접힌 글로만 쓰면 윈도우 앱 사용자는 못 본 채 지나간다(재검증 2회차 발견 5) → 처음 안내·잊힘 알림과 같이
+        Claude 첫 답 첫머리 한 줄로도 넘긴다. 그 한 번만이다."""
+        first, said = self.app_first_line("a1")
+        self.assertIn("명령줄을 읽지 못해", first)
+        self.assertIn("명령줄을 읽지 못해", said)                          # 접힌 화면 글에도 그대로(터미널과 같은 글)
+        self.assertTrue(self.told())
+        first, said = self.app_first_line("a2")
+        self.assertNotIn("명령줄", first + said)
+        self.assertEqual(self.pre(CLAUDE_CODE_ENTRYPOINT="claude-desktop"), {})   # 알린 뒤에는 조용히 평소 승인 창
+
+    def test_in_the_app_a_compacted_session_leaves_the_one_time_for_a_new_session(self):
+        """대화 중 요약(compact) 때 다시 도는 세션 시작은 첫 답이 없어 첫머리로 못 넘긴다 → 앱에서는 그때 한 번을 쓰지 않는다."""
+        out = self.run_hook("SessionStart", {"session_id": "c1", "cwd": self.work, "source": "compact"}, "win",
+                            CLAUDE_CODE_ENTRYPOINT="claude-desktop")
+        self.assertNotIn("첫 답 첫머리", (out.get("hookSpecificOutput") or {}).get("additionalContext") or "")
+        self.assertIsNone(self.told())
+        self.assertIn("명령줄을 읽지 못해", self.app_first_line("a1")[0])
+        self.assertTrue(self.told())
+
+    def test_in_the_app_a_tool_call_says_it_but_leaves_the_one_time_for_the_first_answer(self):
+        """앱에서 도구 호출 때 낸 글(접혀 보일 수 있음)은 그 한 번을 쓰지 않는다 — 다음 세션 첫 답 첫머리에 한 번 실린다."""
+        out = self.pre(CLAUDE_CODE_ENTRYPOINT="claude-desktop")
+        self.assertIn("명령줄을 읽지 못해", out.get("systemMessage", ""))
+        self.assertNotIn("hookSpecificOutput", out)
+        self.assertIsNone(self.told())
+        self.assertIn("명령줄을 읽지 못해", self.app_first_line("a1")[0])
+        self.assertTrue(self.told())
 
 
 # ─── 창 ─────────────────────────────────────────────────────────────
@@ -1036,6 +1088,9 @@ class WindowsWorkflow(unittest.TestCase):
         self.assertIn('"3.9"', text)
         self.assertIn('-m unittest discover -s plugins/issue-tracker/checks -p "chk_*.py"', text)
         self.assertIn('-p "chk_windows.py"', text)
+        for line in (l.strip() for l in text.splitlines()):
+            if line.startswith("run:") and "-m unittest" in line:              # 건너뛴 시험의 까닭이 자동 시험 기록에 남게(재검증 2회차 발견 6)
+                self.assertTrue(line.endswith(" -v"), line)
         body = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
         for env_name in ("PYTHONUTF8", "PYTHONIOENCODING"):                       # 윈도우 기본 문자 코드 그대로 돌려야 흉내가 아니게 된다
             self.assertNotIn(env_name, body)

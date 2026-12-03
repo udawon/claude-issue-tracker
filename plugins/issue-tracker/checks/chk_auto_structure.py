@@ -821,7 +821,8 @@ class News(unittest.TestCase):
 
     def test_app_code_screen_hands_the_news_to_claude_with_the_forgotten_line(self):
         self.old_user(forgotten=True)
-        o = self.start(CLAUDE_CODE_ENTRYPOINT="claude-desktop")
+        # 자동 허용은 끈다: 윈도우는 「명령줄을 읽지 못해」 한 번을 이 첫머리에 더 싣는다(chk_windows AllowNoticeOnce · 재검증 2회차 흉내 실측)
+        o = self.start(CLAUDE_CODE_ENTRYPOINT="claude-desktop", ISSUE_TRACKER_AUTOALLOW="0")
         ctx = o["hookSpecificOutput"]["additionalContext"]
         head = o["systemMessage"].splitlines()[0]
         self.assertIn(ic.desktop_first_line_text(head + "\n" + ic.AUTO_NEWS), ctx)

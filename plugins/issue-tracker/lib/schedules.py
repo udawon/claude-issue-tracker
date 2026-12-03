@@ -1665,6 +1665,8 @@ def note(data_dir, args, env=None, proj=None, at=None):
             it["result"], it["checked"], it["touched"] = result, iso(at), iso(at)
             if result in ("sent", "cancelled"):
                 it["gone"], it["gone_why"] = iso(at), {"sent": "나감", "cancelled": "취소"}[result]
+                if it.get("kind") in ("session", "timer"):   # 세션 예약·타이머는 Claude 가 적은 결과만으로 끝이 확실하지 않다(지우지 않고
+                    it.setdefault("gone_sure", False)       # 「취소」만 적을 수 있음) · 0.7.0 처럼 펼침. 열쇠를 적어 앞 판 기록 다시 가리기와 가른다
             title = it.get("title")
         return "예약 칸에 결과를 적었습니다: %s 「%s」 → %s" % (rid, title, {"sent": "나감", "failed": "실패", "cancelled": "취소"}[result])
     title, when = _cut(mask(args.get("title") or "")), (args.get("when") or "").strip()

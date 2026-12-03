@@ -159,16 +159,19 @@ def main():
                                     own_root=os.path.dirname(HERE))
         return (ic.same_name_text(hits) if hits else None), False
 
-    def told_once(text):
+    def told_once(text, spend=True):
         """한 번만 보일 글: 이 기록 자리에 보인 적이 없으면 보인 때(allow_told)를 남기고 글을 · 있으면 None.
         남기지 못하면(기록 자리를 못 씀) 글을 그대로 낸다(못 알리는 쪽보다 되풀이하는 쪽). 허용 판정과는 상관없다.
-        사람이 안 보는 세션(헤드리스)은 글만 내고 표시는 남기지 않는다 — 그 한 번을 써 버리면 사람은 끝내 못 본다."""
+        사람이 안 보는 세션(헤드리스)은 글만 내고 표시는 남기지 않는다 — 그 한 번을 써 버리면 사람은 끝내 못 본다.
+        spend=False: 아직 안 보였으면 글만 내고 표시는 안 남긴다(앱의 도구 호출 · 접혀 보일 수 있는 자리)."""
         if ob and ob._headless(env):
             return text
         try:
             st = ic.Store(data_dir)
             if st.load().get("allow_told"):
                 return None
+            if not spend:
+                return text
             with st.tx() as db:
                 if db.get("allow_told"):
                     return None
@@ -232,7 +235,7 @@ def main():
             why, once = autoallow_block()
             if why:                       # 같은 이름의 다른 서버가 받을 수 있다: 허용하지 않고 평소 승인 창으로(5단계 실측)
                 if not quiet:             # PM 폴더·맡은 폴더는 조용히(평소 승인 창만 · PM 판정 ① 「사람 화면 새 글 없음」)
-                    msg = told_once(why) if once else why
+                    msg = told_once(why, spend=not ic.desktop(env)) if once else why   # 앱: 한 번은 첫 답 첫머리에 아껴 둔다
                     if msg:               # 윈도우에서 이미 알렸으면 아무 말 없이 평소 승인 창(허용은 여전히 안 함)
                         out({"systemMessage": msg})
                 return
@@ -302,6 +305,7 @@ def main():
             except Exception:  # noqa: BLE001 — 연결한 곳이 깨져도 원래 알림은 돈다
                 pass
         head, rest, welcomed = [], [], False
+        once_said = None                  # 이 세션에서 한 번짜리(윈도우 자동 허용 꺼짐) 안내를 냈으면 그 글
         snap, broken = store.load_checked()
         moved_in = ""                     # 다른 자리에 갈려 쓰인 기록(옛 판 · 설치 방식 바뀜): 지금 자리가 비었을 때만
         if not broken and not snap["issues"] and not snap.get("skipped"):
@@ -362,6 +366,7 @@ def main():
             why, once = autoallow_block() if ic.autoallow_on(env) else (None, False)
             if why and once:              # 윈도우: 이 컴퓨터에서 한 번만
                 why = told_once(why)
+                once_said = why           # 앱은 이 글을 접어 보인다 → 그 한 번은 Claude 첫 답 첫머리로도(아래 first)
             if why:                       # 자동 허용 이야기는 맨 끝
                 rest.append(why)
         elif moved_in:
@@ -411,6 +416,8 @@ def main():
         first = ic.WELCOME if welcomed else (head[0] if head else None)
         if news:                          # 앱 Code 화면은 사람 화면 글을 접는다 → 새 판 안내도 첫 답 첫머리로(잊힘 알림 다음 줄)
             first = first + "\n" + news if first else news
+        if once_said:                     # 윈도우 「명령줄을 읽지 못해」 한 번: 접힌 글로만 쓰면 앱 사용자는 못 본 채 지나간다(재검증 2회차)
+            first = first + "\n" + once_said if first else once_said
         if first and ic.desktop(env) and p.get("source") != "compact":
             # 데스크톱 앱은 사람 화면 글(systemMessage)을 「Claude Code 알림」으로 접는다(2026-12-01 실측) → 처음 안내·잊힘 알림
             # 한 줄을 Claude 첫 답 첫머리에 싣게 넘긴다(인사말 지침이 있으면 그 다음 줄 · 사람 화면 글은 그대로 둔다). 둘 다 없으면

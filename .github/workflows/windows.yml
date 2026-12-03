@@ -1,7 +1,8 @@
 # 이슈 추적기 윈도우 시험(2026-12-03). 저장소에 올려야 돈다.
 # 순서: ① python3 이름이 있는지 보여 줌(훅·도구 서버가 python3 로 뜬다)
 #       ② 윈도우 시험(chk_windows · 진짜 윈도우 전용 RealWindows 포함)
-#       ③ 전체 시험(②가 실패해도 돈다 · 맥에서만 뜻이 있는 시험은 시험 안에서 사유를 달아 건너뛴다 · 실패를 숨기지 않는다)
+#       ③ 전체 시험(②가 실패해도 돈다 · 맥에서만 뜻이 있는 시험은 시험 안에서 사유를 달아 건너뛴다 · 실패를 숨기지 않는다 ·
+#         -v 로 시험마다 결과와 건너뛴 까닭을 기록에 남긴다)
 # 도는 때: main 에 올린 것 · PR · 손으로(같은 저장소 PR 이 push 와 pull_request 로 두 번 돌지 않게 push 는 main 만).
 # 문자 코드는 이 컴퓨터 기본값(cp1252) 그대로 둔다. PYTHONUTF8 를 켜면 한글이 깨지는 길을 시험이 못 본다.
 # 시계는 서울 시간대로 둔다: 팀원 컴퓨터와 같고, 시험 하나(CronMath)가 이 컴퓨터 시간대로 날짜를 본다(윈도우에는 time.tzset 이 없다).
@@ -41,4 +42,4 @@ jobs:
         run: python -m unittest discover -s plugins/issue-tracker/checks -p "chk_windows.py" -v
       - name: 전체 시험
         if: always()
-        run: python -m unittest discover -s plugins/issue-tracker/checks -p "chk_*.py"
+        run: python -m unittest discover -s plugins/issue-tracker/checks -p "chk_*.py" -v

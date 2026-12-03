@@ -1827,9 +1827,10 @@ class MindshareRoute(Base):
             json.dump(MS_HOOK, fh)
         self.assertNotIn("schedule_note", self.nudge(local, {"tool_name": "Bash", "tool_input": {"command": 'aside "팀장 DM 예약 걸어줘"'}}))
 
-    @support.posix_only("안내에 적힌 명령을 /bin/sh 로 그대로 돌려 본다(윈도우 셸 꼴은 chk_windows LaunchCommands)")
     def test_the_nudged_command_runs_as_written_and_makes_the_row(self):
-        """일깨움에 적힌 명령을 자리표만 채워 그대로 돌리면 예약 칸에 줄이 생긴다(Claude 가 옮겨 적는 그대로)."""
+        """일깨움에 적힌 명령을 자리표만 채워 그대로 돌리면 예약 칸에 줄이 생긴다(Claude 가 옮겨 적는 그대로).
+        윈도우: 일깨움은 Bash 도구(= Git Bash)에만 나온다(PowerShell 은 타이머만 봄). /bin/sh 가 없어 같은 따옴표 규칙(shlex · 작은따옴표
+        안은 글자 그대로)으로 낱말을 갈라 바로 돌린다 — 역슬래시 든 윈도우 경로가 따옴표를 거쳐 그대로 넘어가는지 본다(재검증 2회차 발견 2)."""
         import re
         import shlex
         ms = ms_folder(self.tmp)
@@ -1839,9 +1840,15 @@ class MindshareRoute(Base):
                .replace("<어떤 길>", "Slack 나중에 예약(aside)").replace("<이슈 번호>", "AB-3"))
         self.assertNotIn("<", cmd)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
-        env.update({"ISSUE_TRACKER_NOW": T0.isoformat(), "PATH": os.path.dirname(PY) + ":/usr/bin:/bin"})
-        p = subprocess.run(["/bin/sh", "-c", cmd.replace("python3 ", shlex.quote(PY) + " ", 1)], cwd=ms, env=env,
-                           capture_output=True, text=True, encoding="utf-8", timeout=30)
+        env["ISSUE_TRACKER_NOW"] = T0.isoformat()
+        cmd = cmd.replace("python3 ", shlex.quote(PY) + " ", 1)
+        if support.ON_WINDOWS:
+            argv = shlex.split(cmd)
+            self.assertEqual(argv[argv.index("--data") + 1], self.data)          # 경로가 따옴표를 거쳐 그대로
+        else:
+            env["PATH"] = os.path.dirname(PY) + ":/usr/bin:/bin"
+            argv = ["/bin/sh", "-c", cmd]
+        p = subprocess.run(argv, cwd=ms, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         r = rows(self.data, T0)
         self.assertEqual([(x["kind"], x["state"], x["title"], x["issue"], x["proj"]) for x in r],
@@ -2118,6 +2125,21 @@ class LegacyEndsFold(Base):
         self.assertEqual(got["[옛타이머]울리기 전에 멈춤"], ("끝남", False, False))
         self.assertEqual(got["[새타이머]울림"], ("끝남", False, True))
         self.assertEqual(got["[옛타이머]취소 적음"], ("끝남", False, True))     # Claude 가 결과를 적은 것은 종류와 상관없이 접는다
+
+    def test_a_result_written_by_this_version_on_a_live_session_schedule_stays_open(self):
+        """지금 판의 결과 적기(note)는 세션 예약·타이머의 끝이 확실한지 모른다(지우지 않고 「취소」만 적을 수 있다). 0.7.0 은 그 줄을
+        펼친 「끝남 · 취소」로 두었다. 앞 판 기록을 다시 가리는 길(_gone_sure)이 이 줄까지 접어 다음 턴 끝까지 「끝난 예약」 아래로
+        숨겼다(재검증 2회차 발견 7) → 지금 판은 접을지(gone_sure)를 함께 적어 앞 판 기록과 가른다."""
+        s = S()
+        create(self.data, "aaaa1111", "[살아있음] 반복 예약", "*/30 * * * *", pid=0)
+        key = next(k for k, it in s.load(self.data)["items"].items() if it.get("nid") == "aaaa1111")
+        s.note(self.data, {"id": key, "result": "cancelled"}, env={}, at=T0)
+        self.assertEqual(self.fold_of()["[살아있음] 반복 예약"], ("끝남", False, False))
+        timer = "timer:%s:t9" % self.SESS
+        self.put(timer, {"kind": "timer", "nid": "t9", "tool": "Bash", "sess": self.SESS, "title": "[지금타이머]", "secs": 180.0,
+                         "created": s.iso(T0), "fire_at": s.iso(T0 + dt.timedelta(minutes=3)), "touched": s.iso(T0)})
+        s.note(self.data, {"id": timer, "result": "sent"}, env={}, at=T0)
+        self.assertEqual(self.fold_of()["[지금타이머]"], ("끝남", False, False))
 
 
 class TimerSessionClosed(Base):
