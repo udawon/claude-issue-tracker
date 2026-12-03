@@ -1687,15 +1687,20 @@ class OutsideFileInstruction(Base):
                              env={}, at=T0, pid=0) or ""
 
     def test_the_measured_mindshare_shapes_read_the_instruction_file(self):
+        """윈도우: 셸 글에 경로를 따옴표 없이 적으면 셸이 역슬래시를 지운다(C:\\Users → C:Users · 훅도 같은 규칙으로 읽는다).
+        그래서 맥에서 잰 꼴에는 Git Bash 가 그대로 두는 C:/ 꼴 경로를 넣고, 역슬래시 경로는 작은따옴표로 감싼 꼴을 따로 본다
+        (2026-12-03 진짜 윈도우 자동 시험 빨강: 맨 역슬래시 경로를 넣은 시험 꼴이 셸로도 안 도는 명령이었다)."""
         self.put("x-schedule-instr.txt", INSTR)
+        sd = self.sdir.replace(os.sep, "/")                      # 맥은 그대로 · 윈도우는 C:/Users/… (Git Bash 가 읽는 꼴)
         shapes = [  # 11/30 실제 예약 꼴(뒤에 python -c · tail) · 11/3 첫 시도 꼴(< /dev/null · 로그에 rc 덧붙임) · ${S} · $(< 파일)
             ('S=%s; aside "$(cat $S/x-schedule-instr.txt)" > $S/x-schedule.log 2>&1; echo "rc=$?"; '
-             '/usr/bin/python3 -I -c "\nimport json\nprint(1)\n"; tail -25 $S/x-schedule.log') % self.sdir,
-            'S=%s; aside "$(cat $S/x-schedule-instr.txt)" < /dev/null > $S/a.log 2>&1; echo "rc $?" >> $S/a.log' % self.sdir,
-            'S=%s; aside --session 7a7a "$(cat ${S}/x-schedule-instr.txt)" 2>&1 | tail -40' % self.sdir,
-            'aside "$(< %s/x-schedule-instr.txt)"' % self.sdir,
-            'export S=%s; aside "$(cat $S/x-schedule-instr.txt)"' % self.sdir,
-            'aside "다음 지시를 따르세요: $(cat %s/x-schedule-instr.txt)"' % self.sdir]   # 인자 안 앞글 뒤
+             '/usr/bin/python3 -I -c "\nimport json\nprint(1)\n"; tail -25 $S/x-schedule.log') % sd,
+            'S=%s; aside "$(cat $S/x-schedule-instr.txt)" < /dev/null > $S/a.log 2>&1; echo "rc $?" >> $S/a.log' % sd,
+            'S=%s; aside --session 7a7a "$(cat ${S}/x-schedule-instr.txt)" 2>&1 | tail -40' % sd,
+            'aside "$(< %s/x-schedule-instr.txt)"' % sd,
+            'export S=%s; aside "$(cat $S/x-schedule-instr.txt)"' % sd,
+            'aside "다음 지시를 따르세요: $(cat %s/x-schedule-instr.txt)"' % sd,   # 인자 안 앞글 뒤
+            "S='%s'; aside \"$(cat $S/x-schedule-instr.txt)\"" % self.sdir]     # 이 컴퓨터 경로 그대로(윈도우는 역슬래시) · 작은따옴표
         for cmd in shapes:
             self.assertIn("schedule_note", self.nudge(cmd), cmd)
         self.assertIn("schedule_note", self.nudge('aside "$(cat scratch/x-schedule-instr.txt)"', cwd=self.tmp))   # 상대 경로 = 그 세션 폴더
@@ -1751,7 +1756,7 @@ class OutsideFileInstruction(Base):
         self.assertFalse(s.outside_cmd('aside "$(cat i.txt)"', cwd=None, read=spy))     # 폴더를 모르면 상대 경로는 안 읽음
         self.assertFalse(s.outside_cmd('cat /w/s/i.txt; ls', cwd="/w", read=spy))
         self.assertTrue(s.outside_cmd('aside "$(cat i.txt)"', cwd="/w/s", read=spy))
-        self.assertEqual(asked, ["/w/s/i.txt", "/w/s/i.txt"])
+        self.assertEqual(asked, [os.path.normpath("/w/s/i.txt")] * 2)     # 읽기 전에 이 컴퓨터 꼴로 다듬는다(윈도우: \\w\\s\\i.txt)
 
 
 class OutsideWrappers(Base):

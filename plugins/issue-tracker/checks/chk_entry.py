@@ -325,7 +325,7 @@ class HooksNeverBlock(unittest.TestCase):
         res = [json.loads(l)["result"] for l in srv.stdout.splitlines()]
         self.assertEqual([r["isError"] for r in res], [False, False, False], res)
         self.assertNotIn("KeyError", srv.stdout)
-        v = cli(["view"], self.data, cwd="/tmp")
+        v = cli(["view"], self.data, cwd=tempfile.gettempdir())             # 이슈와 상관없는 폴더(윈도우에는 /tmp 가 없다 · WinError 267)
         self.assertEqual(v.returncode, 0, v.stderr)
         self.assertNotIn("Traceback", v.stderr)
         self.assertIn("진짜 이슈", v.stdout)

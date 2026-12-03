@@ -953,9 +953,20 @@ class AllowNoticeOnce(unittest.TestCase):
         self.assertNotIn("명령줄", self.start("s2", CLAUDE_CODE_ENTRYPOINT="cli"))
 
     def test_when_the_mark_cannot_be_written_the_notice_is_said_every_time(self):
-        """표시를 못 남기면(기록 자리가 파일이라 못 씀) 말을 아끼지 않고 매번 낸다 — 못 알리는 쪽보다 되풀이하는 쪽(재검증 2회차 X07)."""
+        """표시를 못 남기면(기록 자리가 파일이라 못 씀) 말을 아끼지 않고 매번 낸다 — 못 알리는 쪽보다 되풀이하는 쪽(재검증 2회차 X07).
+        맥은 「경로 중간이 파일」을 NotADirectoryError(깨진 기록 길)로, 윈도우는 FileNotFoundError(처음 세션 길)로 알린다
+        (2026-12-03 진짜 윈도우 자동 시험 빨강) — 두 길 모두 말해야 한다."""
         with open(self.data, "w", encoding="utf-8") as fh:
             fh.write("폴더가 아니라 파일")
+        self.says_every_time()
+
+    def test_when_the_first_session_cannot_write_the_hook_still_speaks(self):
+        """처음 세션에 기록 파일을 만들어 두는 쓰기가 실패해도(잠금 파일 자리에 폴더) 세션 시작 글이 통째로 사라지지 않는다.
+        플랫폼과 상관없이 같은 길(기록 파일 없음 → 처음 세션 쓰기)을 탄다 — 윈도우 자동 시험 빨강의 원인을 맥에서도 본다."""
+        os.makedirs(os.path.join(self.data, ".lock"))
+        self.says_every_time()
+
+    def says_every_time(self):
         for sid in ("s1", "s2"):
             self.assertIn("명령줄을 읽지 못해", self.start(sid))
         for _ in range(2):

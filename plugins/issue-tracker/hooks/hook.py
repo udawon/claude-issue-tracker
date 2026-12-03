@@ -340,13 +340,16 @@ def main():
                 pass
             rest.append(ic.broken_text(where, moved=where != store.path))
         elif not os.path.exists(store.path) or (not snap["issues"] and not snap.get("skipped") and not snap.get("welcomed")):
-            with store.tx() as db:        # 처음 세션에 파일을 만들어 둔다(터미널 명령이 같은 자리를 찾게). 그 뒤로는 읽기만
-                if not db["issues"] and not db.get("welcomed"):
-                    db["welcomed"] = ic.iso(at)
-                    db["auto_told"] = db.get("auto_told") or ic.iso(at)   # 처음 안내가 「알아서 만듭니다」를 이미 말한다
-                    rest.append(ic.WELCOME)
-                    welcomed = True
-                snap = json.loads(json.dumps(db))
+            try:                          # 못 쓰면(기록 자리를 못 씀) 이 한 가지만 건너뛰고 나머지 알림은 낸다(다른 쓰기 자리와 같게)
+                with store.tx() as db:    # 처음 세션에 파일을 만들어 둔다(터미널 명령이 같은 자리를 찾게). 그 뒤로는 읽기만
+                    if not db["issues"] and not db.get("welcomed"):
+                        db["welcomed"] = ic.iso(at)
+                        db["auto_told"] = db.get("auto_told") or ic.iso(at)   # 처음 안내가 「알아서 만듭니다」를 이미 말한다
+                        rest.append(ic.WELCOME)
+                        welcomed = True
+                    snap = json.loads(json.dumps(db))
+            except Exception:  # noqa: BLE001 — 윈도우는 「경로 중간이 파일」을 파일 없음으로 알려 이 길로 온다(2026-12-03 윈도우 자동 시험)
+                pass
         if p.get("source") != "compact":  # 대화 중 요약(compact) 때는 알림을 되풀이하지 않는다
             if not welcomed:
                 try:
