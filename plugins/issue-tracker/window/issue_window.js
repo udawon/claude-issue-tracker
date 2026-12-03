@@ -31,6 +31,9 @@
 //     판단은 「⟦창 판단⟧」 덩어리(makeCore) 한곳에 있고 전체 시험(tests/test_issue_window_js.py)이 그 덩어리를 그대로 부른다
 //   · 프로젝트 탭: 화면이 {type:'pin', key} 를 보내면 issue_window_feed.py --set-pin 으로 고정·풀기(플러그인 feed.set_pin)
 //     → 곧바로 새로 읽는다. 새로 읽는 중에 누르면 끝난 뒤 이어서 한다(파이썬을 겹쳐 띄우지 않게)
+//   · 탭 끄기(2026-12-03 ISS-2026-12-03-tracker-tab-hide): 화면이 {type:'close', key, force} 를 보내면 자료 입구 --close-tab 에
+//     묻는다(답 = 표준 출력 한 줄 {closed, open}) → PMCC.afterClose 로 돌려준다. 껐으면 곧바로 새로 읽고, 열린 이슈가 남아 끄지 않았으면
+//     읽지 않는다(화면이 한 줄로 묻고 「끄기」면 force 로 다시 보낸다). 새로 읽는 중에 누르면 끝난 뒤 이어서 한다
 //   · 누르면 복사: 화면이 보낸 이슈 번호를 맥 클립보드에 넣는다
 //   · 두 번째로 띄우려 하면(issue_window_launch.py) 알림 'kr.pmcc.issue-window.show' 를 받아 이 창을 앞으로 꺼낸다
 //   · <상태 폴더>/issue_window.pid 에 자기 번호를 적고, 닫힐 때 지운다(자기 번호일 때만)
@@ -95,9 +98,11 @@ function parseArgs(argv) {
 // (osascript · 화면 없이 돈다)로 그대로 불러 시험한다 — 표시를 지우거나 이 사이에 맥 창 다리를 넣지 마라.
 //   io.runFeed(지난 지문) → {fixture: 글|null} | {launchError: 글} | {timedOut: true} | {code: 수, err: 글, out: 글}
 //   io.setPin(열쇠|null) → 참/거짓 · io.push(자료 글) · io.page(화면에서 돌릴 JS 글) · io.log(글) · io.tlog(글)
+//   io.closeTab(열쇠, 참/거짓) → {ok, closed, open(수|null)} | null(실패) — 없는 다리(PMCC 옛 판)면 탭 끄기는 늘 실패로 답한다
 function makeCore(io, opt) {
   var S = { lastSig: '', lastBody: '', want: null, busy: false, ready: false, closing: false,
-            fails: 0, skip: 0, pendingPin: undefined, pageErr: '', missing: 0, gone: false };   // pendingPin: undefined 없음 · null 풀기 · 글자 열쇠
+            fails: 0, skip: 0, pendingPin: undefined, pageErr: '', missing: 0, gone: false,     // pendingPin: undefined 없음 · null 풀기 · 글자 열쇠
+            pendingClose: null };                                                           // pendingClose: null 없음 · {key, force}
   var READ_FAIL = '이슈를 읽지 못했습니다. 잠시 뒤 다시 읽습니다(자세한 내용은 기록 파일 issue_window.log).';
   var READ_FAIL_SHORT = '이슈를 못 읽음 · 다시 시도 중';
   var DRAW_FAIL = '새 이슈 자료를 화면에 그리지 못했습니다. 다음 차례에 같은 자료로 다시 그립니다(자세한 내용은 기록 파일 issue_window.log).';
@@ -154,6 +159,20 @@ function makeCore(io, opt) {
     S.busy = true;
     try { read(); } catch (e) { io.log('새로 읽기 오류: ' + e); } finally { S.busy = false; }
     if (S.pendingPin !== undefined) applyPin();      // 읽는 중에 누른 고정은 끝난 뒤 이어서(파이썬을 겹쳐 띄우지 않게)
+    if (S.pendingClose) applyClose();                // 탭 끄기도 같다
+  }
+  // 프로젝트 탭 끄기 — 자료 입구 --close-tab(io.closeTab) → 결과를 화면에(PMCC.afterClose) → 껐으면 곧바로 새로 읽는다
+  function applyClose() {
+    if (!S.pendingClose || S.busy || S.closing || !S.ready) return;
+    var c = S.pendingClose, r = null;
+    S.pendingClose = null;
+    S.busy = true;
+    try { r = io.closeTab ? io.closeTab(c.key, c.force) : null; } catch (e) { io.log('탭 끄기 오류: ' + e); r = null; } finally { S.busy = false; }
+    var ok = !!(r && r.ok), closed = ok && !!r.closed;
+    var open = ok && typeof r.open === 'number' && isFinite(r.open) ? r.open : null;
+    io.page('PMCC.afterClose(' + JSON.stringify({ ok: ok, key: c.key, closed: closed, open: open }) + ')');
+    io.tlog('close ' + (!ok ? 'fail' : closed ? 'done' : 'ask open=' + open) + ' ' + c.key);
+    if (closed) { S.skip = 0; refresh(); }           // 끈 탭이 빠진 자료를 곧바로 읽는다
   }
   // 프로젝트 탭 고정·풀기 — 플러그인 feed.set_pin 그대로(io.setPin) → 곧바로 새로 읽는다
   function applyPin() {
@@ -177,6 +196,12 @@ function makeCore(io, opt) {
       S.pendingPin = (typeof key === 'string' && key) ? key : null;
       io.tlog('pin-request ' + (S.pendingPin || 'auto'));
       applyPin();                                    // 새로 읽는 중이면 그 끝(refresh)에서 이어서 한다
+    },
+    requestClose: function (key, force) {
+      if (typeof key !== 'string' || !key) return;
+      S.pendingClose = { key: key, force: !!force };
+      io.tlog('close-request ' + key + (force ? ' force' : ''));
+      applyClose();                                  // 새로 읽는 중이면 그 끝(refresh)에서 이어서 한다
     },
     drawn: function (sig) {
       io.tlog('drawn ' + sig);
@@ -364,11 +389,43 @@ function run(argv) {
     return true;
   }
 
+  // ── 프로젝트 탭 끄기 ── 자료 입구 --close-tab(플러그인 feed.close_tab · 따로 띄운 파이썬 -I -B) → 답 = 표준 출력 한 줄 JSON
+  //   열린 이슈를 세느라 대상(GitHub 은 gh)을 한 번 읽으므로 고정보다 길게(25초) 기다린다
+  function closeTabTask(key, force) {
+    if (OLD_TREE) { log('옛 자료 입구라 탭을 끌 수 없음'); return null; }
+    var args = ['-I', '-B', TREE, '--close-tab', key, '--state', STATE];
+    if (DATA) args.push('--data', DATA);
+    var today = env('PMCC_IW_TODAY');
+    if (today) args.push('--today', today);
+    if (force) args.push('--force');
+    var t = $.NSTask.alloc.init;
+    t.launchPath = PY;
+    t.arguments = $(args);
+    var op = $.NSPipe.pipe, ep = $.NSPipe.pipe;
+    t.standardOutput = op;
+    t.standardError = ep;
+    try { t.launch; } catch (e) { log('탭 끄기 프로그램을 못 띄움: ' + e); return null; }
+    var deadline = $.NSDate.dateWithTimeIntervalSinceNow(25);
+    var rl = $.NSRunLoop.currentRunLoop;
+    while (t.running && Number($.NSDate.date.compare(deadline)) < 0) {
+      rl.runModeBeforeDate($.NSDefaultRunLoopMode, $.NSDate.dateWithTimeIntervalSinceNow(0.05));
+    }
+    if (t.running) { t.terminate; log('탭 끄기가 25초 안에 안 끝나 끊음'); return null; }
+    var out = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(op.fileHandleForReading.readDataToEndOfFile, $.NSUTF8StringEncoding)) || '';
+    if (t.terminationStatus !== 0) {
+      var et = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(ep.fileHandleForReading.readDataToEndOfFile, $.NSUTF8StringEncoding)) || '';
+      log('탭 끄기 실패 rc=' + t.terminationStatus + ' ' + et.slice(-300));
+      return null;
+    }
+    try { var j = JSON.parse(out); return { ok: true, closed: !!j.closed, open: j.open }; }
+    catch (e) { log('탭 끄기 답을 못 읽음: ' + out.slice(0, 200)); return null; }
+  }
+
   // 판단(언제 읽나 · 그리나 · 실패하면 · 고정 뒤) — 위 「⟦창 판단⟧」 덩어리. 여기서는 맥 창 다리만 꽂는다
   var FIXTURE_MODE = !!env('PMCC_IW_DATA_FILE');        // 과거 자료를 보이는 점검 때는 입구를 보지 않는다
   function feedExists() { return FIXTURE_MODE || fileExists(TREE); }
   function closeGone() { tlog('close gone'); panel.performClose($.nil); }
-  var core = makeCore({ runFeed: runFeed, setPin: setPinTask, push: pushData, page: evalJS, log: log, tlog: tlog,
+  var core = makeCore({ runFeed: runFeed, setPin: setPinTask, closeTab: closeTabTask, push: pushData, page: evalJS, log: log, tlog: tlog,
                         feedExists: feedExists, closeGone: closeGone }, { skipMax: SKIP_MAX });
   // 끄는 동안에는 새로 읽기를 쉰다 — runFeed 는 파이썬이 끝날 때까지 기본 모드로 이벤트를 돌리며 기다리는데, 끄는 중(추적 모드)에
   // 그러면 그동안 끌기가 멈칫한다. 쉰 차례는 다음 차례(최대 10초 뒤)에 읽는다
@@ -444,6 +501,8 @@ function run(argv) {
       tlog('copy ' + (ok ? 'ok' : 'fail') + ' ' + o.text + (name ? ' pasteboard=' + name : ''));
     } else if (o.type === 'pin') {
       core.requestPin(o.key);                        // 새로 읽는 중이면 그 끝(refresh)에서 이어서 한다
+    } else if (o.type === 'close') {
+      core.requestClose(o.key, !!o.force);           // 탭 끄기 · 새로 읽는 중이면 그 끝(refresh)에서 이어서 한다
     } else if (o.type === 'error') {
       core.pageError(o.msg, !!o.draw);               // 그리기 실패면 띠 + 다음 차례에 같은 자료로 다시
     } else if (o.type === 'drawn') {

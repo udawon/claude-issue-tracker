@@ -71,12 +71,14 @@ DOCS = {"a1": doc("aaaa000000000001"), "a1_resig": doc("aaaa000000000002"),
 
 DRIVER = r'''
 var DOCS = __DOCS__;
-function harness(script, pinOk) {
+function harness(script, pinOk, closeAns) {
   var h = {calls: [], logs: [], tlogs: [], pages: [], pushes: []};
-  var queue = script.slice();
+  var queue = script.slice(), answers = (closeAns || []).slice();
   var io = {
     runFeed: function (sig) { h.calls.push('runFeed:' + sig); var r = queue.shift(); if (typeof r === 'function') r = r(h.core); return r || {code: 0, out: ''}; },
     setPin: function (key) { h.calls.push('setPin:' + key); return pinOk !== false; },
+    closeTab: function (key, force) { h.calls.push('closeTab:' + key + ':' + force); var a = answers.shift();
+      if (a === 'throw') throw new Error('지어낸 실패'); return a === undefined ? {ok: true, closed: true, open: 0} : a; },
     push: function (t) { h.calls.push('push'); h.pushes.push(t); },
     page: function (js) { h.pages.push(js); },
     log: function (m) { h.logs.push(m); },
@@ -169,6 +171,36 @@ var SC = {
       empty: srcKey(null)
     });
   }
+};
+// 탭 끄기(ISS-2026-12-03-tracker-tab-hide) — 맥 창 다리가 자료 입구에 묻고(io.closeTab) 결과를 화면에 돌려준다(PMCC.afterClose)
+function afterClose(h) { return h.pages.filter(function (p) { return p.indexOf('PMCC.afterClose(') === 0; })
+  .map(function (p) { return JSON.parse(p.slice('PMCC.afterClose('.length, -1)); }); }
+SC.close_then_read = function () {
+  var h = harness([ok(DOCS.a1)], true, [{ok: true, closed: true, open: 0}]);
+  h.core.ready(); h.core.requestClose('k1', false);
+  return done(h, {after: afterClose(h)});
+};
+SC.close_asks_first = function () {
+  var h = harness([ok(DOCS.a1)], true, [{ok: true, closed: false, open: 3}, {ok: true, closed: true, open: null}]);
+  h.core.ready(); h.core.requestClose('k1', false); var asked = h.calls.slice();
+  h.core.requestClose('k1', true);
+  return done(h, {asked: asked, after: afterClose(h)});
+};
+SC.close_fails = function () {
+  var h = harness([ok(DOCS.a1)], true, [null, 'throw', {ok: false}]);
+  h.core.ready(); h.core.requestClose('k1', false); h.core.requestClose('k1', true); h.core.requestClose('k1', false);
+  return done(h, {after: afterClose(h)});
+};
+SC.close_during_read = function () {
+  var h = harness([function (core) { core.requestClose('k2', true); return ok(DOCS.a1); }, ok(DOCS.b)], true, [{ok: true, closed: true, open: null}]);
+  h.core.ready(); h.core.refresh();
+  return done(h, {after: afterClose(h)});
+};
+SC.close_ignored = function () {
+  var h = harness([ok(DOCS.a1)]);
+  h.core.requestClose('k1', false);                                   // 화면이 아직 준비 전
+  h.core.ready(); h.core.requestClose('', false); h.core.requestClose(null, true); h.core.requestClose(7, false);
+  return done(h);
 };
 // 자료 입구 파일이 사라지면(옛 판 설치 폴더가 지워짐) 창이 스스로 닫는다 — 한 번 없음은 참고, 두 차례 연달아면 닫는다
 SC.feed_gone = function () {
@@ -418,6 +450,104 @@ SC.sched_fold_zero = function (a) {        // 연 뒤 → 끝난 줄 0개로 다
 '''
 
 
+# ── 프로젝트 탭 끄기(ISS-2026-12-03-tracker-tab-hide · ⟦탭 칸⟧ 덩어리) — 예약 칸과 같은 작은 가짜 화면 요소로 그대로 돌린다 ──
+# 화면 판단 덩어리의 tabClosable · closeAskText · closeStep 도 여기서 부른다. 가짜에 dataset · classList 만 더한다(예약 칸 가짜는 그대로).
+TAB_DOM_PRELUDE = r"""
+var NATIVE = true, POSTS = [], FLASHES = [];
+function post(o) { POSTS.push(JSON.parse(JSON.stringify(o))); }
+function sv(tag, a) { var e = document.createElementNS('svg', tag); if (a) for (var k in a) if (a[k] != null) e.setAttribute(k, a[k]); return e; }
+Object.defineProperty(FNode.prototype, 'dataset', {get: function () { return this._ds || (this._ds = {}); }});
+Object.defineProperty(FNode.prototype, 'classList', {get: function () { var n = this; return {
+  add: function (c) { if (!n.hasClass(c)) n.className = (n.className ? n.className + ' ' : '') + c; },
+  remove: function (c) { n.className = (' ' + n.className + ' ').split(' ' + c + ' ').join(' ').replace(/^ +| +$/g, ''); },
+  contains: function (c) { return n.hasClass(c); }}; }});
+Sticky.prototype.flash = function (m) { FLASHES.push(m); };
+"""
+
+TAB_DOM_DRIVER = r"""
+function fkey(n, key) { var ev = {type: 'keydown', key: key, target: n, preventDefault: function () {}, stopPropagation: function () {}}, x = n;
+  while (x) { (x.on.keydown || []).forEach(function (f) { f.call(x, ev); }); x = x.parentNode; } }
+function tmeta(items, cur, extra) { var src = {kind: 'plugin_store', key: cur, folder_name: '', pinned: false, following: true};
+  for (var k in (extra || {})) src[k] = extra[k];
+  items.forEach(function (t) { if (t.key === cur && !src.folder_name) src.folder_name = t.name; });
+  return {meta: {source: src, tabs: items.map(function (t) { return {key: t.key, name: t.name, current: t.key === cur}; })}}; }
+function tsticky(T) { var s = new Sticky(); s.T = T; s.mountTabs(new FNode('div')); s.drawTabs(); POSTS.length = 0; FLASHES.length = 0; return s; }
+function xOf(s, key) { return s.tabs.querySelectorAll('.px').filter(function (x) { return x.dataset.close === key; })[0] || null; }
+function tsnap(s) {
+  var row = s.tabs, pa = row.querySelector('.pa');
+  return {hidden: row.hidden, wait: row.hasClass('wait'),
+    auto: pa ? {text: pa.textContent, close: pa.querySelectorAll('.px').length + (pa.dataset.close ? 1 : 0)} : null,
+    tabs: row.querySelectorAll('.ptw').map(function (w) { var x = w.querySelector('.px'), b = w.querySelector('.pt');
+      return {key: w.dataset.key, name: b.querySelector('.nm').textContent, on: w.hasClass('on'), asking: w.hasClass('asking'), tag: b.tagName,
+              x: x ? {tag: x.tagName, type: x.getAttribute('type'), label: x.getAttribute('aria-label'), tip: !!x.title, key: x.dataset.close} : null}; }),
+    ask: {hidden: !!s.ask.hidden, text: s.askText.textContent, label: s.ask.getAttribute('aria-label'), role: s.ask.getAttribute('role'),
+          buttons: s.ask.querySelectorAll('button').map(function (b) { return [b.tagName, b.getAttribute('type'), b.textContent]; }),
+          focus: document.activeElement === s.askNo ? 'cancel' : document.activeElement === s.askGo ? 'go' :
+                 (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.close) ? 'x:' + document.activeElement.dataset.close : null},
+    posts: POSTS.slice(), flashes: FLASHES.slice()};
+}
+var TWO = [{key: 'k1', name: '앱'}, {key: 'k2', name: '다른 곳'}];
+SC.tab_rules = function () {
+  return JSON.stringify({closable: [tabClosable({fixed: false, items: TWO}), tabClosable({fixed: false, items: TWO.slice(0, 1)}),
+                                    tabClosable({fixed: true, items: TWO}), tabClosable(null)],
+    ask: [closeAskText(3), closeAskText(1), closeAskText(null), closeAskText(undefined)],
+    step: [closeStep({ok: true, closed: true}), closeStep({ok: true, closed: false, open: 2}), closeStep({ok: false}), closeStep(null)]});
+};
+SC.tab_row = function () {
+  var o = {};
+  o.two = tsnap(tsticky(tmeta(TWO, 'k1')));
+  o.one = tsnap(tsticky(tmeta(TWO.slice(0, 1), 'k1')));
+  o.fixed = tsnap(tsticky({meta: {source: {kind: 'pmcc_files', folder_name: 'PMCC', fallback: 'error'}, tabs: TWO}}));
+  o.pinned = tsnap(tsticky(tmeta(TWO, 'k2', {pinned: true, following: false})));
+  return JSON.stringify(o);
+};
+SC.tab_close_flow = function () {
+  var o = {}, s = tsticky(tmeta(TWO, 'k1'));
+  xOf(s, 'k2').click(); o.pressed = tsnap(s);
+  s.afterClose({ok: true, key: 'k2', closed: false, open: 3}); o.asked = tsnap(s);
+  s.T = tmeta(TWO, 'k1'); s.drawTabs(); o.redrawn = tsnap(s);                    // 묻는 동안 자동 갱신이 와도 물음은 그대로
+  s.askGo.click(); o.confirmed = tsnap(s);
+  s.afterClose({ok: true, key: 'k2', closed: true, open: null}); o.closed = tsnap(s);
+  s.T = tmeta(TWO.slice(0, 1), 'k1'); s.drawTabs();                              // 끈 탭이 빠진 새 자료
+  o.focus_after = document.activeElement && document.activeElement.hasClass ? (document.activeElement.hasClass('pa') ? 'auto' : document.activeElement.className) : null;
+  return JSON.stringify(o);
+};
+SC.tab_close_blur = function () {     // 진짜 웹 보기: 묻는 줄을 숨기면 그 안 초점은 몸으로 떨어진다(실측 2026-12-03) — 그래도 끈 뒤 「자동」에
+  var o = {}, s = tsticky(tmeta(TWO, 'k1'));
+  xOf(s, 'k2').click(); s.afterClose({ok: true, key: 'k2', closed: false, open: 3});
+  s.askGo.click(); FAKE.active = null;
+  s.afterClose({ok: true, key: 'k2', closed: true, open: null});
+  s.T = tmeta(TWO.slice(0, 1), 'k1'); s.drawTabs();
+  o.focus = document.activeElement === s.tabs.querySelector('.pa') ? 'auto' : String(document.activeElement && document.activeElement.className);
+  var s2 = tsticky(tmeta(TWO, 'k1')); FAKE.active = null;
+  xOf(s2, 'k2').click(); s2.afterClose({ok: false, key: 'k2'}); s2.drawTabs();
+  o.focus_after_fail = document.activeElement === s2.tabs.querySelector('.pa');   // 못 껐으면 초점을 옮기지 않는다
+  return JSON.stringify(o);
+};
+SC.tab_close_quick = function () {
+  var o = {}, s = tsticky(tmeta(TWO, 'k1'));
+  xOf(s, 'k1').click(); s.afterClose({ok: true, key: 'k1', closed: true, open: 0}); o.done = tsnap(s);
+  return JSON.stringify(o);
+};
+SC.tab_cancel = function () {
+  var o = {}, s = tsticky(tmeta(TWO, 'k1'));
+  xOf(s, 'k2').click(); s.afterClose({ok: true, key: 'k2', closed: false, open: 2});
+  s.askNo.click(); o.cancel = tsnap(s);
+  xOf(s, 'k2').click(); s.afterClose({ok: true, key: 'k2', closed: false, open: null}); o.unknown = tsnap(s);
+  fkey(s.askNo, 'Escape'); o.escape = tsnap(s);
+  xOf(s, 'k2').click(); s.afterClose({ok: true, key: 'k2', closed: false, open: 2});
+  s.T = tmeta(TWO.slice(0, 1), 'k1'); s.drawTabs(); o.gone = tsnap(s);           // 묻던 탭이 다른 길로 사라짐 → 물음도 닫힘
+  return JSON.stringify(o);
+};
+SC.tab_fail = function () {
+  var o = {}, s = tsticky(tmeta(TWO, 'k1'));
+  xOf(s, 'k2').click(); s.afterClose({ok: false, key: 'k2'}); o.fail = tsnap(s);
+  NATIVE = null; xOf(s, 'k2').click(); o.no_native = tsnap(s); NATIVE = true;
+  return JSON.stringify(o);
+};
+"""
+
+
 @unittest.skipUnless(os.path.exists(OSASCRIPT), "맥 기본 JavaScript(osascript)가 없는 기계")
 class _JS(unittest.TestCase):
     @classmethod
@@ -427,12 +557,14 @@ class _JS(unittest.TestCase):
         page = cut(HTML_FILE, "⟦화면 판단 시작⟧", "⟦화면 판단 끝⟧")
         lay = cut(HTML_FILE, "⟦배치 판단 시작⟧", "⟦배치 판단 끝⟧")
         sched = cut(HTML_FILE, "⟦예약 칸 시작⟧", "⟦예약 칸 끝⟧")
-        cls.core_src, cls.page_src, cls.layout_src, cls.sched_src = core, page, lay, sched
+        tabs = cut(HTML_FILE, "⟦탭 칸 시작⟧", "⟦탭 칸 끝⟧")
+        cls.core_src, cls.page_src, cls.layout_src, cls.sched_src, cls.tabs_src = core, page, lay, sched, tabs
         cls.prog = os.path.join(cls.tmp, "driver.js")
         with open(cls.prog, "w", encoding="utf-8") as fh:
             fh.write(core + "\n" + page + "\n" + LAYOUT_PRELUDE + "\n" + lay + "\n" +
                      DRIVER.replace("__DOCS__", json.dumps(DOCS, ensure_ascii=False)) + "\n" + FRAME_DRIVER + "\n" +
-                     LAYOUT_DRIVER + "\n" + SCHED_DRIVER + "\n" + SCHED_DOM_PRELUDE + "\n" + sched + "\n" + SCHED_DOM_DRIVER)
+                     LAYOUT_DRIVER + "\n" + SCHED_DRIVER + "\n" + SCHED_DOM_PRELUDE + "\n" + sched + "\n" + SCHED_DOM_DRIVER +
+                     "\n" + TAB_DOM_PRELUDE + "\n" + tabs + "\n" + TAB_DOM_DRIVER)
 
     @classmethod
     def tearDownClass(cls):
@@ -831,6 +963,126 @@ class ScheduleEndedFold(_JS):
         self.assertGreater(self.sched_src.count("skEnd"), 0)
         self.assertEqual(src.count("skEnd"), self.sched_src.count("skEnd"))
         self.assertIn("this.mountSched(w);", src)                             # 창을 만들 때 한 번(새로 켜면 닫힘에서 시작)
+
+
+
+class TabCloseBridge(_JS):
+    """맥 창 다리(⟦창 판단⟧ makeCore): 화면이 {type:'close', key, force} 를 보내면 자료 입구(feed.py --close-tab)에 묻고 결과를
+    PMCC.afterClose 로 돌려준다. 껐으면 곧바로 새로 읽고, 물어야 하면(열린 이슈가 남음) 읽지 않는다. 읽는 중에 누르면 끝난 뒤 이어서."""
+
+    def test_closed_then_reads_right_away(self):
+        o = self.js("close_then_read")
+        self.assertEqual(o["calls"], ["closeTab:k1:false", "runFeed:", "push"])
+        self.assertEqual(o["after"], [{"ok": True, "key": "k1", "closed": True, "open": 0}])
+        self.assertIn("close done k1", o["tlogs"])
+
+    def test_open_issues_ask_first_and_force_closes(self):
+        o = self.js("close_asks_first")
+        self.assertEqual(o["asked"], ["closeTab:k1:false"])                     # 물을 때는 새로 읽지 않는다
+        self.assertEqual(o["calls"][1:], ["closeTab:k1:true", "runFeed:", "push"])
+        self.assertEqual(o["after"], [{"ok": True, "key": "k1", "closed": False, "open": 3},
+                                      {"ok": True, "key": "k1", "closed": True, "open": None}])
+
+    def test_failures_say_so_and_do_not_read(self):
+        o = self.js("close_fails")
+        self.assertEqual(o["calls"], ["closeTab:k1:false", "closeTab:k1:true", "closeTab:k1:false"])
+        self.assertEqual([a["ok"] for a in o["after"]], [False, False, False])
+        self.assertTrue(any("탭 끄기 오류" in m for m in o["logs"]), o["logs"])
+
+    def test_close_pressed_during_a_read_runs_after_it(self):
+        o = self.js("close_during_read")
+        self.assertEqual(o["calls"], ["runFeed:", "push", "closeTab:k2:true", "runFeed:", "push"])
+
+    def test_bad_keys_and_a_page_not_ready_do_nothing(self):
+        self.assertEqual(self.js("close_ignored")["calls"], [])
+
+    def test_the_mac_bridge_hands_the_close_to_the_feed(self):
+        with open(JS_FILE, encoding="utf-8") as fh:
+            js = fh.read()
+        self.assertIn("o.type === 'close'", js)
+        self.assertIn("core.requestClose(o.key, !!o.force)", js)
+        self.assertIn("'--close-tab', key", js)
+        self.assertIn("'--force'", js)
+        self.assertIn("closeTab: closeTabTask", js)
+        with open(HTML_FILE, encoding="utf-8") as fh:
+            self.assertIn("afterClose:function(r){W.afterClose(r);}", fh.read())
+
+
+class TabCloseRow(_JS):
+    """⟦탭 칸⟧: 프로젝트 탭마다 끄는 단추(×) · 「자동」은 없음 · 탭이 하나뿐이거나 PMCC 만 보일 때는 없음 ·
+    열린 이슈가 남은 탭은 그 자리 한 줄로 묻고(「열린 이슈 N개가 창에서 안 보이게 됩니다」 · 끄기 · 취소) · 취소·Esc 는 아무것도 안 함."""
+
+    def test_rules(self):
+        o = self.js("tab_rules")
+        self.assertEqual(o["closable"], [True, False, False, False])
+        self.assertEqual(o["ask"], ["열린 이슈 3개가 창에서 안 보이게 됩니다", "열린 이슈 1개가 창에서 안 보이게 됩니다",
+                                    "열린 이슈가 창에서 안 보이게 될 수 있습니다", "열린 이슈가 창에서 안 보이게 될 수 있습니다"])
+        self.assertEqual(o["step"], ["done", "ask", "fail", "fail"])
+
+    def test_every_project_tab_has_a_close_button_but_auto_does_not(self):
+        o = self.js("tab_row")
+        two = o["two"]
+        self.assertEqual(two["auto"], {"text": "자동", "close": 0})
+        self.assertEqual([(t["key"], t["name"], t["on"]) for t in two["tabs"]], [("k1", "앱", True), ("k2", "다른 곳", False)])
+        for t in two["tabs"]:
+            self.assertEqual((t["x"]["tag"], t["x"]["type"], t["x"]["key"]), ("BUTTON", "button", t["key"]))   # 키보드로 누르는 단추
+            self.assertEqual(t["x"]["label"], t["name"] + " 탭 끄기")
+            self.assertTrue(t["x"]["tip"])
+        self.assertTrue(o["pinned"]["tabs"][1]["x"])                         # 고정한 탭도 끌 수 있다(끄면 자동으로)
+        self.assertEqual([t["x"] for t in o["one"]["tabs"]], [None])         # 하나뿐이면 끌 것이 없다(끄면 같은 곳이 다시 보임)
+        self.assertEqual([t["x"] for t in o["fixed"]["tabs"]], [None])
+        self.assertIsNone(o["fixed"]["auto"])
+        self.assertTrue(two["ask"]["hidden"])
+
+    def test_a_tab_with_open_issues_asks_in_one_line_then_closes(self):
+        o = self.js("tab_close_flow")
+        self.assertEqual(o["pressed"]["posts"], [{"type": "close", "key": "k2", "force": False}])
+        self.assertTrue(o["pressed"]["wait"])
+        a = o["asked"]
+        self.assertFalse(a["ask"]["hidden"])
+        self.assertFalse(a["wait"])
+        self.assertEqual(a["ask"]["text"], "열린 이슈 3개가 창에서 안 보이게 됩니다")
+        self.assertEqual(a["ask"]["buttons"], [["BUTTON", "button", "끄기"], ["BUTTON", "button", "취소"]])
+        self.assertEqual(a["ask"]["focus"], "cancel")                         # 안전한 쪽에 초점
+        self.assertIn("다른 곳", a["ask"]["label"])
+        self.assertEqual([t["asking"] for t in a["tabs"]], [False, True])        # 어느 탭을 묻는지 그 탭에 표시(글은 PM 문구 그대로)
+        self.assertFalse(o["redrawn"]["ask"]["hidden"])
+        self.assertEqual([t["asking"] for t in o["redrawn"]["tabs"]], [False, True])
+        self.assertEqual(o["confirmed"]["posts"][-1], {"type": "close", "key": "k2", "force": True})
+        self.assertTrue(o["confirmed"]["ask"]["hidden"])
+        self.assertEqual([t["asking"] for t in o["confirmed"]["tabs"]], [False, False])
+        self.assertEqual(o["closed"]["flashes"], ["다른 곳 탭을 껐습니다"])
+        self.assertEqual(o["focus_after"], "auto")      # 키보드로 끈 뒤 초점이 창 몸으로 사라지지 않게 「자동」에
+
+    def test_focus_lands_on_auto_after_closing_even_when_the_line_dropped_it(self):
+        o = self.js("tab_close_blur")
+        self.assertEqual(o["focus"], "auto")
+        self.assertFalse(o["focus_after_fail"])
+
+    def test_no_open_issues_closes_without_asking(self):
+        o = self.js("tab_close_quick")["done"]
+        self.assertEqual(o["posts"], [{"type": "close", "key": "k1", "force": False}])
+        self.assertTrue(o["ask"]["hidden"])
+        self.assertEqual(o["flashes"], ["앱 탭을 껐습니다"])
+
+    def test_cancel_and_escape_do_nothing_and_give_focus_back(self):
+        o = self.js("tab_cancel")
+        self.assertTrue(o["cancel"]["ask"]["hidden"])
+        self.assertEqual(len(o["cancel"]["posts"]), 1)                        # 처음 물은 것 하나뿐 · 끄라고 보내지 않음
+        self.assertEqual(o["cancel"]["ask"]["focus"], "x:k2")
+        self.assertEqual([t["asking"] for t in o["cancel"]["tabs"]], [False, False])
+        self.assertEqual(o["unknown"]["ask"]["text"], "열린 이슈가 창에서 안 보이게 될 수 있습니다")
+        self.assertTrue(o["escape"]["ask"]["hidden"])
+        self.assertEqual(len(o["escape"]["posts"]), 2)
+        self.assertTrue(o["gone"]["ask"]["hidden"])
+
+    def test_failure_says_so(self):
+        o = self.js("tab_fail")
+        self.assertEqual(o["fail"]["flashes"], ["끄지 못했습니다"])
+        self.assertTrue(o["fail"]["ask"]["hidden"])
+        self.assertFalse(o["fail"]["wait"])
+        self.assertEqual(o["no_native"]["posts"], [{"type": "close", "key": "k2", "force": False}])   # 앞서 보낸 것뿐
+        self.assertEqual(o["no_native"]["flashes"][-1], "끄지 못했습니다")
 
 
 if __name__ == "__main__":

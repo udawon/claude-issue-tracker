@@ -21,6 +21,10 @@
   ps 를 못 돌리면 이 창의 번호 파일(<상태 폴더>/issue_window.pid)로만 본다.
   「떠 있나」와 띄우기는 사용자마다 하나인 잠금 파일(임시 폴더) 안에서 한다 — 두 세션을 거의 같이 열어도 하나만 뜬다.
 떠 있으면: 세션 시작(①)은 아무것도 안 한다(초점을 빼앗지 않게) · 명령(②③)은 앞으로 꺼낸다(PMCC 창과 같은 알림 이름).
+명령(②③)은 그 폴더의 「탭 끔」 표시를 지운다(reopen_here · 2026-12-03 ISS-2026-12-03-tracker-tab-hide · 원님 「해당 프로젝트에서 다시
+  윈도우를 열면 탭에 다시 나타날수있는거 아니야?」). 사람이 그 폴더에서 다시 말을 걸면 입력 훅 신호로도 돌아오지만, 명령 글
+  (/issue-tracker:window)은 입력 훅에서 기계 글(<command- 머리)로 걸러질 수 있어 이 길을 따로 둔다. 세션 시작(①)과 PMCC 켜는 대본(④ ·
+  상태 폴더가 PMCC 것)은 건드리지 않는다.
 맥이 아니면 띄우지 않고 안내 한 줄만 돌려준다(오류로 끝내지 않는다).
 끄는 스위치 ISSUE_TRACKER_WINDOW=0 · false · off · no 는 ①(저절로 띄우기)만 끈다. 명령(②③)은 사람이 청한 것이라 띄운다.
 남기는 것: <기록 자리>/window/(권한 700) 안에 창 상태(번호 · 크기·자리 · 고른 보기 · 고정 탭 · 기록 파일 issue_window.log).
@@ -350,6 +354,17 @@ def window_cmd(data_dir, root, py=None, js=None, tree=None, state=None):
     return cmd + ["--python", py or sys.executable]
 
 
+def reopen_here(data_dir, root):
+    """그 폴더(뿌리)의 「탭 끔」 표시를 지운다 → 지웠으면 True. 이 플러그인 창의 상태 폴더(<기록 자리>/window)만 본다.
+    지우지 못해도 창 켜기는 그대로 한다(False)."""
+    try:
+        import feed
+        import registry
+        return feed.reopen_tab(state_dir(data_dir), registry.folder_key(registry.project_root(str(root))))
+    except Exception:  # noqa: BLE001 — 탭 표시를 못 지워도 창은 띄운다
+        return False
+
+
 def launch(data_dir, root, auto=False, wait=10.0, env=None, platform=None, py=None, tree=None, state=None, _list=None,
            _spawn=None, _show=None, _lock=None, _js=None, _words=None, _check=None):
     """→ (종료 코드, 사람에게 보일 한 줄). auto=True 는 세션 시작(떠 있으면 아무것도 안 함) · False 는 명령(떠 있으면 앞으로).
@@ -364,6 +379,8 @@ def launch(data_dir, root, auto=False, wait=10.0, env=None, platform=None, py=No
     if missing:
         return 1, "이슈 창을 띄우지 못했습니다. 창 파일이 없습니다: %s" % " · ".join(missing)
     root = str(root or os.path.expanduser("~"))
+    if not auto and not tree and data_dir:    # 명령으로 열면 그 폴더의 끈 탭을 되살린다(세션 시작 · PMCC 켜는 대본은 아님)
+        reopen_here(data_dir, root)
     cmd = window_cmd(data_dir, root, py=py, js=js, tree=tree, state=state)
     if _dry(env, "window", cmd):
         return 0, "이슈 창을 띄울 명령을 적었습니다(시험)."

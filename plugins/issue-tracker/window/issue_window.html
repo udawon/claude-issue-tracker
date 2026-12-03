@@ -18,6 +18,10 @@
        그리면 {type:'drawn', sig} · 그리다 실패하면 {type:'error', draw:true} 를 보낸다 — 맥 창은 「그렸음」을 받아야 그 지문을
        적고, 실패면 띠를 띄워 다음 차례에 같은 자료로 다시 그린다(verifier 2026-11-30 깨짐 1)
     ⑤ 창 위 프로젝트 탭(「자동」 + 프로젝트 이름) — 누르면 맥 창에 {type:'pin', key} 를 보낸다(PMCC.afterPin 으로 결과)
+       탭마다 끄는 단추(×)(2026-12-03 원님 「탭은 가리기 말고 끄기로」 · ISS-2026-12-03-tracker-tab-hide) — {type:'close', key, force} →
+       PMCC.afterClose. 열린 이슈가 남은 탭은 탭 줄 바로 아래 한 줄로 묻는다(「열린 이슈 N개가 창에서 안 보이게 됩니다」 · 끄기 · 취소).
+       이슈 기록은 지우지 않고 탭만 닫는다 · 그 프로젝트에서 다시 말을 걸거나 /issue-tracker:window 로 열면 돌아온다 · 「자동」은 못 끔 ·
+       탭이 하나뿐이면 단추 없음(⟦탭 칸⟧ · 판단은 ⟦화면 판단⟧ tabClosable · closeAskText · closeStep)
     ③ 누르면 복사 = 맥 창이 클립보드에 넣는다(PMCC.afterCopy 로 결과를 받는다)
     ④ 창 크기를 따른다(세로로 늘리면 줄이 더 보이고, 넓히면 방사형 고리가 커진다 · 목록 한 줄은 640px 까지) · 끄는 동안은
        다시 그리지 않고 놓은 뒤 한 번(PMCC.live) · 맥 밝게/어둡게 · 움직임 줄이기 설정을 따른다
@@ -35,7 +39,8 @@
        목록: 큰 나무 가운데 잊힌 이슈가 든 것만 — 메인 아래 잊힘 띠 줄 · 같은 상태 형제는 한 줄(누르면 명단) · 잊힘이 든 가지는 열고
        나머지 가지는 「아래 N」으로 닫음. 작은 나무와 잊힘 없는 큰 나무의 목록은 그대로다(잊힌 이슈는 접지 않는다 · 11/30).
        같은 규칙의 파이썬 한 벌(bigtree)을 글 목록(issue_list 보기)이 쓴다 · 두 벌은 checks/chk_bigtree 가 같은 표로 맞대 본다.
-  관측 전용(헌법 §8) — 이슈 상태를 바꾸는 단추는 없다. 누르는 것은 접기·펼치기·복사·보기 바꾸기·볼 프로젝트 고르기뿐이다.
+  관측 전용(헌법 §8) — 이슈 상태를 바꾸는 단추는 없다. 누르는 것은 접기·펼치기·복사·보기 바꾸기·볼 프로젝트 고르기·탭 끄기(창에서 그
+  탭만 닫음 · 이슈는 그대로)뿐이다.
 -->
 <style>
 /* 정본: design-system/pmcc/MASTER.md · docs/tone-canon.md · 이슈 파일 「원님 의도 확정」 1~13
@@ -366,19 +371,35 @@ button{font:inherit;color:inherit}
 .pa:hover{background:var(--fill-h)}
 .pa[aria-pressed="true"]{background:var(--acc-soft);color:var(--rec-ink);font-weight:600}
 .pseg{flex:0 1 auto;min-width:0;display:inline-flex;align-items:center;gap:1px;padding:1px;border-radius:7px;background:var(--fill)}
-.pt{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:4px;flex:0 1 auto;min-width:52px;max-width:132px;height:20px;padding:0 8px;border-radius:6px;font-size:12px;line-height:20px;color:var(--text-2);cursor:pointer;white-space:nowrap;transition:background-color .15s ease}
+/* 탭 한 칸 = .ptw(바탕·눌린 모습) 안에 이름 단추 .pt 와 끄는 단추 .px(탭이 둘 이상일 때만 · 2026-12-03).
+   끄는 단추가 있는 칸(.x)은 그만큼(12px) 넓게 잡아 이름 자리는 전과 같다 · 넘치면 아래 fitTabs 가 「외 N」으로 옮긴다 */
+.ptw{display:inline-flex;align-items:center;flex:0 1 auto;min-width:52px;max-width:132px;height:20px;border-radius:6px;transition:background-color .15s ease}
+.ptw.x{min-width:64px;max-width:144px}
+.ptw:hover{background:var(--fill-h)}
+.ptw.on{flex-shrink:0;min-width:0;background:var(--seg-on);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.pt{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:4px;flex:1 1 auto;min-width:0;height:20px;padding:0 8px;border-radius:6px;font-size:12px;line-height:20px;color:var(--text-2);cursor:pointer;white-space:nowrap}
+.ptw.x .pt{padding-right:2px}
+.ptw.on .pt{color:var(--text);font-weight:600}
 .pt .nm{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .pt .pin{flex:0 0 auto}
-.pt:hover{background:var(--fill-h)}
-.pt[aria-pressed="true"]{flex-shrink:0;min-width:0;background:var(--seg-on);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.12)}
 span.pt{cursor:default}
-span.pt:hover{background:var(--seg-on)}
+.px{all:unset;box-sizing:border-box;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;margin-right:2px;border-radius:4px;color:var(--text-2);cursor:pointer;transition:background-color .15s ease,color .15s ease}
+.px:hover{background:var(--fill-h);color:var(--text)}
+.px .xi{display:block}
+.ptw.asking .px{background:var(--fill-h);color:var(--text)}   /* 아래 한 줄이 묻고 있는 탭 */
+/* 탭 끄기 확인 한 줄 — 열린 이슈가 남은 탭을 끌 때만 · 탭 줄 바로 아래 · 340 폭 한 줄(글이 길면 말줄임 · 풍선에 전부) */
+.pask{flex:0 0 auto;display:flex;align-items:center;gap:6px;min-width:0;padding:4px 8px 4px 12px;border-bottom:1px solid var(--line);background:var(--fill);font-size:11.5px;color:var(--text)}
+.pask[hidden]{display:none}
+.pask .pqt{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pqb{all:unset;box-sizing:border-box;flex:0 0 auto;height:20px;padding:0 9px;border-radius:6px;font-size:12px;line-height:20px;color:var(--text-2);cursor:pointer;white-space:nowrap;transition:background-color .15s ease}
+.pqb:hover{background:var(--fill-h)}
+.pqb.pqgo{background:var(--acc-soft);color:var(--rec-ink);font-weight:600}
 .pmore{position:relative;flex:0 0 auto;display:inline-flex;align-items:center}
 /* 고르기는 가장 긴 선택지 폭을 따라 넓어진다 — 닫힌 모습(「외 N」)만큼으로 묶는다 */
 .pmore select{all:unset;box-sizing:border-box;max-width:68px;height:20px;padding:0 18px 0 8px;border-radius:6px;font-size:12px;line-height:20px;color:var(--text-2);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pmore select:hover{background:var(--fill-h)}
 .pmore .chev{position:absolute;right:5px;top:5px;pointer-events:none}
-.pa:focus-visible,.pt:focus-visible,.pmore select:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
+.pa:focus-visible,.pt:focus-visible,.px:focus-visible,.pqb:focus-visible,.pmore select:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
 
 /* ── 실제 창: 창 틀·그림자·모서리는 맥 창이 그린다 ── */
 .win{width:100%;height:100%;border:0;border-radius:0;box-shadow:none}
@@ -853,7 +874,7 @@ function Sticky(cfg){
   this.lastPlay=0;
   var w=this.root=el('div','win lv-'+this.lv+(this.lv!=='4'?' v6':''));if(cfg.id)w.id=cfg.id;
   /* 제목 막대(신호등 · 「이슈」 · 목록|방사형)는 맥 창이 그린다 — issue_window.js 의 제목 막대 토글 */
-  this.tabs=el('div','ptabs');this.tabs.hidden=true;this.tabs.setAttribute('role','toolbar');this.tabs.setAttribute('aria-label','어느 프로젝트의 이슈를 볼지');w.appendChild(this.tabs);
+  this.mountTabs(w);   /* ⑤ 프로젝트 탭 줄 + 탭 끄기 확인 한 줄(⟦탭 칸⟧) */
   this.tool=el('div','wtool');w.appendChild(this.tool);
   this.strip=el('div','wstrip');this.strip.hidden=true;this.strip.setAttribute('role','group');this.strip.setAttribute('aria-label','잊혀진·잊혀져가는 이슈 수와 자리');w.appendChild(this.strip);   /* 큰 나무 한 단계 보기의 잊힘 띠 */
   this.body=el('div','wbody');this.body.setAttribute('role','region');this.body.setAttribute('aria-label','이슈');w.appendChild(this.body);
@@ -1333,9 +1354,33 @@ function makeSizeGate(shortMs,longMs){var live=false,dirty=false,moved=false;
     due:function(){if(!dirty)return false;dirty=false;return true;},  /* 시계가 울렸을 때 그릴 것이 있나(한 번만 참) */
     isLive:function(){return live;}
   };}
+/* 탭 끄기(2026-12-03 원님 「탭은 가리기 말고 끄기로」 · ISS-2026-12-03-tracker-tab-hide) — 끄는 단추를 둘지 · 묻는 줄 글 · 맥 창 답 읽기.
+   탭이 하나뿐이면(PMCC 만 보일 때도) 단추를 두지 않는다 — 끄면 자동이 창이 처음 본 폴더로 돌아가 같은 탭이 다시 보여 「안 꺼진」 것처럼
+   보인다. 묻는 줄 = 열린 이슈가 남은 탭만(수를 못 셌으면 「…될 수 있습니다」 · 잊힌 일을 조용히 숨기지 않으려고 만든 창이라 묻는다) */
+function tabClosable(L){return !!L&&!L.fixed&&!!L.items&&L.items.length>=2;}
+function closeAskText(n){return typeof n==='number'&&n>0?'열린 이슈 '+n+'개가 창에서 안 보이게 됩니다':'열린 이슈가 창에서 안 보이게 될 수 있습니다';}
+function closeStep(r){return !r||!r.ok?'fail':r.closed?'done':'ask';}
 /* ⟦화면 판단 끝⟧ */
+/* ⟦탭 칸 시작⟧ 프로젝트 탭 줄 그리기 · 고정 · 끄기(2026-12-03). 전체 시험(checks/chk_window_body.py TabCloseRow)이 이 줄부터 아래 끝 표시
+   줄까지 잘라 작은 가짜 화면 요소로 그대로 돌린다 — 쓰는 바깥 이름은 el · sv · chev · tw · post · NATIVE · this.flash 와 ⟦화면 판단⟧ 뿐이다.
+   탭 한 칸 = <span class="ptw"> 안에 이름 단추(.pt · 누르면 고정)와 끄는 단추(.px · 키보드로도 누름). 끄는 단추는 「자동」에는 없고,
+   탭이 둘 이상일 때만 있다(tabClosable). 누르면 맥 창이 자료 입구에 묻는다 → 열린 이슈 0이면 끄고, 남았으면 탭 줄 바로 아래 한 줄로
+   묻는다(closeAskText · 끄기 · 취소 · 초점은 취소 · Esc = 취소). 이슈 기록은 지우지 않는다 · 그 프로젝트에서 다시 말을 걸면 돌아온다 */
 function pinIcon(){var s=sv('svg',{width:10,height:10,viewBox:'0 0 10 10','aria-hidden':'true','class':'pin'});
   s.appendChild(sv('path',{d:'M3.2 1.2h3.6M4 1.4v2.8L2.5 6h5L6 4.2V1.4M5 6v3',fill:'none',stroke:'currentColor','stroke-width':1.2,'stroke-linecap':'round','stroke-linejoin':'round'}));return s;}
+function xIcon(){var s=sv('svg',{width:8,height:8,viewBox:'0 0 8 8','aria-hidden':'true','class':'xi'});
+  s.appendChild(sv('path',{d:'M1.5 1.5l5 5M6.5 1.5l-5 5',fill:'none',stroke:'currentColor','stroke-width':1.3,'stroke-linecap':'round'}));return s;}
+Sticky.prototype.mountTabs=function(w){
+  var self=this,t=this.tabs=el('div','ptabs');t.hidden=true;t.setAttribute('role','toolbar');t.setAttribute('aria-label','어느 프로젝트의 이슈를 볼지');w.appendChild(t);
+  var a=this.ask=el('div','pask');a.hidden=true;a.setAttribute('role','alertdialog');a.setAttribute('aria-describedby','pask-text');
+  var q=this.askText=el('span','pqt');q.setAttribute('id','pask-text');a.appendChild(q);
+  var go=this.askGo=el('button','pqb pqgo','끄기');go.setAttribute('type','button');a.appendChild(go);
+  var no=this.askNo=el('button','pqb','취소');no.setAttribute('type','button');a.appendChild(no);
+  w.appendChild(a);this.asking=null;
+  go.addEventListener('click',function(){var k=self.asking;self.hideAsk(false);if(k)self.closeTab(k.key,k.name,true);});
+  no.addEventListener('click',function(){self.hideAsk(true);});
+  a.addEventListener('keydown',function(e){if(e.key==='Escape'){e.preventDefault();self.hideAsk(true);}});
+};
 Sticky.prototype.tabList=function(){
   var m=(this.T&&this.T.meta)||{},src=m.source;if(!src)return null;
   var name=src.folder_name||(src.pinned?'고정한 곳':'이 폴더');
@@ -1346,30 +1391,40 @@ Sticky.prototype.tabList=function(){
   return {fixed:false,src:src,items:items};
 };
 Sticky.prototype.drawTabs=function(){
-  var row=this.tabs,L=this.tabList();row.textContent='';row.classList.remove('wait');
-  if(!L){row.hidden=true;return;}
-  row.hidden=false;var src=L.src;
+  var self=this,row=this.tabs,L=this.tabList(),fa=this.focusAuto;row.textContent='';row.classList.remove('wait');
+  this.focusAuto=false;                          /* 끈 뒤 첫 그리기 한 번만(남겨 두면 나중 그리기가 초점을 빼앗는다) */
+  if(!L){row.hidden=true;this.hideAsk(false);return;}
+  row.hidden=false;var src=L.src,can=tabClosable(L);
+  /* 묻던 탭이 다른 길로 사라졌으면(그 폴더 탭을 다른 창이 끔 등) 물음도 닫는다 */
+  if(this.asking&&!(can&&L.items.some(function(t){return t.key===self.asking.key;})))this.hideAsk(false);
   if(!L.fixed){var a=el('button','pa','자동');a.type='button';a.dataset.pin='auto';a.setAttribute('aria-pressed',src.pinned?'false':'true');
     a.title=src.pinned?'누르면 고정을 풀고, 마지막으로 말을 건 프로젝트를 다시 따라갑니다':'마지막으로 말을 건 프로젝트의 이슈를 저절로 보여 줍니다';
-    a.setAttribute('aria-label','자동. '+a.title);row.appendChild(a);}
+    a.setAttribute('aria-label','자동. '+a.title);row.appendChild(a);
+    if(fa)a.focus({preventScroll:true});}   /* 끈 뒤: 끈 탭이 빠진 새 줄의 「자동」에 초점 */
   var seg=el('div','pseg');seg.setAttribute('role','group');seg.setAttribute('aria-label','프로젝트');row.appendChild(seg);
   L.items.forEach(function(t){
+    var w=el('span','ptw'+(t.cur?' on':'')+(can?' x':'')+(self.asking&&self.asking.key===t.key?' asking':''));w.dataset.key=t.key;
     var b=el(L.fixed?'span':'button','pt');b.dataset.key=t.key;if(!L.fixed){b.type='button';b.dataset.pin=t.key;}
     b.setAttribute('aria-pressed',t.cur?'true':'false');if(t.cur&&src.pinned)b.appendChild(pinIcon());
     b.appendChild(el('span','nm',t.name));
     b.title=L.fixed?t.name+' 이슈만 보입니다':!t.cur?'누르면 '+t.name+' 이슈로 고정합니다':
       src.pinned?t.name+'에 고정돼 있습니다. 「자동」을 누르면 풀립니다':'지금 보는 프로젝트입니다. 누르면 여기에 고정합니다';
     b.setAttribute('aria-label',t.name+(t.cur?(src.pinned?', 고정됨':', 지금 보는 중'):''));
-    seg.appendChild(b);});
+    w.appendChild(b);
+    if(can){var x=el('button','px');x.setAttribute('type','button');x.dataset.close=t.key;x.setAttribute('aria-label',t.name+' 탭 끄기');
+      x.title='탭 끄기 — 이슈는 그대로 두고 이 탭만 닫습니다. 그 프로젝트에서 다시 말을 걸면 돌아옵니다';
+      x.appendChild(xIcon());x.addEventListener('click',function(){self.closeTab(t.key,t.name,false);});w.appendChild(x);}
+    seg.appendChild(w);});
   this.fitTabs(seg);
 };
-/* 넘치면: 이름은 CSS 가 줄임표로 먼저 줄이고(최소 52px), 그래도 넘치면 오래된 곳(뒤)부터 「외 N」 고르기로 옮긴다 */
+/* 넘치면: 이름은 CSS 가 줄임표로 먼저 줄이고(최소 52px · 끄는 단추가 있으면 64px), 그래도 넘치면 오래된 곳(뒤)부터 「외 N」 고르기로 옮긴다
+   (끄는 단추째 옮긴다 — 「외 N」 안의 프로젝트는 골라서 본 뒤 끈다) */
 Sticky.prototype.fitTabs=function(seg){
   var row=this.tabs;function over(){return row.scrollWidth>row.clientWidth+0.5;}
   if(!over())return;
-  var pills=[].slice.call(seg.querySelectorAll('button.pt')),moved=[],sel=null;
+  var pills=[].slice.call(seg.querySelectorAll('.ptw')),moved=[],sel=null;
   for(var i=pills.length-1;i>=0&&over();i--){
-    var p=pills[i];if(p.getAttribute('aria-pressed')==='true')continue;
+    var p=pills[i];if(p.classList.contains('on'))continue;
     moved.unshift({key:p.dataset.key,name:(p.querySelector('.nm')||p).textContent});p.remove();
     if(!sel){var w=el('span','pmore');sel=document.createElement('select');sel.setAttribute('aria-label','다른 프로젝트 고르기');w.appendChild(sel);w.appendChild(chev('d'));seg.appendChild(w);}
     sel.textContent='';var o0=document.createElement('option');o0.value='';o0.textContent='외 '+moved.length;o0.disabled=true;o0.selected=true;sel.appendChild(o0);
@@ -1379,6 +1434,7 @@ Sticky.prototype.fitTabs=function(seg){
 };
 Sticky.prototype.pin=function(key,name){
   var src=srcOf(this.T)||{};
+  if(this.asking)this.hideAsk(false);
   if(key===null&&!src.pinned){this.flash('지금도 자동으로 따라가고 있습니다',null);return;}
   if(key&&src.pinned&&key===src.key){this.flash(name+'에 이미 고정돼 있습니다',null);return;}
   if(!NATIVE){this.flash('바꾸지 못했습니다',null);return;}
@@ -1388,6 +1444,34 @@ Sticky.prototype.afterPin=function(ok,key){
   var w=this.pinFor||{};this.pinFor=null;this.tabs.classList.remove('wait');
   this.flash(!ok?'바꾸지 못했습니다':key?((w.name||'그 프로젝트')+'에 고정했습니다'):'자동으로 따라갑니다',null);
 };
+/* 끄는 단추 · 묻는 줄의 「끄기」(force) → 맥 창에 {type:'close'} — 결과는 afterClose */
+Sticky.prototype.closeTab=function(key,name,force){
+  if(!key)return;
+  if(!force&&this.asking)this.hideAsk(false);
+  if(!NATIVE){this.flash('끄지 못했습니다',null);return;}
+  this.closeFor={key:key,name:name||''};this.tabs.classList.add('wait');post({type:'close',key:key,force:!!force});
+};
+Sticky.prototype.afterClose=function(r){
+  var w=this.closeFor||{key:r&&r.key,name:''},step=closeStep(r);this.closeFor=null;this.tabs.classList.remove('wait');
+  if(step==='fail'){this.hideAsk(false);this.flash('끄지 못했습니다',null);return;}
+  /* 껐으면 다시 그릴 때 「자동」에 초점 — 묻는 줄을 숨기면 그 안의 초점이 몸으로 떨어져(실측) 키보드로 끈 사람이 자리를 잃는다.
+     마우스로 껐을 때는 :focus-visible 이라 테두리가 안 보인다 */
+  if(step==='done'){this.focusAuto=true;this.hideAsk(false);this.flash((w.name?w.name+' ':'')+'탭을 껐습니다',null);return;}
+  this.showAsk(w.key||(r&&r.key),w.name,r.open);
+};
+Sticky.prototype.showAsk=function(key,name,open){
+  var t=closeAskText(open);this.asking={key:key,name:name||''};this.askText.textContent=t;this.askText.title=t;this.markAsking();
+  this.ask.setAttribute('aria-label',(name?name+' ':'')+'탭을 끌까요?');this.ask.hidden=false;
+  this.askNo.focus({preventScroll:true});        /* 안전한 쪽(취소)에 초점 — Enter 를 그대로 눌러도 아무것도 안 꺼진다 */
+};
+Sticky.prototype.hideAsk=function(back){
+  var k=this.asking;this.asking=null;if(!this.ask)return;this.ask.hidden=true;this.markAsking();
+  if(back&&k){var x=[].slice.call(this.tabs.querySelectorAll('.px')).filter(function(e){return e.dataset.close===k.key;})[0];if(x)x.focus();}
+};
+/* 아래 한 줄이 어느 탭을 묻는지 그 탭에 표시한다(보던 탭이 아닌 탭의 × 를 눌렀을 때 「N개」가 어느 탭 것인지 보이게) */
+Sticky.prototype.markAsking=function(){var k=this.asking&&this.asking.key;
+  [].slice.call(this.tabs.querySelectorAll('.ptw')).forEach(function(w){if(w.dataset.key===k)w.classList.add('asking');else w.classList.remove('asking');});};
+/* ⟦탭 칸 끝⟧ */
 
 /* ───── 실제 창에서 더한 것: 자료 바꿔 끼우기 · 보기 바꾸기 · 주의 줄 ───── */
 Sticky.prototype.drawWarn=function(){
@@ -1497,6 +1581,7 @@ window.PMCC={
   setError:function(msg,short){W.err=msg||null;W.errShort=short||null;W.drawWarn();},
   afterCopy:function(ok,text){var cb=COPY_CB[text];delete COPY_CB[text];if(cb)cb(!!ok);},
   afterPin:function(ok,key){W.afterPin(!!ok,key||null);},
+  afterClose:function(r){W.afterClose(r);},
   setOptions:function(o){if(o&&Object.prototype.hasOwnProperty.call(o,'rm')){RM_FORCE=!!o.rm;document.documentElement.classList.toggle('rm',rmOn());}},
   /* 맥 창이 「끄기 시작」(true)·「놓음」(false)을 알린다(issue_window.js windowWillStartLiveResize·windowDidEndLiveResize) */
   live:function(on){var a=SG.live(on);document.documentElement.classList.toggle('sizing',!!on);clearTimeout(rt);rt=null;if(a==='now')redraw();else if(a==='hold')rt=setTimeout(redraw,SG_LONG);},

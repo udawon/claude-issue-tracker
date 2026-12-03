@@ -3,12 +3,19 @@
   python3 -I -B feed.py [--data <플러그인 자료 폴더>] [--state <창 상태 폴더>] [--root <폴더>]
                         [--codes <무시 · 창 호환>] [--out <파일>] [--if-changed <지문>] [--today YYYY-MM-DD]
   python3 -I -B feed.py --set-pin <폴더 열쇠>|auto --state <창 상태 폴더>     # 창의 탭 고정·풀기(창이 직접 부른다)
+  python3 -I -B feed.py --close-tab <폴더 열쇠> --state <창 상태 폴더> [--data …] [--today …] [--force]   # 창의 탭 끄기
 
 무엇을 보일지 고르는 차례:
   ① 창에서 탭으로 고정한 폴더(<창 상태 폴더>/issue_window_pin.json)
   ② 사람이 마지막으로 말을 건 폴더(<자료 폴더>/follow.json · 플러그인 입력 훅이 남김)
   ③ --root(신호가 아직 없을 때 · 지금 PMCC 창이 주는 값)
 폴더 → 연결 기억(connections.json) → 연결 대상 읽기 → 한 규칙 판정 → 나무 자료.
+탭 끄기(2026-12-03 원님 「탭은 가리기 말고 끄기로」 · ISS-2026-12-03-tracker-tab-hide):
+  끈 표시 = <창 상태 폴더>/issue_window_closed.json {"closed": {열쇠: 끈 시각}} — 창만 쓴다(입력 훅이 쓰는 follow.json 은 안 건드림 ·
+  쓰는 쪽이 하나). follow.json 의 그 폴더 시각(at)이 끈 시각보다 늦으면(그 폴더에서 사람이 다시 말을 검) 다시 보인다.
+  끈 탭은 탭 목록·자동 따라가기에서 빠진다(자동은 다음으로 최근에 말을 건 안 끈 폴더 · 다 껐으면 ③). 고정한 탭을 끄면 고정을 푼다.
+  --close-tab 은 그 탭의 열린 이슈 수를 세어 0 이면 끄고, 남았으면 끄지 않고 수만 돌려준다(창이 한 줄로 묻고 --force 로 다시 부름 ·
+  수를 못 세면 open=null 로 묻는다). 이슈 기록·연결 기억은 지우지 않는다. 답은 표준 출력 한 줄 {"closed", "open"[, "unpinned"]}.
 연결 기억이 없는 폴더: 경로를 알면(③) 주인 표시(PM·Mindshare)만 찾아보고, 아니면 플러그인 기록(그 폴더 이름).
 meta 에 덧붙는 칸: source{kind,label,folder_name,key,pinned,following} · tabs[{key,name,current,pinned}] ·
   schedules{rows,alerts,counts} — 「예약」 칸(lib/schedules · 보이는 폴더와 상관없이 모든 예약 · 지금 폴더 것이 앞). 예약 칸 계산 결과
@@ -25,6 +32,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import unicodedata
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -37,6 +45,8 @@ import registry  # noqa: E402
 from connectors import KINDS, LABELS  # noqa: E402
 
 PIN_NAME = "issue_window_pin.json"
+CLOSED_NAME = "issue_window_closed.json"
+CLOSED_MAX = 64              # 끈 표시는 최근 64개까지(그보다 오래된 표시는 그 폴더가 이미 최근 목록 8개 밖이라 쓸모가 없다)
 KEY_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")      # 폴더 열쇠 꼴(PMCC issue_window_feed.py 와 같은 검사)
 REMOTE_TICK = 300            # 원격(GitHub) 대상은 5분마다만 다시 읽는다
 
@@ -48,6 +58,48 @@ def set_pin(state_dir: str, key) -> None:
 def get_pin(state_dir: str):
     v = registry.read_json(os.path.join(state_dir, PIN_NAME), {}).get("pinned")
     return v if isinstance(v, str) and v else None
+
+
+def closed_marks(state_dir) -> dict:
+    """→ {열쇠: 끈 시각}. 못 읽거나 모양이 틀린 칸은 버린다(깨진 파일 = 끈 탭 없음 · 탭이 다시 보이는 쪽으로 틀린다)."""
+    if not state_dir:
+        return {}
+    d = registry.read_json(os.path.join(state_dir, CLOSED_NAME), {}).get("closed")
+    if not isinstance(d, dict):
+        return {}
+    return {k: float(v) for k, v in d.items() if isinstance(k, str) and KEY_RE.fullmatch(k)
+            and isinstance(v, (int, float)) and not isinstance(v, bool)}
+
+
+def is_closed(marks: dict, r) -> bool:
+    """r = follow.json 의 한 칸({key, name, at}). 끈 뒤에 그 폴더에서 말을 걸었으면(at > 끈 시각) 끈 것이 아니다."""
+    t = marks.get(r.get("key")) if isinstance(r, dict) else None
+    if t is None:
+        return False
+    at = r.get("at")
+    return not (isinstance(at, (int, float)) and not isinstance(at, bool) and at > t)
+
+
+def close_tab(state_dir: str, key: str, now: float = None) -> bool:
+    """탭 끄기 표시를 남긴다 → 고정을 풀었으면 True(지금 보던 고정 탭을 끄면 「자동」으로)."""
+    marks = closed_marks(state_dir)
+    marks[key] = time.time() if now is None else float(now)
+    keep = dict(sorted(marks.items(), key=lambda kv: kv[1], reverse=True)[:CLOSED_MAX])
+    registry.write_json(os.path.join(state_dir, CLOSED_NAME), {"closed": keep})
+    if get_pin(state_dir) == key:
+        set_pin(state_dir, None)
+        return True
+    return False
+
+
+def reopen_tab(state_dir: str, key: str) -> bool:
+    """그 폴더의 끈 표시를 지운다(/issue-tracker:window 를 그 폴더에서 열 때) → 지웠으면 True."""
+    marks = closed_marks(state_dir)
+    if key not in marks:
+        return False
+    del marks[key]
+    registry.write_json(os.path.join(state_dir, CLOSED_NAME), {"closed": marks})
+    return True
 
 
 def source_sig(src: dict, today: str) -> str:
@@ -105,11 +157,28 @@ def stored_path(path: str) -> str:
     return out
 
 
+def source_for(data_dir: str, key, name, path, env):
+    """폴더 열쇠(·경로) → (읽을 대상, 이름). 창이 보일 곳과 탭 끄기의 열린 이슈 세기가 같은 길로 고른다."""
+    conn = registry.get_by_key(data_dir, key) if key else None
+    if conn and conn.get("kind") in KINDS and conn.get("kind") != "plugin_store":
+        return {"kind": conn["kind"], "cfg": conn["cfg"]}, name or conn.get("name")
+    src = _owned_for_path(path, env) if path else None
+    if src is None:
+        name = name or (conn or {}).get("name")
+        # 이름을 모르면 빈 목록 — proj 가 비면 플러그인 기록 전체(모든 폴더)가 섞여 보인다(자기 리뷰 2026-11-30)
+        src = {"kind": "plugin_store", "cfg": {"data_dir": data_dir, "proj": name or "\u0000이름 모름"}}
+    return src, name
+
+
 def resolve(data_dir: str, state_dir: str, root, env) -> dict:
-    """→ {src, key, name, pinned, following}"""
+    """→ {src, key, name, pinned, following, recent(끈 탭을 뺀 최근 목록)}"""
     pin = get_pin(state_dir) if state_dir else None
     fol = follow.load(data_dir)
+    marks = closed_marks(state_dir)
+    recent = [r for r in fol["recent"] if isinstance(r, dict) and r.get("key") and not is_closed(marks, r)]
     cur = fol.get("current") if isinstance(fol.get("current"), dict) else None
+    if cur and is_closed(marks, cur):     # 따라가던 폴더의 탭을 껐다 → 자동은 다음으로 최근에 말을 건(안 끈) 폴더
+        cur = recent[0] if recent else None
     key, name, path, pinned, following = None, None, None, False, False
     if pin:
         key, pinned = pin, True
@@ -120,17 +189,18 @@ def resolve(data_dir: str, state_dir: str, root, env) -> dict:
     elif root:
         path = registry.project_root(stored_path(root))
         key, name = registry.folder_key(path), registry.folder_name(path)
-    conn = registry.get_by_key(data_dir, key) if key else None
-    if conn and conn.get("kind") in KINDS and conn.get("kind") != "plugin_store":
-        src = {"kind": conn["kind"], "cfg": conn["cfg"]}
-        name = name or conn.get("name")
-    else:
-        src = _owned_for_path(path, env) if path else None
-        if src is None:
-            name = name or (conn or {}).get("name")
-            # 이름을 모르면 빈 목록 — proj 가 비면 플러그인 기록 전체(모든 폴더)가 섞여 보인다(자기 리뷰 2026-11-30)
-            src = {"kind": "plugin_store", "cfg": {"data_dir": data_dir, "proj": name or "\u0000이름 모름"}}
-    return {"src": src, "key": key, "name": name, "pinned": pinned, "following": following, "recent": fol["recent"]}
+    src, name = source_for(data_dir, key, name, path, env)
+    return {"src": src, "key": key, "name": name, "pinned": pinned, "following": following, "recent": recent}
+
+
+def open_count(data_dir: str, key: str, today: str, env=None) -> int:
+    """그 탭(폴더 열쇠)의 열린 이슈 수 — 창이 그 탭을 볼 때 바닥줄에 세는 값(나무 자료 meta.counts.open)과 같은 계산.
+    번호 장부(codes)는 쓰지 않는다(읽기만)."""
+    fol = follow.load(data_dir)
+    hit = [r for r in fol["recent"] if isinstance(r, dict) and r.get("key") == key]
+    src, _name = source_for(data_dir, key, hit[0].get("name") if hit else None, None, env)
+    res = KINDS[src["kind"]].read(src["cfg"], today)
+    return PL.build(res["records"], today, {}, "", None, None)["meta"]["counts"]["open"]
 
 
 def tabs(sel: dict) -> list:
@@ -186,7 +256,29 @@ def main(argv=None, env=None) -> int:
     ap.add_argument("--if-changed")
     ap.add_argument("--today")
     ap.add_argument("--set-pin", metavar="KEY|auto", help="탭 고정(폴더 열쇠) 또는 풀기(auto) · --state 필요")
+    ap.add_argument("--close-tab", metavar="KEY", help="탭 끄기(폴더 열쇠) · --state 필요 · 열린 이슈가 남았으면 끄지 않고 수만 알림")
+    ap.add_argument("--force", action="store_true", help="--close-tab: 열린 이슈가 남아도 끈다(창에서 「끄기」를 누른 뒤)")
     a = ap.parse_args(argv)
+    if a.close_tab is not None:           # 플러그인이 띄운 창이 직접 부른다 · 답은 표준 출력 한 줄
+        if not a.state:
+            sys.stderr.write("--state 가 없습니다\n")
+            return 2
+        if not KEY_RE.fullmatch(a.close_tab):
+            sys.stderr.write("끌 탭의 열쇠 모양이 이상합니다: %r\n" % (a.close_tab,))
+            return 2
+        n = None
+        if not a.force:
+            try:
+                n = open_count(a.data or registry.resolve_data_dir(env), a.close_tab,
+                               a.today or dt.date.today().isoformat(), env)
+            except Exception:  # noqa: BLE001 — 못 세면 끄지 않고 묻는다(수 모름 · 잊힌 일을 조용히 숨기지 않게)
+                n = None
+            if n != 0:
+                sys.stdout.write(json.dumps({"closed": False, "open": n}) + "\n")
+                return 0
+        unpinned = close_tab(a.state, a.close_tab)
+        sys.stdout.write(json.dumps({"closed": True, "open": n, "unpinned": unpinned}) + "\n")
+        return 0
     if a.set_pin is not None:             # 플러그인이 띄운 창은 이 파일을 직접 부른다(PMCC 창은 issue_window_feed.py 가 set_pin 을 부름)
         if not a.state:
             sys.stderr.write("--state 가 없습니다\n")
