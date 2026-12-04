@@ -722,6 +722,8 @@ class RulePlaces(unittest.TestCase):
         self.assertIn(json.dumps(ic.short_text(), ensure_ascii=False)[1:-1], o)          # 바깥 폴더에서는 짧은 규칙이 간다(맞대 봄)
 
     def test_mindshare_and_other_connected_folders_get_no_rule(self):
+        """이 추적기 기록용 규칙(issue_new 로 만들기)은 어디에도 없다. Mindshare 폴더만 0.8.0 부터 그 폴더 명령(add --parent)으로 만드는
+        짧은 규칙이 따로 간다(chk_ms_turn) — md 폴더에는 그것도 없다."""
         data = F.tmpdir("it-auto-d-", self)
         ms, md = F.tmpdir("it-auto-ms-", self), F.tmpdir("it-auto-md-", self)
         F.mindshare_db(os.path.join(ms, "data", "mindshare.db"))
@@ -731,6 +733,12 @@ class RulePlaces(unittest.TestCase):
         registry.save_connection(data, md, {"kind": "md_folder", "cfg": {"dir": os.path.join(md, "issues")}, "how": "asked"})
         self._no_rule_anywhere(data, ms)
         self._no_rule_anywhere(data, md)
+        ms_head = "[이슈 추적기 · Mindshare]"
+        for folder, want in ((ms, True), (md, False)):
+            for ev, extra in (("SessionStart", {"source": "startup"}), ("UserPromptSubmit", {"prompt": "이 일 해 줘"})):
+                ctx = (run_hook(ev, dict({"session_id": "s1", "cwd": folder}, **extra), data, CLAUDE_PROJECT_DIR=folder)
+                       .get("hookSpecificOutput") or {}).get("additionalContext", "")
+                self.assertEqual(ms_head in ctx, want, (folder, ev))
 
 
 class Release(unittest.TestCase):

@@ -267,7 +267,11 @@ class ConnectTool(DeskBase):
         db = F.mindshare_db(os.path.join(self.tmp, "ms-data", "ledger.db"))
         F.write(os.path.join(ms, ".claude", "settings.json"), json.dumps({"hooks": {"SessionStart": [{"hooks": [
             {"type": "command", "command": "python3 -m mindshare.cli hook --ledger %s" % db}]}]}}))
-        self.assertEqual(self.start(ms), ("", ""))
+        sysmsg, ctx = self.start(ms)                    # 0.8.0: 사람 화면 글 · 연결 질문은 그대로 없고, Claude 에게 그 폴더 명령 규칙만
+        self.assertEqual(sysmsg, "")
+        self.assertTrue(ctx.startswith("[이슈 추적기 · Mindshare]"), ctx)
+        self.assertNotIn("issue_connect", ctx)
+        self.assertNotIn("첫 답 첫머리", ctx)
         text, err = self.tool(ms, "issue_connect", {"choice": "1"})
         self.assertTrue(err)
         self.assertIn("Mindshare", text)

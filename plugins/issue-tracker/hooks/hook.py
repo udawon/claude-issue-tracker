@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """issue-tracker 훅 — 어떤 경우에도 종료 0 이고, 훅이 깨져도 사용자 작업을 막지 않는다. python3.9 호환 · 표준 라이브러리만.
-막는 것은 하나뿐: PM 폴더 · 다른 곳에 연결된 폴더에서 이 추적기로 이슈를 만들거나 바꾸는 도구 호출(아래 PreToolUse).
+막는 것은 둘: PM 폴더 · 다른 곳에 연결된 폴더에서 이 추적기로 이슈를 만들거나 바꾸는 도구 호출(아래 PreToolUse) ·
+Mindshare 폴더에서 새 결과물을 맡긴 말 뒤 장부에 새 이슈가 없는 턴 끝(아래 Stop · 말 하나에 한 번 · 0.8.0).
 
   데스크톱 앱(진입점 claude-desktop · 2026-12-01): 앱은 사람 화면 글을 접고 첫 말과 함께 세션을 연다. 그래서 연결 카드는 화면에 안
                       띄우고 Claude 에게 질문으로 넘기며(답은 Claude 가 issue_connect 로 · 훅은 답을 안 받음), 처음 안내·잊힘 알림
@@ -23,7 +24,10 @@
                       Bash 의 기다리기·알리기만 1분 이상)를 적고, Stop 의 session_crons(그 세션의 진짜 목록)·background_tasks(진행 중 목록)와 맞춘다. 바깥 예약처럼 보이는 Bash·연결 도구 뒤에는 「schedule_note 로 적어
                       주세요」 한 줄(Mindshare 검사가 걸린 폴더는 그 검사가 도구를 막아 터미널 명령 issue-tracker schedule 로), 세션 예약(CronCreate·ScheduleWakeup)을 건 순간에는 「요약 제목을 지어 그 id 로 적어 주세요」 한 줄
                       (둘 다 additionalContext · Claude 에게만). 이슈 기록은 읽지도 않고, 예약과 상관없는 도구는 파일을 열지도 않는다.
-                      모든 폴더에서 돈다(PM 폴더·Mindshare 포함 — 원님 「claude code 에서 걸어놓은 예약은 모두」). 막는 출력은 안 낸다
+                      모든 폴더에서 돈다(PM 폴더·Mindshare 포함 — 원님 「claude code 에서 걸어놓은 예약은 모두」). 예약 칸은 막는 출력을 안 낸다
+  Stop 앞머리        : Mindshare 폴더 턴 끝 확인(lib/connect/ms_turn · 0.8.0) — 그 세션의 사람 말이 새 결과물을 맡기는 말로 보였고
+                      (lib/new_work) 그 말 뒤 Mindshare 장부 issues 표에 새 이슈가 없으면 한 번 막고(decision block) 그 폴더 명령
+                      add --parent 를 안내한다. 두 번째 끝내기는 지나간다. 장부는 읽기만. 기다리는 말이 없으면 파일 하나 있나만 본다
   UserPromptSubmit 끝: 세션 예약이 돌면 그 예약 글이 그대로 들어온다 — 지문이 같으면 「돌았음」으로 적는다(모든 폴더) ·
                       백그라운드 일이 끝났다는 알림(<task-notification>)이면 그 번호의 타이머를 끝낸다
   PreToolUse        : 이 플러그인의 도구(issue_new·issue_update·issue_list)만 승인 창 없이 허용
@@ -41,8 +45,11 @@
                       plugin_update 도구로 설치), 앱은 Claude 가 첫 답 끝에 묻는다(그다음 사람 말 하나의 짧은 「예」만 훅이 기록).
                       PreToolUse: plugin_update 의 설치(choice=yes)는 그 대화의 「예」 기록이 있을 때만 승인 창 없이 · 없으면 평소 승인 창.
 훅은 「마지막 손댐」을 옮기지 않는다. 옮기는 것은 도구 서버가 이슈를 실제로 다룰 때와, 연결 카드에 「예」로 답해 이슈를 만들 때뿐이다.
-pmcc-core 의 PM 폴더(.pmcc/config.json)와 PM 이슈 파일·Mindshare 가 맡은 폴더에서는 세션 시작·매 턴에 아무 말도 하지 않는다
-(「이슈」 체계가 둘이 되지 않게 · 그 폴더는 자기 체계가 알린다). md 폴더·할 일 파일·GitHub 에 연결한 폴더는 매 턴만 조용하다.
+pmcc-core 의 PM 폴더(.pmcc/config.json)와 PM 이슈 파일·Mindshare 가 맡은 폴더에서는 세션 시작·매 턴에 사람 화면 글을 하나도 내지
+않는다(「이슈」 체계가 둘이 되지 않게 · 그 폴더는 자기 체계가 알린다). md 폴더·할 일 파일·GitHub 에 연결한 폴더는 매 턴만 조용하다.
+단 Mindshare 폴더는 0.8.0 부터 Claude 에게만 짧은 규칙을 넣는다(세션 시작 · 매 사람 말 한 줄 · 새 일로 보이는 말엔 그 폴더 명령까지 ·
+lib/connect/ms_turn) — 추적기 창은 그 장부를 읽어 그리므로, 새 결과물은 그 폴더 Mindshare 명령(add --parent)으로 하위 이슈가 돼야
+창에 보인다(2026-12-04 놓친 실제 사례 · ISS-2026-12-04-mindshare-subissue-miss). 이 추적기 도구로 만들기는 여전히 거절한다.
 맥 이슈 창: SessionStart 에서 맥 · 사람이 연 세션(새로 열기 · 이어 열기)이면 창 켜기(lib/window_launch)를 따로 떼어 맡기고
                       기다리지 않는다(이미 떠 있으면 떼어 낸 쪽이 아무것도 안 함). PM 폴더·맡은 폴더에서도 맡긴다(창은 보기라서).
                       헤드리스 · 담당 세션 · 대화 요약 · /clear · ISSUE_TRACKER_WINDOW=0 이면 안 맡긴다. 맥이 아니면 안내 한 줄을 한 번만.
@@ -105,6 +112,20 @@ def _connect(name):
         return None
 
 
+def ms_stop(p):
+    """Stop: Mindshare 폴더에서 새 일로 보이는 사람 말 뒤 장부에 새 이슈가 없으면 한 번 막는다(lib/connect/ms_turn · 0.8.0).
+    막는 글은 곧바로 내보낸다(뒤의 예약 칸이 시간 상한에 걸려 끊겨도 막음은 닿게). 무엇이 깨져도 막지 않는다."""
+    try:
+        import issues_core as ic
+        mt = _connect("ms_turn")
+        res = mt.on_stop(ic.resolve_data_dir(os.environ), p) if mt else None
+        if res:
+            out(res)
+            sys.stdout.flush()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def main():
     import oscompat
     oscompat.utf8_stdio()                 # 윈도우: 관(pipe) 글을 cp949 등 시스템 코드 페이지로 읽고 쓰지 않게(Claude Code 는 UTF-8)
@@ -116,6 +137,8 @@ def main():
     if not isinstance(p, dict):
         return
     event = event or p.get("hook_event_name") or ""
+    if event == "Stop":                   # Mindshare 폴더 턴 끝 확인(0.8.0) — 기다리는 말이 없으면 파일 하나 있나만 본다
+        ms_stop(p)
     if event in ("PostToolUse", "Stop"):  # 예약 칸만(모든 폴더 · 이슈 알림·카드와 상관없음)
         schedule_hook(event, p)
         return
@@ -193,6 +216,15 @@ def main():
                 ob.ensure_owned(data_dir, project_dir)
         except Exception:  # noqa: BLE001
             pass
+    ms_said = None                        # Mindshare 폴더의 사람 말: (새 일로 보이나, 까닭, 명령 앞부분) · 0.8.0
+    if event == "UserPromptSubmit" and not machine and ic.rule_on(places) and not (ob and ob._headless(env)):
+        try:                              # 그 폴더 장부에는 쓰지 않는다 — 기록 자리(ms-turn/)에 받은 시각·까닭만(말 원문 안 남김)
+            hc0 = here_conn()
+            mt = _connect("ms_turn") if hc0 and hc0[2].get("kind") == "mindshare_ledger" else None
+            if mt:
+                ms_said = mt.on_prompt(data_dir, hc0[0], hc0[2], str(p.get("prompt") or ""), p.get("session_id"), at)
+        except Exception:  # noqa: BLE001
+            ms_said = None
     if event == "UserPromptSubmit":       # 예약 칸: 세션 예약이 돌았는지(예약 글과 지문이 같은 말) · 모든 폴더
         try:
             import schedules as sc
@@ -287,7 +319,15 @@ def main():
             except Exception:  # noqa: BLE001
                 card_system = card_context = None
         hc = here_conn()
-        if hc and cn and hc[2]["kind"] in cn.QUIET_KINDS:   # PM 이슈 파일·Mindshare 가 맡은 폴더: 자기 체계가 알린다
+        if hc and cn and hc[2]["kind"] in cn.QUIET_KINDS:   # PM 이슈 파일·Mindshare 가 맡은 폴더: 자기 체계가 알린다(사람 화면 글 없음)
+            if hc[2]["kind"] == "mindshare_ledger" and "start" in places and not (ob and ob._headless(env)):
+                mt = _connect("ms_turn")  # Mindshare 폴더: 새 결과물은 그 폴더 명령(add --parent)으로 하위 이슈를 만들라는 짧은 규칙만(0.8.0)
+                if mt:
+                    try:
+                        out({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                                    "additionalContext": mt.session_text(mt.front(hc[0]))}})
+                    except Exception:  # noqa: BLE001
+                        pass
             return
         upd = None                        # 새 판 카드: 연결 카드가 뜬 세션은 양보(그 세션에 안 띄우고 「하루 한 번」도 안 씀)
         if up and not (card_system or card_context):
@@ -466,6 +506,10 @@ def main():
                 and not write_refusal()):  # 매 말: 짧은 규칙 + 열린 나무(전문을 세션 시작·도구 서버 안내에 안 실으면 전문)
             ctx = ic.reminder_text(store.load(), at, proj, status_mode, tools,
                                    full="start" not in places and "mcp" not in places)
+        elif ms_said is not None and "turn" in places:   # Mindshare 폴더: 매 말 한 줄 · 새 일로 보이면 그 폴더 명령까지 콕 집어(0.8.0)
+            mt = _connect("ms_turn")
+            if mt:
+                ctx = mt.flag_text(ms_said[2], ms_said[1]) if ms_said[0] else mt.TURN_TEXT
         ctx = "\n\n".join(x for x in (late and late.get("context"), note, ctx) if x)
         res = {"systemMessage": late["system"]} if late and late.get("system") else {}
         if ctx:

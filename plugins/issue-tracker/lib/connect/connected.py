@@ -27,7 +27,8 @@ import payload as PL  # noqa: E402
 import registry  # noqa: E402
 from connectors import KINDS, LABELS, github_issues  # noqa: E402
 
-QUIET_KINDS = ("pmcc_files", "mindshare_ledger")   # 맡은 폴더: 그 세션은 조용히 · 다른 폴더 첫 줄에도 안 섞음(읽지도 않음) · 보기(청할 때)에만
+QUIET_KINDS = ("pmcc_files", "mindshare_ledger")   # 맡은 폴더: 그 세션은 사람 화면 글 없음 · 다른 폴더 첫 줄에도 안 섞음(읽지도 않음) · 보기(청할 때)에만
+#   (Mindshare 폴더만 0.8.0 부터 Claude 에게 짧은 규칙과 턴 끝 확인 · ms_turn)
 REMOTE_DIR = "remote"
 REFRESH_AGE = 300            # 사본이 이보다 오래되면 뒤에서 새로 받는다(창 입구의 GitHub 간격과 같음)
 TRY_COOLDOWN = 120           # 받기를 시도한 뒤 이 동안은 다시 띄우지 않는다(실패해도 세션마다 두드리지 않게)
@@ -334,8 +335,12 @@ def how_text(conn, folder):
         repo = (conn.get("cfg") or {}).get("repo") or "?"
         return ("GitHub 저장소 %s 의 이슈로 적습니다(gh issue create --repo %s 또는 GitHub 웹). 끝나면 그 이슈를 닫습니다"
                 % (repo, repo))
-    if kind == "mindshare_ledger":
-        return "그 폴더의 Mindshare 방식으로 적습니다"
+    if kind == "mindshare_ledger":                 # 그 폴더 Mindshare 명령(훅 줄에서 뽑은 앞부분 + add --parent · 0.8.0 · ms_turn)
+        try:
+            import ms_turn
+            return ms_turn.how_text(folder)
+        except Exception:  # noqa: BLE001
+            return "그 폴더의 Mindshare 방식으로 적습니다"
     return "그 폴더의 PM 방식(issues/ 의 PM 이슈 파일)으로 적습니다"
 
 

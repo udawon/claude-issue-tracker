@@ -36,7 +36,7 @@ import time
 
 import registry
 import issues_core as ic          # registry 가 lib 를 경로에 올린다
-from connectors import LABELS, md_folder, todo_file
+from connectors import LABELS, md_folder, mindshare_ledger, todo_file
 
 MD_DIRS = ("issues", "docs/issues", ".issues", "tasks", "docs/tasks", "backlog", ".github/issues")
 TODO_FILES = ("TODO.md", "todo.md", "TASKS.md", "tasks.md", "BACKLOG.md", "backlog.md")
@@ -253,17 +253,9 @@ def _pm_root(start):
 
 
 def _mindshare_ledger(root):
-    for name in ("settings.json", "settings.local.json"):
-        data = registry.read_json(os.path.join(root, ".claude", name), {})
-        for groups in (data.get("hooks") or {}).values():
-            for g in groups if isinstance(groups, list) else []:
-                for h in (g.get("hooks") or []) if isinstance(g, dict) else []:
-                    cmd = h.get("command") if isinstance(h, dict) else None
-                    if isinstance(cmd, str) and "mindshare.cli" in cmd:
-                        m = re.search(r"--ledger\s+(\S+)", cmd)
-                        if m and os.path.exists(m.group(1)):
-                            return m.group(1)
-    return None
+    """그 폴더 Mindshare 훅 줄의 장부 경로(있는 파일만) — 풀기는 connectors/mindshare_ledger.hook_front 한 곳(shlex · 0.8.0).
+    옛 판은 --ledger 뒤를 빈칸까지 잘라 따옴표째 찾아 빈칸·한글 경로 폴더를 연결하지 못했다(chk_ms_turn LedgerPath)."""
+    return mindshare_ledger.settings_ledger(root)
 
 
 def owned_of(folder):
