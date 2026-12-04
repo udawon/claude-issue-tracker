@@ -35,7 +35,9 @@ import time
 
 DIR = "ms-turn"
 EXPIRE_SEC = 2 * 86400
-SLACK_SEC = 2.0                     # 말을 받은 시각보다 이만큼 앞에 생긴 이슈까지 「그 뒤」로 본다(시각 반올림 여유)
+# 「그 뒤」는 말을 받은 시각 이후만이다(여유를 두지 않는다). 두 시각은 같은 맥 시계에서 나온다 — 이 훅이 받은 시각(UTC)과
+# Mindshare 가 이슈를 만들 때 적는 created_at(datetime.now(UTC) · 마이크로초 · mindshare/domain.timestamp). 이 훅은 Claude 가
+# 이 턴에 무엇을 하기 전에 돌므로, 이 턴에 만든 이슈는 늘 더 늦다. 앞 판은 2초 여유를 둬 말 바로 전에 생긴 이슈도 셌다(반증 2026-12-04).
 _NAME = re.compile(r"^[0-9a-f]{16}\.json$")
 HEAD = "[이슈 추적기 · Mindshare]"
 
@@ -78,8 +80,8 @@ def flag_text(pre, why):
 
 
 def block_text(pre, why):
-    return ("[이슈 추적기 · 턴 끝 확인] 이번 사용자 말(알아본 까닭: %s)은 새 결과물을 맡기는 말로 보이는데, 그 뒤 Mindshare 장부에 "
-            "새 이슈가 없습니다. 새 결과물이 맞으면 지금 %s 로 하위 이슈를 만들고 답 끝에 한 줄로 알린 뒤 끝내십시오. "
+    return ("[이슈 추적기 · 턴 끝 확인] 이 세션에서 받은 사용자 말(알아본 까닭: %s)이 새 결과물을 맡기는 말로 보였는데, 그 말 뒤 "
+            "Mindshare 장부에 새 이슈가 없습니다(그 뒤에 덧붙인 말이 있어도 그 말을 봅니다). 새 결과물이 맞으면 지금 %s 로 하위 이슈를 만들고 답 끝에 한 줄로 알린 뒤 끝내십시오. "
             "add 로 만들면 Mindshare 가 이 말을 새 이슈에 이어 주어 Mindshare 의 연결 확인도 함께 풀립니다(안 이어졌으면 link <새 번호>). "
             "Mindshare 안내대로 메인에 link 만 하면 이 확인은 채워지지 않습니다. 질문·고침·이미 있는 이슈의 일이면 만들지 말고 "
             "그대로 끝내면 됩니다. 이 말로는 이번 한 번만 막습니다." % (why or "-", cmd_text(pre)))
@@ -121,12 +123,14 @@ def _sweep(data_dir, now):
 
 
 def _since(at):
-    return (at - dt.timedelta(seconds=SLACK_SEC)).astimezone(dt.timezone.utc).isoformat(timespec="microseconds")
+    return at.astimezone(dt.timezone.utc).isoformat(timespec="microseconds")
 
 
 def on_prompt(data_dir, folder, conn, prompt, session_id, at):
-    """사람 말 하나(Mindshare 폴더) → (새 일로 보이나, 까닭, 명령 앞부분). 새 일이면 기다리는 말로 적고, 아니면 앞 것을 지운다
-    (새 말이 오면 앞 말은 끝난 것으로 본다 · PMCC issue_slot 과 같음)."""
+    """사람 말 하나(Mindshare 폴더) → (새 일로 보이나, 까닭, 명령 앞부분). 새 일이면 기다리는 말로 적는다(앞 것이 있으면 이 말로 바꿈).
+    새 일이 아닌 말은 앞 기다림을 지우지 않는다 — 원님이 턴 도중 「잠깐만」 같은 말을 덧붙이면 앞 판은 앞 말의 기다림을 지워
+    그 턴 확인이 통째로 빠졌다(반증 2026-12-04 · PMCC issue_slot 은 새 말마다 지우지만 여기는 목적이 「놓치지 않기」라서 다르게 둔다).
+    기다림이 풀리는 것은 턴 끝뿐이다(새 이슈가 생김 · 한 번 막은 뒤 다시 끝냄 · 장부를 못 읽음)와 이틀 지남."""
     import new_work as NW
     import registry
     flagged, why = NW.looks_like_new_work(prompt)
@@ -137,8 +141,6 @@ def on_prompt(data_dir, folder, conn, prompt, session_id, at):
     if flagged:
         registry.write_json(path, {"v": 1, "since": _since(at), "why": why, "status": "open",
                                    "db": (conn.get("cfg") or {}).get("db"), "front": pre})
-    elif os.path.exists(path):
-        _drop(path)
     _sweep(data_dir, time.time())
     return flagged, why, pre
 
@@ -154,8 +156,8 @@ def on_stop(data_dir, payload):
     import registry
     from connectors import mindshare_ledger as ML
     p = registry.read_json(path, {})
-    if not isinstance(p.get("since"), str):
-        _drop(path)
+    if not isinstance(p.get("since"), str) or not isinstance(p.get("db"), str):
+        _drop(path)                                # 깨진 기다림: 막지 않고 지운다
         return None
     made = ML.made_since(p.get("db"), p["since"])
     if made is None or made:                       # 못 읽음(막지 않음) · 말 뒤에 새 이슈가 생김

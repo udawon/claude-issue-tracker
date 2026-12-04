@@ -25,10 +25,12 @@ import json
 import os
 import shlex
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 import support as F  # noqa: E402  임시 폴더 · 창 덫
 
@@ -43,6 +45,7 @@ import onboard  # noqa: E402
 HOOK = os.path.join(PLUGIN, "hooks", "hook.py")
 PY = sys.executable
 NOW = "2026-12-04T00:00:00+00:00"
+NOW_LATER = "2026-12-04T00:01:00+00:00"
 FAKE_PY = "/opt/fake/.venv/bin/python"
 PLUGIN_RULE_HEAD = "[이슈 추적기 · 이슈 자동 정리]"
 MS_HEAD = "[이슈 추적기 · Mindshare]"
@@ -71,6 +74,51 @@ NOT_NEW = [
     "그 일은 우선 완료처리해줘. 수정요청사항이 생기면 다시 얘기할게",
     "수정사항 전달할게 1. 맨 아래 작은 설명글은 지워줘 2. 그 영역만큼 여유 있게 써줘",
     "그 설명 자료는 html 형태로 만들어져 있는거야?",
+]
+
+
+# 반증 정답 세트(2026-12-04 · verifier 가 「따로 남는 새 결과물(문서·HTML·시안·기능·보고서·개선해줘류)」로 매긴 답 · 지어낸 말).
+# 그대로 옮겼다 — 앞 판은 새 결과물 30개 중 19개를 놓쳤고(써줘 · 작성해줘 · 뽑아줘 · 짜줘 · 잡아줘 · 바꿔줘 · 손봐줘 · 만들자 ·
+# 리뉴얼 · 목록 밖 결과물 + 만들어줘), 흔한 말 46개 중 1개를 헛걸었다(「상태 좀 보여줄래」).
+GOLD_NEW = [
+    MISSED,
+    "새로운 팝업디자인 시안을 만들어줘", "팝업 디자인 시안 하나 새로 뽑아줘", "쿠폰 목록 화면 새로 디자인해줘",
+    "이번 캠페인 결과 보고서 작성해줘", "매체소개서 초안 써줘 A4 두 장 분량으로", "약사 대상 설문 문항 초안 잡아줘",
+    "경쟁사 가격 비교표 하나 뽑아줘 엑셀로", "랜딩 페이지 카피 3안 써줘", "지난주 회의 내용 정리해서 문서로 남겨줘",
+    "온보딩 흐름을 플로우맵으로 그려줘", "알림 설정 기능 추가해줘", "회원가입 화면에 약관 동의 칸 넣어줘",
+    "대시보드에 주간 매출 그래프 붙여줘", "이 내용으로 발표 자료 만들어줘", "메일 템플릿 하나 짜줘 웰컴 메일용으로",
+    "쿠폰 상세 화면도 좀 손봐줘 지금 너무 밋밋해", "결제 화면 레이아웃 바꿔줘 버튼이 너무 아래에 있어",
+    "배너 문구 다시 뽑아줘 좀 더 짧게 세 가지로", "FAQ 페이지 하나 만들자", "이 건은 별개 이슈로 세워서 따로 관리하자",
+    "로그인 흐름 처음부터 다시 설계하자", "관리자용 통계 페이지가 있었으면 좋겠어", "약국 찾기 화면 UX 개선 좀 부탁해",
+    "앱 푸시 문구 시안 몇 개 보여줘", "카카오 채널 소개 이미지 시안 잡아줘", "가격표 페이지 리뉴얼 해줘",
+    "사용 설명서를 HTML 로 만들어줘", "이벤트 당첨자 안내 문자 문안 써줘", "주간 리포트 자동으로 뽑는 스크립트 짜줘",
+]
+# 실제 Mindshare 대화에서 앞 판이 놓친 새 결과물 말 다섯(반증 9절 · 업체·사람 이름만 지어낸 것으로 바꿈)
+REAL_MISSED = [
+    "그 업체 관련해서 내가 잘 알지못하는 내용을 대표님이 알고 있어 어떤 부분을 질의하면 좋을지 html로 질문 리스트 작성해줘.",
+    "덱에 넣지마, 지금 형태로 충분해 그리고 이 도구의 장점이 뭔지 키워드 + 시각화로 작성해줘 /eli5 사용해서",
+    "메일 초안 내용도 제안해줘.",
+    "그리고 방금 설치한 도구 두 개 팀원에게도 공유할 수 있게 /eli5 로 설명자료 만들어줘",
+    "그 시안을 3개 정도 제안해줘볼래?",
+]
+GOLD_OLD = [
+    "응", "올려", "왜 이렇게 돼?", "이거 고쳐줘", "웅 올려", "승인", "진행해줘", "브리핑", "2번으로 가자", "ㅇㅇ 그렇게 해",
+    "응 그렇게 진행해줘 고마워", "아니 그게 아니라 왼쪽 정렬로 해달라는 거였어", "방금 만든 시안에서 버튼 색만 파랑으로 바꿔줘",
+    "여기 오타 있어 고쳐줘 '쿠폰함'이 아니라 '쿠폰 보관함'이야", "이 기능은 왜 이렇게 동작하는 거야?", "지금 진행 상황 어떻게 되어가?",
+    "방금 그 화면 다시 보여줘", "목록 화면은 어디에 만들어져 있어?", "이 페이지 누가 만들었어?", "그 보고서 어디에 저장했어?",
+    "D1176 확정 D1177 B로 가자", "오케이 다 되면 알려줘", "커밋하고 푸시해줘", "서버 다시 켜줘", "테스트 돌려봐",
+    "이 문장 표현 좀 개선해줘 너무 길어", "제목 말고 본문을 고쳐줘 지금 너무 길어", "그 설명 자료는 html 형태로 만들어져 있는거야?",
+    "방금 보낸 메일 제대로 간 거 맞아?", "텔레그램으로 온 메시지가 이상한데 확인해줘", "아까 만든 페이지에 기능 설명이 빠져있어",
+    "수정사항 전달할게 1. 설명글 지워줘 2. 여백 넓혀줘", "이건 이슈로 만들지 말고 그냥 답해줘", "그 일은 완료처리해줘",
+    "화면이 왜 이렇게 느려? 원인 알려줘", "어제 만든 시안 파일 열어줘", "이 화면 캡처해서 보여줘", "지금 열려 있는 이슈 목록 보여줘",
+    "기능 설명 좀 해줘 이게 뭐하는 거야", "그 시안 A안으로 가자 추가 수정 없이", "페이지 로딩이 안돼 왜 그런지 봐줘", "방금 추가한 칸 다시 빼줘",
+    "장부에 있는 이슈들 상태 좀 보여줄래", "이 디자인 어때? 괜찮아 보여?", "그 기능 지금 켜져 있어? 가능해?", "방식은 그대로 두고 문구만 살짝 다듬어줘",
+]
+# 「수정 요청사항」 꼴 — 앞 판은 「명시」가 「요청사항」을 먼저 잡아 새 일로 봤다(기존 시험은 같은 문장에 「완료처리」가 있어 통과했다)
+FIX_LISTS = [
+    "우선 PC판 기준으로 수정요청사항이야. 1. 카드 영역 크기를 같게 해줘",
+    "너무 잘 만들어줬고 수정 요청사항이 있어. 1. 목업을 변경해줘",
+    "한가지 개선 요청사항이 있어 배너 타이틀은 중앙 정렬인데 카드 영역은 좌측 정렬이라 어긋나 보여",
 ]
 
 
@@ -108,6 +156,31 @@ class Judge(unittest.TestCase):
         """정본(PMCC issue_slot) 낱말 묶음만으로는 놓친 말이 안 걸린다 — 「개선 요청」 줄이 이 사본에 더한 까닭."""
         plain = dict(self.nw.CRITERION, rules=tuple(r for r in self.nw.CRITERION["rules"] if r[0] != "개선 요청"))
         self.assertEqual(self.nw.looks_like_new_work(MISSED, criterion=plain), (False, "-"))
+
+    def test_the_verifier_gold_set_new_work_is_all_caught(self):
+        missed = [t for t in GOLD_NEW + REAL_MISSED if not self.nw.looks_like_new_work(t)[0]]
+        self.assertEqual(missed, [])
+
+    def test_the_verifier_gold_set_plain_words_are_not_caught(self):
+        hit = [(t, self.nw.looks_like_new_work(t)[1]) for t in GOLD_OLD if self.nw.looks_like_new_work(t)[0]]
+        self.assertEqual(hit, [])
+
+    def test_a_fix_request_list_alone_is_not_new_work(self):
+        for text in FIX_LISTS:
+            self.assertEqual(self.nw.looks_like_new_work(text), (False, "고침 목록"), text)
+
+    def test_change_words_need_a_whole_result_and_not_a_small_part(self):
+        """「바꿔줘」류는 결과물 단위(화면·페이지·목록 …)를 바꿀 때만 새 일. 작은 부분 고침(색·글자·여백·「○○만」)·「○○ 형태로 바꿔줘」는 아님."""
+        for text, want in (("결제 화면 레이아웃 바꿔줘 버튼이 너무 아래에 있어", True), ("쿠폰 상세 화면도 좀 손봐줘 지금 너무 밋밋해", True),
+                           ("결제 화면 버튼 색 바꿔줘 좀 더 진하게", False), ("방금 만든 시안에서 버튼 색만 파랑으로 바꿔줘", False),
+                           ("지급 기한 부분도 협의 가능하다는 형태로 바꿔줘", False), ("버튼 글자만 크게 바꿔줘 너무 작아", False)):
+            self.assertEqual(self.nw.looks_like_new_work(text)[0], want, text)
+
+    def test_a_result_word_far_from_the_verb_does_not_count(self):
+        """결과물 낱말이 만드는 말 바로 앞(같은 문장 · 10자 안)에 있어야 한다 — 멀리 있는 「페이지」와 「번호를 붙여줄래」를 엮지 않게."""
+        self.assertEqual(self.nw.looks_like_new_work("안내 페이지는 그대로 두고 아래 표 제목마다 번호를 붙여줄래?"), (False, "-"))
+        self.assertEqual(self.nw.looks_like_new_work("안내 페이지 붙여줄래? 지금 없어서"), (True, "작성 요청"))
+        self.assertTrue(self.nw.looks_like_new_work("대시보드에 주간 매출 그래프 붙여줘")[0])
 
     def test_chat_questions_fixes_answers_and_checks_are_not_new_work(self):
         for text in NOT_NEW:
@@ -167,7 +240,9 @@ class _Hooked(unittest.TestCase):
     def start(self, folder=None, **kw):
         return self.hook("SessionStart", folder or self.ms, {"source": "startup"}, **kw)
 
-    def say(self, text, folder=None, sid="S1", **kw):
+    def say(self, text, now=None, folder=None, sid="S1", **kw):
+        if now:
+            kw["ISSUE_TRACKER_NOW"] = now
         return self.hook("UserPromptSubmit", folder or self.ms, {"prompt": text}, sid=sid, **kw)
 
     def stop(self, folder=None, active=False, sid="S1", **kw):
@@ -261,15 +336,39 @@ class StopCheck(_Hooked):
         self.say(MISSED)
         self.assertEqual(self.stop().get("decision"), "block")
 
+    def test_an_issue_made_one_second_before_the_words_does_not_count(self):
+        """반증 2026-12-04: 앞 판은 말 전 2초 안에 생긴 이슈도 「그 뒤」로 셌다. 이제 말을 받은 시각 이후만 센다."""
+        add_issue(self.db, "AB-2", "AB", "바로 앞에 만든 일", "2026-12-03T23:59:59.000000+00:00")
+        self.say(MISSED)
+        self.assertEqual(self.stop().get("decision"), "block")
+
+    def test_an_issue_made_at_the_same_microsecond_counts(self):
+        self.say(MISSED)
+        add_issue(self.db, "AB-2", "AB", "바로 만든 일", "2026-12-04T00:00:00.000000+00:00")
+        self.assertEqual(self.stop(), {})
+
     def test_chat_and_questions_do_not_block(self):
         for i, text in enumerate(NOT_NEW):
             self.say(text, sid="Q%d" % i)
             self.assertEqual(self.stop(sid="Q%d" % i), {}, text)
 
-    def test_a_new_word_replaces_the_waiting_one(self):
+    def test_a_follow_up_word_keeps_the_waiting_one(self):
+        """반증 2026-12-04: 새 결과물 말 뒤 끝나기 전에 「잠깐만」 같은 말을 덧붙이면 앞 판은 기다림을 지워 그 턴 확인이 빠졌다."""
         self.say(MISSED)
+        self.say("잠깐만 그리고 하나 더 있어")
         self.say("비즈사이트 작업은 어떻게 되어가?")
+        out = self.stop()
+        self.assertEqual(out.get("decision"), "block", out)
+        self.assertIn("개선 요청", out["reason"])                     # 덧붙인 말이 아니라 앞의 새 결과물 말을 본다
         self.assertEqual(self.stop(), {})
+
+    def test_a_second_new_work_word_takes_over(self):
+        self.say(MISSED)
+        add_issue(self.db, "AB-2", "AB", "앞 말에 대한 일", "2026-12-04T00:00:10.000000+00:00")
+        self.say("FAQ 페이지 하나 만들자", NOW_LATER)               # 뒤 말의 시각(00:01) 뒤에는 새 이슈가 없다
+        out = self.stop(ISSUE_TRACKER_NOW=NOW_LATER)
+        self.assertEqual(out.get("decision"), "block", out)
+        self.assertIn("작성 요청", out["reason"])
 
     def test_sessions_are_kept_apart(self):
         self.say(MISSED, sid="A")
@@ -295,12 +394,84 @@ class StopCheck(_Hooked):
         self.assertNotIn("촌스럽", blob)
         self.assertNotIn("session-number-0001", blob)
 
+    @F.posix_only("os.chflags 로 기록 자리를 잠근다(맥·BSD)")
+    @unittest.skipUnless(hasattr(os, "chflags"), "os.chflags 가 없는 기계")
+    def test_a_failing_turn_check_never_stops_the_schedule_part(self):
+        """턴 끝 확인이 깨져도(기록 자리를 못 씀 → 예외) 막지 않고, 같은 턴 끝의 예약 칸 맞추기는 그대로 돈다.
+        반증 2026-12-04 M13: 훅이 턴 끝 확인의 예외를 삼키지 않게 바꿔도 시험이 통과했다(예외가 바깥으로 새면 예약 칸이 빠진다)."""
+        self.say(MISSED)
+        d = os.path.join(self.data, "ms-turn")
+        os.chflags(d, stat.UF_IMMUTABLE)                 # 사용자 잠금: 그 폴더에 파일을 못 만든다(막음 상태를 못 적음 → 예외)
+        self.addCleanup(os.chflags, d, 0)
+        out = self.hook("Stop", self.ms, {"stop_hook_active": False, "session_crons": [
+            {"id": "c1c1c1c1", "schedule": "*/30 * * * *", "recurring": True, "prompt": "지어낸 예약 글"}]})
+        self.assertEqual(out, {})                          # 못 적으면 막지 않는다
+        self.assertIn("c1c1c1c1", F.read(os.path.join(self.data, "schedules.json")))
+
+    def test_a_broken_waiting_file_does_not_block_and_is_removed(self):
+        self.say(MISSED)
+        d = os.path.join(self.data, "ms-turn")
+        (name,) = os.listdir(d)
+        for bad in ({"since": "2026-12-04T00:00:00.000000+00:00", "db": ["x"]}, {"since": 5, "db": self.db}, ["x"]):
+            F.write(os.path.join(d, name), json.dumps(bad))
+            self.assertEqual(self.stop(), {}, bad)
+            self.assertFalse(os.path.exists(os.path.join(d, name)), bad)
+
     def test_the_ledger_is_never_written(self):
         before = F.read(self.db, "rb")
         self.say(MISSED)
         self.stop()
         self.stop(active=True)
         self.assertEqual(F.read(self.db, "rb"), before)
+
+
+class ReadOnly(unittest.TestCase):
+    """장부는 읽기만(사용자 허락 2026-11-30). 반증 2026-12-04: 열기를 mode=rw 로 바꿔도 전체 1021건이 통과했다 — 그 구멍을 막는다.
+    알려진 한계: WAL 장부를 읽기 전용으로 열어도 SQLite 는 곁 파일 -shm(읽는 쪽도 쓰는 공유 색인)을 고치거나 만든다. 데이터(본 파일·-wal)는 그대로다."""
+
+    def setUp(self):
+        from connectors import mindshare_ledger as ML
+        self.ML = ML
+        self.d = F.tmpdir("it-ms-ro-", self)
+
+    def wal_ledger(self):
+        db = F.mindshare_db(os.path.join(self.d, "wal", "book.sqlite"))
+        w = sqlite3.connect(db)
+        self.addCleanup(w.close)
+        w.execute("PRAGMA journal_mode=WAL")
+        w.execute("PRAGMA wal_autocheckpoint=0")
+        add = "INSERT INTO issues VALUES ('AB-9','AB','열려 있는 쓰기 연결의 일','파생','대기',?,?,NULL,NULL,NULL,NULL,NULL,'u9')"
+        w.execute(add, ("2026-12-04T00:00:05.000000+00:00",) * 2)
+        w.commit()                                        # 쓰는 연결을 열어 둔 채라 -wal 에 내용이 남는다(실제 장부와 같은 꼴)
+        self.assertGreater(os.path.getsize(db + "-wal"), 0)
+        return db
+
+    def test_the_ledger_connection_refuses_writes_with_and_without_wal(self):
+        plain = F.mindshare_db(os.path.join(self.d, "plain", "book.sqlite"))
+        for db in (plain, self.wal_ledger()):
+            c = self.ML.open_ro(db)
+            try:
+                with self.assertRaises(sqlite3.OperationalError, msg=db):
+                    c.execute("INSERT INTO decisions VALUES ('DX','AB','대기',NULL)")
+            finally:
+                c.close()
+
+    def test_the_turn_check_opens_the_ledger_read_only_and_leaves_its_data(self):
+        db = self.wal_ledger()
+        before = (F.read(db, "rb"), F.read(db + "-wal", "rb"))
+        real, seen = sqlite3.connect, []
+
+        def spy(*a, **k):
+            seen.append((a, k))
+            return real(*a, **k)
+        with mock.patch.object(self.ML.sqlite3, "connect", spy):
+            self.assertIs(self.ML.made_since(db, "2026-12-04T00:00:00.000000+00:00"), True)
+            self.assertIs(self.ML.made_since(db, "2026-12-04T00:00:06.000000+00:00"), False)
+        self.assertTrue(seen)
+        for a, k in seen:
+            self.assertTrue(k.get("uri"), (a, k))
+            self.assertIn("mode=ro", a[0])
+        self.assertEqual((F.read(db, "rb"), F.read(db + "-wal", "rb")), before)
 
 
 class Unchanged(_Hooked):
