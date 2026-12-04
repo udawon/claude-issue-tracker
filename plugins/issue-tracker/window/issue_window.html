@@ -117,6 +117,14 @@ html[data-theme="dark"],.th-dark{color-scheme:dark}
 .dfs{flex:0 0 auto}
 .l2d{display:flex;align-items:center;min-width:0;min-height:14px;line-height:14px;white-space:nowrap}
 .l2f .df{margin-left:6px}
+/* 답 기다리는 질문 N(0.8.0): 파생 표시와 같은 크기·색 · 같은 줄에 오면 6px 띄움 · 자리가 모자라면 말줄임(질문 수는 마우스를 올린 풍선에도) */
+.qn{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:400;letter-spacing:0;color:var(--text-2)}
+.l2d .df+.qn,.l2f .qn{margin-left:6px}
+.win.lv-na .l2 .qn{font-size:10.5px}
+.win.v6 li.dml.lv-sub{--mid:13.5px}
+.win.v6 li.dml.lv-ex{--mid:13px}
+.win.v6 li.dml.lv-sub > .rb{min-height:42px}
+.win.v6 li.dml.lv-ex > .rb{min-height:41px}
 .win.v6 .cx.dl{justify-content:flex-start;gap:0;padding-top:4px;padding-bottom:5px}
 .win.v6 li.dml.lv-main{--mid:14.5px}
 .win.v6 li.dml.lv-main > .rb{min-height:44px}
@@ -590,7 +598,13 @@ var LONG_NAME_RE=/^ISS-\d{6}-./;
 function longNameView(T){function L(c){return LONG_NAME_RE.test(c||'');}
   return (T.trees||[]).some(function(t){return (t.nodes||[]).some(function(n){return L(n.code);});})||(T.finished_trees||[]).some(function(f){return L(f.code);});}
 /* 마우스 올림 풍선(방사형 제목 막대 · 모아 보기 칸): 번호 + 제목 + (번호와 다르면) 누르면 복사되는 이름. 안쪽 번호(IT-n)는 안 보인다 */
-function tipText(n){var ref=copyRef(n,n.id),code=n.code||'',dt=detText(n);return ((code?code+' ':'')+(n.title||'')+(dt?' '+dt:'')+(ref&&ref!==code?' · '+ref:'')).replace(/^\s+|\s+$/g,'');}
+function tipText(n){var ref=copyRef(n,n.id),code=n.code||'',dt=detText(n),q=qText(n);return ((code?code+' ':'')+(n.title||'')+(dt?' '+dt:'')+(q?' · '+q:'')+(ref&&ref!==code?' · '+ref:'')).replace(/^\s+|\s+$/g,'');}
+/* 답 기다리는 질문(2026-12-04 · ISS-2026-12-04-mindshare-subissue-miss): 자료(lib/connect/payload)는 그 이슈가 기다리는 것을 hold_reasons 로
+   싣는다. 그 가운데 사용자 답을 기다리는 질문 = Mindshare 결정 카드(src ms_decision · 대기·보류 · connectors/mindshare_ledger)만 센다
+   (날짜·다른 이슈를 기다리는 것은 질문이 아니다). 전에는 자료에만 있고 창은 안 그려 질문이 걸린 이슈가 그냥 「진행」으로 보였다 */
+var QSRC={'ms_decision':1};
+function qCount(n){var r=n&&n.hold_reasons,c=0;if(!r||!r.length)return 0;for(var i=0;i<r.length;i++)if(r[i]&&QSRC[r[i].src])c++;return c;}
+function qText(n){var c=qCount(n);return c?'답 기다리는 질문 '+c:'';}
 /* 떼어 낸 메인 표시(2026-12-02 Mindshare 점검 글 · PM 판단): 자료(lib/connect/payload)가 맨 위로 떼어 낸 이슈에만 detached_from 을 싣는다
    (옛 부모 이름 · 모르면 빈 글). 다시 잇지 않는다(장부가 정본). 줄에는 창이 쓰는 짧은 이름(short · ISS-YYMMDD- 뗌) · 풍선·읽어 주기 글은 전체 이름.
    문구(2026-12-02 원님 「생각해보니 '~~에서 파생' 이거면 충분할거 같아!」): 늘 「(X에서 파생)」 · 모르면 「(파생)」.
@@ -947,6 +961,8 @@ Sticky.prototype.lState=function(n,compact){
 };
 /* 줄에 그리는 파생 표시: 「(」 + 옛 부모 이름(dfn · 자리가 모자라면 말줄임) + 꼬리(dfs · 「에서 파생)」 · 줄지 않음). 모르면 꼬리 하나 「(파생)」.
    화면 요소를 만드므로 배치 판단 덩어리 밖에 둔다(그 덩어리는 화면 요소를 안 씀 · chk_window_body PureBlocks) */
+/* 줄에 그리는 질문 수: 「답 기다리는 질문 N」(작은 회색 · 파생 표시와 같은 아래 줄 · 없으면 null) */
+function qEl(n){var t=qText(n);return t?el('span','qn',t):null;}
 function dfEl(n){if(!detText(n))return null;var f=codeText(n.detached_from),e=el('span','df');
   if(!f){e.appendChild(el('span','dfs','('+derivedText(f)+')'));return e;}
   e.appendChild(document.createTextNode('('));e.appendChild(el('span','dfn',f));e.appendChild(el('span','dfs',derivedText(f).slice(f.length)+')'));return e;}
@@ -966,28 +982,28 @@ Sticky.prototype.lRow=function(ln,lines,i,tr){
     b.dataset.act=k==='tfold'?'unfold':'copy';
     var full=n.title||n.id,shown=v6?listTitle(full):full;
     /* 파생 표시는 제목 바로 아래 줄 — 340 폭에서 같은 줄에 두면 제목과 표시가 둘 다 잘렸다(2026-12-02 캡처) */
-    var tt=el('span','tt',shown),dt=detText(n,true),df=dfEl(n);
-    var lab=(n.code||'')+' '+full+(dt?' '+detText(n):'')+', '+stateText(n);
+    var tt=el('span','tt',shown),dt=detText(n,true),df=dfEl(n),qn=qEl(n);
+    var lab=(n.code||'')+' '+full+(dt?' '+detText(n):'')+', '+stateText(n)+(qn?', '+qText(n):'');
     var cmp=null;if(k==='tfold'){cmp=el('span','cmp','아래 '+countsText(ln.counts));lab+=', 아래 이슈 접힘: '+countsText(ln.counts);}
     else if(ln.big&&ln.more&&!ln.open){cmp=el('span','cmp','아래 '+ln.more);lab+=', 아래 이슈 '+ln.more+'건 닫힘';}
     if(two){
       cx.classList.add('two');cx.appendChild(tt);
-      var l2=el('span','l2'+(df?' hasdf':''));l2.appendChild(el('span','cd',codeText(n.code)));if(df)l2.appendChild(df);if(cmp)l2.appendChild(cmp);l2.appendChild(this.lState(n,true));cx.appendChild(l2);
+      var l2=el('span','l2'+(df?' hasdf':''));l2.appendChild(el('span','cd',codeText(n.code)));if(df)l2.appendChild(df);if(qn)l2.appendChild(qn);if(cmp)l2.appendChild(cmp);l2.appendChild(this.lState(n,true));cx.appendChild(l2);
     }else if(nm){
       /* 이름이 긴 장부: 위 줄 = 제목(크기 그대로) + 접힌 수 + 오른쪽 상태 · 아래 줄 = 날짜 뗀 코드명(작은 회색).
          잊힌 줄은 지금처럼 제목 자리를 넓히려고 상태를 아래 줄로 내린다(코드명 오른쪽) */
       var fg=!!FORG[n.state];li.classList.add('nml');cx.classList.add('nm');
       l1.appendChild(tt);if(cmp)l1.appendChild(cmp);if(!fg)l1.appendChild(this.lState(n,v6));cx.appendChild(l1);
       /* 잊힌 줄에 파생 표시가 있으면 표시를 셋째 줄로(코드명·표시·상태가 한 줄에 몰려 둘 다 잘렸다 · 반증 2026-12-02) */
-      var low=df&&fg?null:df,l2n=el('span','l2n'+(low?' hasdf':''));l2n.appendChild(el('span','cd',codeText(n.code)));if(low)l2n.appendChild(low);if(fg)l2n.appendChild(this.lState(n,true));cx.appendChild(l2n);
+      var low=df&&fg?null:df,l2n=el('span','l2n'+(low?' hasdf':''));l2n.appendChild(el('span','cd',codeText(n.code)));if(low)l2n.appendChild(low);if(qn)l2n.appendChild(qn);if(fg)l2n.appendChild(this.lState(n,true));cx.appendChild(l2n);
       if(df&&!low){var l3=el('span','l2d');l3.appendChild(df);cx.appendChild(l3);}
     }else if(this.lv==='da'&&FORG[n.state]){
       /* 잊힌 줄만 두 줄: 상태 칸을 아래 줄로 내려 제목 자리를 넓힌다 */
       cx.classList.add('fg2');l1.appendChild(el('span','cd',codeText(n.code)));l1.appendChild(tt);if(cmp)l1.appendChild(cmp);cx.appendChild(l1);
-      var l2f=el('span','l2f');l2f.appendChild(this.lState(n,true));if(df)l2f.appendChild(df);cx.appendChild(l2f);
+      var l2f=el('span','l2f');l2f.appendChild(this.lState(n,true));if(df)l2f.appendChild(df);if(qn)l2f.appendChild(qn);cx.appendChild(l2f);
     }else{
       l1.appendChild(el('span','cd',codeText(n.code)));l1.appendChild(tt);if(cmp)l1.appendChild(cmp);l1.appendChild(this.lState(n,v6));cx.appendChild(l1);
-      if(df){li.classList.add('dml');cx.classList.add('dl');var l2d=el('span','l2d');l2d.appendChild(df);cx.appendChild(l2d);}
+      if(df||qn){li.classList.add('dml');cx.classList.add('dl');var l2d=el('span','l2d');if(df)l2d.appendChild(df);if(qn)l2d.appendChild(qn);cx.appendChild(l2d);}
     }
     b.dataset.id=n.id;b.setAttribute('aria-label',lab+'. 이슈 번호 '+copyRef(n,n.id));
   }

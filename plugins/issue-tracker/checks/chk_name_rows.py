@@ -24,6 +24,8 @@
                 「에서 파생)」 꼬리는 줄지 않는 조각(옛 부모 이름만 말줄임 · 같은 줄 코드명이 먼저 줆) ·
                 이름이 긴 장부의 잊힌 줄은 표시를 셋째 줄로(반증 2026-12-02: 340 폭에서 「파생」이 잘림)
   StateLegend   바닥줄 아래 한 줄: 「진행 = 7일 안에 손댐 · 보류는 기다릴 날짜·조건이 적힌 것만」 · 마우스를 올리면 잊힘 날수까지
+  QuestionMark  사용자 답을 기다리는 Mindshare 결정 카드가 걸린 이슈 줄은 제목 아래 줄에 「답 기다리는 질문 N」(서브·엑스트라도 ·
+                날짜·다른 이슈 기다림은 안 셈 · 파생 표시와 한 줄 · 잊힌 줄·두 줄 보기·이름이 긴 장부는 이미 있는 아래 줄에 · 풍선에도 · 0.8.0)
 """
 from __future__ import annotations
 
@@ -355,6 +357,60 @@ class StateLegend(_Rows):
         css = src[src.index("<style>"):src.index("</style>")]
         self.assertIn(".wleg{", css)
         self.assertNotIn("—", got_legend_text(src))
+
+
+def qs(n, *ids, src="ms_decision"):
+    """노드 꼴 하나에 기다림(hold_reasons · lib/connect/payload)을 붙인다. Mindshare 결정 카드 = src ms_decision."""
+    return "Object.assign(%s,{hold_reasons:%s})" % (n, json.dumps([{"src": src, "what": i} for i in ids]))
+
+
+class QuestionMark(_Rows):
+    """2026-12-04(ISS-2026-12-04-mindshare-subissue-miss): Mindshare 결정 카드(사용자 답을 기다리는 질문 · D 번호)를 이 추적기가 읽어
+    자료(hold_reasons · src ms_decision)에는 실었지만 창은 하나도 안 그렸다. 그래서 질문이 걸린 이슈가 그냥 「진행」으로 보였다.
+    이슈 줄 아래에 「답 기다리는 질문 N」(작은 회색 · 파생 표시와 같은 자리 꼴) · 날짜·다른 이슈를 기다리는 것은 세지 않는다 ·
+    풍선·읽어 주기 글에도."""
+
+    def test_a_row_with_open_questions_says_how_many_under_the_title(self):
+        row = self.js("rowsOf(T([%s]))[0]" % qs("N('JC','JC','팝업 점검','진행',0)", "D1176", "D1177"))
+        self.assertEqual(row["lines"], [["l1", ["cd=JC", "tt=팝업 점검", "st=진행"]], ["l2d", ["qn=답 기다리는 질문 2"]]])
+        self.assertIn("dml", row["li"].split())                             # 두 줄 높이는 줄(li) 단위로
+        self.assertIn("답 기다리는 질문 2", row["aria"])
+
+    def test_sub_and_extra_rows_get_it_too(self):
+        rows = self.js("rowsOf(T([N('JC','JC','메인','진행',0),%s,%s]))" % (
+            qs("Object.assign(N('JC-22','JC-22','쿠폰 목록','진행',1),{parent:'JC'})", "D1"),
+            qs("Object.assign(N('JC-22-1','JC-22-1','목록 시안','진행',2),{parent:'JC-22'})", "D2", "D3")))
+        self.assertEqual([r["lines"][-1] for r in rows[1:]], [["l2d", ["qn=답 기다리는 질문 1"]], ["l2d", ["qn=답 기다리는 질문 2"]]])
+        self.assertEqual([r["li"].split()[1] for r in rows[1:]], ["lv-sub", "lv-ex"])
+        self.assertTrue(all("dml" in r["li"].split() for r in rows[1:]))
+        self.assertNotIn("dml", rows[0]["li"].split())                      # 질문 없는 줄은 한 줄 그대로
+
+    def test_only_questions_are_counted(self):
+        got = self.js("[qCount(%s),qCount(%s),qCount(%s),qCount(N('A','A','x','진행',0))]" % (
+            qs("N('A','A','x','진행',0)", "2026-12-20", src="date"), qs("N('A','A','x','진행',0)", "A-1", src="issue"),
+            "Object.assign(N('A','A','x','진행',0),{hold_reasons:[{src:'ms_decision',what:'D1'},{src:'date',what:'2026-12-20'}]})"))
+        self.assertEqual(got, [0, 0, 1, 0])
+        row = self.js("rowsOf(T([%s]))[0]" % qs("N('A','A','날짜 기다림','진행',0)", "2026-12-20", src="date"))
+        self.assertEqual(len(row["lines"]), 1)
+
+    def test_it_sits_beside_the_other_second_line_marks(self):
+        both = self.js("rowsOf(T([%s]))[0]" % qs(det("N('EQ','EQ','결제 화면 정리','진행',0)", "EN-1-10"), "D9"))
+        self.assertEqual(both["lines"][1], ["l2d", ["df=(EN-1-10에서 파생)", "qn=답 기다리는 질문 1"]])
+        gone = self.js("rowsOf(T([%s]))[0]" % qs("N('EQ','EQ','오래 둔 일','잊혀진',0,20)", "D9"))
+        self.assertEqual([[c.split("=")[0] for c in ln[1]] for ln in gone["lines"]], [["cd", "tt"], ["st", "qn"]])
+        two = self.js("rowsOf(T([%s]),'na')[0]" % qs("N('EQ','EQ','두 줄 보기','진행',0)", "D9"))
+        self.assertEqual([c.split("=")[0] for c in two["lines"][1][1]], ["cd", "qn", "st"])
+        longn = self.js("rowsOf(T([%s]))[0]" % qs("N('IT-4','ISS-261201-pay-screen','결제 화면','진행',0)", "D9"))
+        self.assertEqual([[c.split("=")[0] for c in ln[1]] for ln in longn["lines"]], [["tt", "st"], ["cd", "qn"]])
+
+    def test_the_hover_text_names_it(self):
+        self.assertIn("답 기다리는 질문 2", self.js("tipText(%s)" % qs("N('JC','JC','팝업 점검','진행',0)", "D1", "D2")))
+
+    def test_the_style_for_it_exists(self):
+        css = self.html()[self.html().index("<style>"):self.html().index("</style>")]
+        self.assertIn(".qn{", css)
+        for lv in ("lv-sub", "lv-ex"):
+            self.assertIn("li.dml.%s" % lv, css)
 
 
 def got_legend_text(src):
