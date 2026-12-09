@@ -21,6 +21,13 @@
               (Claude Code 2.1.332 의 도구 설명 상한 FNr=4096 · 설치본 글자 확인) · 이슈 만들기 · 보기 결과에 제안 한 줄(훅 없는 화면)
   Cli         터미널 organize · 자동 작업 종료 2 · Claude 가 Bash 로 부른 옮기기는 사람 말 뒤에만 · 사람이 친 명령은 바로
   ProposeTree 처음 켤 때 제안 후보: 커밋 묶음 이름이 든 브랜치는 그 묶음 밑 서브로 보이고 「예」면 그대로 만듦 · 만든 뒤 바로 제안하지 않음
+  SessionGate 검증 2026-12-09 결함 ①②: 「사람이 답했다」는 안을 보인 그 세션 · 그 폴더(전체 경로)의 사람 말만 · 세션 표시는 도구 결과의
+              안 표지(itplan-…)를 PostToolUse 훅이 읽어 붙임 · claude -p 로 뜬 세션의 말은 진입점이 무엇이든 사람 말이 아님(0.8.1 판정과
+              같은 함수) · 같은 이름의 다른 폴더에서는 도구도 옮기지 않음
+  StaleTargets 결함 ④⑥: 안 뒤에 끝나거나 취소된 새 부모 밑으로는 그 항목만 안 옮기고 까닭을 알림(일반 옮기기와 같은 검사) · 되돌리기는
+              끝난 옛 부모 밑으로 돌려놓지 않고 지금 자리에 두고 알림
+  MutationGaps 결함 ⑨: 새 안은 옛 「들었음」을 안 물려받음 · 자동 작업의 보기 결과는 제안을 쓰지도 내지도 않음 · 같은 초의 말은 답이 아님 ·
+              고칠 곳(change)도 고리 · 3단 검사 · Mindshare 세션 제안은 기계 세션(local-agent 진입점 포함)에서 안 함
 지어낸 폴더 · 제목 · 문장만 쓴다.
 """
 from __future__ import annotations
@@ -47,8 +54,10 @@ try:
     import organize as OG  # noqa: E402
 except ImportError:          # 정리 부분이 없는 판에서도 시험이 하나씩 빨개지게(통째로 한 줄 오류가 아니라)
     OG = None
+from unittest import mock  # noqa: E402
 from chk_desktop import DeskBase  # noqa: E402  훅 · 도구 서버를 실제 꼴로 부르는 도우미(시험 없음)
 from chk_ms_turn import FAKE_PY, make_ms_folder  # noqa: E402
+from chk_entry import under  # noqa: E402  이름 붙인 셸을 겹쳐 「claude → 셸 → 훅」 사슬을 만드는 도우미
 
 PY = sys.executable
 HOOK = os.path.join(PLUGIN, "hooks", "hook.py")
@@ -56,6 +65,8 @@ SERVER = os.path.join(PLUGIN, "mcp", "server.py")
 CLI = os.path.join(PLUGIN, "bin", "issue-tracker")
 AT = ic.parse_t("2026-12-09T01:00:00+00:00")
 NOW = "2026-12-09T01:00:00+00:00"
+L5 = "2026-12-09T01:05:00+00:00"
+L6 = "2026-12-09T01:06:00+00:00"
 TOOL = ic.TOOL_PREFIX + "issue_organize"
 BANNED = ("—", "나무", "잊힌", "살아 있")
 
@@ -357,9 +368,21 @@ class _Store(DeskBase):
     def nums(self):
         return sorted(v["n"] for v in self.db()["issues"].values())
 
-    def pre(self, args, **kw):
-        out = self.hook("PreToolUse", self.app, {"tool_name": TOOL, "tool_input": args}, **kw)
+    def pre(self, args, sid="S1", folder=None, **kw):
+        out = self.hook("PreToolUse", folder or self.app, {"tool_name": TOOL, "tool_input": args}, sid=sid, **kw)
         return (out.get("hookSpecificOutput") or {}).get("permissionDecision"), out
+
+    def show_plan(self, moves, sid="S1", folder=None, **kw):
+        """실제 순서 그대로: 도구 서버가 안을 받고(그 폴더에서) → 같은 세션의 PostToolUse 훅이 도구 결과를 받는다."""
+        folder = folder or self.app
+        text, err = self.tool(folder, "issue_organize", {"moves": moves}, **kw)
+        self.assertFalse(err, text)
+        self.hook("PostToolUse", folder, {"tool_name": TOOL, "tool_input": {"moves": moves},
+                                          "tool_response": [{"type": "text", "text": text}]}, sid=sid, **kw)
+        return text
+
+    def plan(self):
+        return ((self.db().get("org") or {}).get("app") or {}).get("plan")
 
 
 class HookFlow(_Store):
@@ -392,9 +415,7 @@ class HookFlow(_Store):
         self.assertNotIn(OG.POINT_HEAD, self.ctx(o))
 
     def test_moving_is_denied_until_a_person_speaks_after_the_plan(self):
-        st = ic.Store(self.data)
-        with st.tx() as db:
-            OG.register(db, ic.parse_t(NOW), "app", {"#2": "#1"})
+        self.show_plan({"#2": "#1"})
         dec, out = self.pre({"apply": True})
         self.assertEqual(dec, "deny", out)
         self.assertIn("답", out["hookSpecificOutput"]["permissionDecisionReason"])
@@ -480,12 +501,21 @@ class Cli(_Store):
         self.assertIsNone(self.db()["issues"]["2"].get("pa"))
 
     def test_claude_through_bash_moves_only_after_a_person_speaks(self):
-        self.assertEqual(self.cli(["--move", "#2=#1"]).returncode, 0)
-        p = self.cli(["--apply"])
+        """Claude 가 Bash 로 부른 꼴: Claude Code 가 그 명령에 CLAUDE_CODE_SESSION_ID 를 준다(2.1.332 설치본 글자). 안을 보인 출력은
+        Bash 의 PostToolUse 훅이 읽어 그 세션 표시를 붙이고, 옮기기는 그 세션의 사람 말 뒤에만 된다."""
+        p = self.cli(["--move", "#2=#1"], CLAUDE_CODE_SESSION_ID="S1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.hook("PostToolUse", self.app, {"tool_name": "Bash", "tool_input": {"command": "issue-tracker organize --move"},
+                                            "tool_response": {"stdout": p.stdout, "stderr": ""}}, sid="S1")
+        p = self.cli(["--apply"], CLAUDE_CODE_SESSION_ID="S1")
         self.assertEqual(p.returncode, 2, p.stdout)
         self.assertIsNone(self.db()["issues"]["2"].get("pa"))
-        self.hook("UserPromptSubmit", self.app, {"prompt": "좋아"}, ISSUE_TRACKER_NOW="2026-12-09T01:05:00+00:00")
-        p = self.cli(["--apply"], ISSUE_TRACKER_NOW="2026-12-09T01:06:00+00:00")
+        self.hook("UserPromptSubmit", self.app, {"prompt": "좋아"}, sid="S1", ISSUE_TRACKER_NOW=L5)
+        p = self.cli(["--apply"], CLAUDE_CODE_SESSION_ID="S2", ISSUE_TRACKER_NOW=L6)      # 다른 세션의 Bash
+        self.assertEqual(p.returncode, 2, p.stdout)
+        p = self.cli(["--apply"], ISSUE_TRACKER_NOW=L6)                                   # 세션 번호 없음 = 확인 못 함
+        self.assertEqual(p.returncode, 2, p.stdout)
+        p = self.cli(["--apply"], CLAUDE_CODE_SESSION_ID="S1", ISSUE_TRACKER_NOW=L6)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(self.db()["issues"]["2"].get("pa"), 1)
 
@@ -615,6 +645,197 @@ class ProposeTree(unittest.TestCase):
         self.assertEqual(branch["pa"], group["n"])
         self.assertIsNone(group["pa"])
         self.assertTrue((db.get("org") or {}).get("shop", {}).get("nudge"))              # 만든 그대로를 기준으로(바로 또 제안 안 함)
+
+
+class SessionGate(_Store):
+    """검증 2026-12-09 결함 ①②(PM 크리티컬): 「사람이 답했다」가 폴더 이름 단위라 다른 대화 · 같은 이름 다른 폴더 · claude -p 자동
+    작업의 말로도 관문이 열렸다. 사용자는 같은 폴더에 대화를 여러 개 띄워 두고, 자동 작업도 같은 폴더에서 돈다."""
+
+    def test_only_the_session_that_was_shown_the_plan_opens_it(self):
+        self.show_plan({"#2": "#1"}, sid="S1")
+        self.assertTrue(self.plan().get("sid"))                                          # 안을 보인 세션 표시(원문 아님)
+        self.assertNotIn("S1", json.dumps(self.plan()))
+        self.hook("UserPromptSubmit", self.app, {"prompt": "좋아"}, sid="S2", ISSUE_TRACKER_NOW=L5)   # 다른 대화의 말
+        for sid in ("S1", "S2"):
+            self.assertEqual(self.pre({"apply": True}, sid=sid, ISSUE_TRACKER_NOW=L6)[0], "deny", sid)
+        _, out = self.pre({"apply": True}, sid="S2", ISSUE_TRACKER_NOW=L6)
+        self.assertIn("다른 대화", out["hookSpecificOutput"]["permissionDecisionReason"])     # 이 대화에서 다시 보이라는 까닭
+        self.hook("UserPromptSubmit", self.app, {"prompt": "좋아"}, sid="S1", ISSUE_TRACKER_NOW=L5)
+        self.assertNotEqual(self.pre({"apply": True}, sid="S1", ISSUE_TRACKER_NOW=L6)[0], "deny")
+        self.assertEqual(self.pre({"apply": True}, sid="S2", ISSUE_TRACKER_NOW=L6)[0], "deny")   # 다른 대화의 옮기기
+
+    def test_a_folder_with_the_same_name_elsewhere_does_not_open_or_move_it(self):
+        other = os.path.join(self.tmp, "elsewhere", "app")
+        os.makedirs(other)
+        self.show_plan({"#2": "#1"}, sid="S1")
+        self.hook("UserPromptSubmit", other, {"prompt": "좋아"}, sid="S1", ISSUE_TRACKER_NOW=L5)
+        self.assertEqual(self.pre({"apply": True}, sid="S1", ISSUE_TRACKER_NOW=L6)[0], "deny")
+        self.assertEqual(self.pre({"apply": True}, sid="S1", folder=other, ISSUE_TRACKER_NOW=L6)[0], "deny")
+        text, err = self.tool(other, "issue_organize", {"apply": True}, ISSUE_TRACKER_NOW=L6)   # 훅 없이 도구만(그 폴더에서)
+        self.assertTrue(err, text)
+        self.assertIsNone(self.db()["issues"]["2"].get("pa"))
+
+    @F.posix_only("이름 붙인 셸 사슬로 띄운 claude -p 를 흉내 낸다")
+    def test_words_from_a_print_run_are_not_a_person_whatever_the_entrypoint(self):
+        """claude -p 는 진입점을 물려받는다(앱 Code 안 = claude-desktop · VS Code 안 = claude-vscode · 0.8.1 판정 근거). 같은 세션 번호를
+        주어 「세션 대조」를 빼고 「사람 말인가」만 본다."""
+        for ep in ("claude-desktop", "claude-vscode", "cli"):
+            self.show_plan({"#2": "#1"}, sid="S1")
+            payload = {"hook_event_name": "UserPromptSubmit", "cwd": self.app, "session_id": "S1", "prompt": "밤새 보고서 만들어"}
+            r = under(("claude", "sh"), [PY, HOOK, "UserPromptSubmit"], ("-p", "밤새 보고서 만들어"),
+                      input=json.dumps(payload, ensure_ascii=False), capture_output=True, text=True, encoding="utf-8",
+                      env=self.env(self.app, CLAUDE_CODE_ENTRYPOINT=ep, ISSUE_TRACKER_NOW=L5), timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(self.plan().get("heard"), ep)
+            self.assertEqual(self.pre({"apply": True}, sid="S1", ISSUE_TRACKER_NOW=L6)[0], "deny", ep)
+
+    def test_the_speech_judgment_is_the_print_run_judgment(self):
+        import follow
+        with mock.patch.object(ic, "launch_mode", lambda limit=4: "print"):
+            for ep in ("claude-desktop", "claude-vscode", "cli", "local-agent", "sdk-cli"):
+                self.assertTrue(follow.why_machine({"prompt": "좋아"}, {"CLAUDE_CODE_ENTRYPOINT": ep}), ep)
+        with mock.patch.object(ic, "launch_mode", lambda limit=4: "tty"):
+            for ep in ("claude-desktop", "claude-vscode", "cli"):
+                self.assertEqual(follow.why_machine({"prompt": "좋아"}, {"CLAUDE_CODE_ENTRYPOINT": ep}), "", ep)
+            self.assertTrue(follow.why_machine({"prompt": "좋아"}, {"CLAUDE_CODE_ENTRYPOINT": "local-agent"}))   # 앞 판 그대로(더 좁히지 않음)
+
+    def test_the_session_mark_needs_this_plans_tag(self):
+        text, _ = self.tool(self.app, "issue_organize", {"moves": {"#2": "#1"}})
+        self.assertRegex(text, r"itplan-[0-9a-f]{8}")
+        self.hook("PostToolUse", self.app, {"tool_name": TOOL, "tool_input": {"moves": {}},
+                                            "tool_response": [{"type": "text", "text": "itplan-00000000"}]}, sid="S1")
+        self.assertFalse(self.plan().get("sid"))                                         # 다른 안의 표지
+        self.hook("UserPromptSubmit", self.app, {"prompt": "좋아"}, sid="S1", ISSUE_TRACKER_NOW=L5)
+        self.assertEqual(self.pre({"apply": True}, sid="S1", ISSUE_TRACKER_NOW=L6)[0], "deny")   # 표시 없는 안 = 옮기지 않음
+
+
+class StaleTargets(unittest.TestCase):
+    """검증 결함 ④⑥: 정리 옮기기 · 되돌리기가 일반 옮기기 검사(끝난 이슈 밑 · 다른 폴더 밑 거절)를 안 거쳤다."""
+
+    def setUp(self):
+        self.db, self.i = site_db()
+
+    def test_a_new_parent_finished_after_the_plan_keeps_that_item_and_says_why(self):
+        i = self.i
+        OG.register(self.db, T(), "app", {h(i["pop"]): h(i["m"]), h(i["refs"]): h(i["pay"])})
+        ic.update_issue(self.db, i["pay"]["code"], T(0.5), status="끝남")
+        line = OG.apply(self.db, T(1), "app")
+        self.assertEqual(pa_of(self.db, i["pop"]), i["m"]["n"])                           # 나머지는 보인 안 그대로
+        self.assertIsNone(pa_of(self.db, i["refs"]))                                      # 끝난 새 부모 밑으로는 안 감
+        first = line.splitlines()[0]
+        self.assertIn("옮김 1", first)
+        self.assertIn(h(i["refs"]), first)
+        self.assertIn("끝남", first)
+
+    def test_a_cancelled_new_parent_too_and_nothing_left_moves_nothing(self):
+        i = self.i
+        OG.register(self.db, T(), "app", {h(i["pop"]): h(i["m"])})
+        ic.update_issue(self.db, i["m"]["code"], T(0.5), status="취소", subs={i["note"]["code"]: "detach"})
+        snap = json.dumps(self.db["issues"], sort_keys=True)
+        line = OG.apply(self.db, T(1), "app")
+        self.assertEqual(json.dumps(self.db["issues"], sort_keys=True), snap)
+        self.assertIn(h(i["pop"]), line)
+        self.assertIn("취소", line)
+        self.assertIsNone(plan_of(self.db))
+
+    def test_undo_does_not_put_an_issue_back_under_a_finished_old_parent(self):
+        i = self.i
+        OG.register(self.db, T(), "app", {h(i["note"]): h(i["mail"]), h(i["pop"]): h(i["m"])})
+        OG.apply(self.db, T(1), "app")
+        ic.update_issue(self.db, i["m"]["code"], T(1.5), status="끝남", subs={i["pop"]["code"]: "detach"})
+        line = OG.undo(self.db, T(2), "app")
+        self.assertEqual(pa_of(self.db, i["note"]), i["mail"]["n"])                       # 옛 부모(#1)가 끝나 지금 자리 그대로
+        self.assertEqual(self.db["issues"][str(i["note"]["n"])]["st"], "진행")
+        self.assertIn(h(i["note"]), line)
+        self.assertIn("끝남", line)
+
+
+class MutationGaps(_Store):
+    """검증 결함 ⑨: 방어를 지워도 시험이 초록이던 다섯 자리(M5 · M7 · M9 · M10 · M11 · 지금 코드는 맞게 돈다)."""
+
+    def test_m5_a_new_plan_does_not_inherit_an_earlier_answer(self):
+        db, i = site_db()
+        OG.register(db, T(), "app", {h(i["pop"]): h(i["m"])})
+        OG.stamp(db, OG._org(db, "app")["plan"]["id"], "S1")
+        self.assertTrue(OG.mark_heard(db, T(0.1), "app", "S1"))
+        self.assertIsNone(OG.apply_blocked(db, T(0.2), "app", "S1"))
+        OG.register(db, T(0.3), "app", {h(i["my"]): h(i["m"])})
+        OG.stamp(db, OG._org(db, "app")["plan"]["id"], "S1")
+        self.assertFalse(OG._org(db, "app")["plan"].get("heard"))
+        self.assertTrue(OG.apply_blocked(db, T(0.4), "app", "S1"))
+
+    def test_the_session_mark_goes_only_to_the_tagged_plan_and_only_once(self):
+        db, i = site_db()
+        OG.register(db, T(), "app", {h(i["pop"]): h(i["m"])})
+        pid = OG._org(db, "app")["plan"]["id"]
+        self.assertFalse(OG.stamp(db, "00000000", "S1"))                                 # 다른 안의 표지
+        self.assertFalse(OG._org(db, "app")["plan"].get("sid"))
+        self.assertTrue(OG.stamp(db, pid, "S1"))
+        self.assertFalse(OG.stamp(db, pid, "S2"))                                        # 다른 세션이 덮지 못함
+        self.assertEqual(OG._org(db, "app")["plan"]["sid"], OG.sid_key("S1"))
+
+    def test_m7_the_listing_nudge_checks_for_a_machine_run_itself(self):
+        """도구 서버 꼬리 제안(nudge_tail)의 자동 작업 확인. 지금은 규칙 자리(guide_places)도 자동 작업이면 비어 겹으로 막는다 — 그
+        판정이 바뀌어도 이 자리가 혼자 막는지 본다."""
+        sys.path.insert(0, os.path.join(PLUGIN, "mcp"))
+        import server as SV
+        st = ic.Store(self.data)
+        env = {"ISSUE_TRACKER_DATA": self.data, "CLAUDE_PROJECT_DIR": self.app}
+        places = mock.patch.object(SV.ic, "guide_places", lambda env=None: {"desc", "start", "turn"})
+        with places, mock.patch.dict(os.environ, env), mock.patch.object(SV.ic, "headless", lambda env=None, mode=None: True):
+            self.assertEqual(SV.nudge_tail(st, ic.parse_t(NOW), "app"), "")
+        with places, mock.patch.dict(os.environ, env), mock.patch.object(SV.ic, "headless", lambda env=None, mode=None: False):
+            self.assertIn(OG.NUDGE_HEAD, SV.nudge_tail(st, ic.parse_t(NOW), "app"))        # 시험 준비 확인: 사람이면 냄
+
+    def test_m9_words_in_the_same_second_as_the_plan_are_not_an_answer(self):
+        db, i = site_db()
+        OG.register(db, T(), "app", {h(i["pop"]): h(i["m"])})
+        OG.stamp(db, OG._org(db, "app")["plan"]["id"], "S1")
+        self.assertFalse(OG.mark_heard(db, T(), "app", "S1"))
+        self.assertTrue(OG.apply_blocked(db, T(), "app", "S1"))
+        self.show_plan({"#2": "#1"}, sid="S1")
+        self.hook("UserPromptSubmit", self.app, {"prompt": "좋아"}, sid="S1")            # 안과 같은 시각(NOW)
+        self.assertEqual(self.pre({"apply": True}, sid="S1")[0], "deny")
+
+    def test_m10_a_correction_is_checked_for_rings_and_depth(self):
+        for change in ({"#1": "#2"}, {"#3": "#2", "#4": "#3"}):       # #2→#1 안에 #1→#2(고리) · #2 밑 #3 밑 #4(4단)
+            db = ic.empty_db()
+            for k in range(6):
+                mk(db, "일 %d" % k, "work-item-%d" % k)
+            OG.register(db, T(), "app", {"#2": "#1"})
+            snap = json.dumps(db["issues"], sort_keys=True)
+            with self.assertRaises(ic.TrackerError, msg=change):
+                OG.apply(db, T(1), "app", change=change)
+            self.assertEqual(json.dumps(db["issues"], sort_keys=True), snap, change)
+
+    def test_m7_a_machine_run_listing_neither_carries_nor_spends_the_nudge(self):
+        before = F.read(os.path.join(self.data, "issues.json"))
+        for name, args in (("issue_list", {}), ("issue_list", {"view": True})):
+            text, _ = self.tool(self.app, name, args, CLAUDE_CODE_ENTRYPOINT="sdk-cli")
+            self.assertNotIn(OG.NUDGE_HEAD, text)
+        self.assertEqual(F.read(os.path.join(self.data, "issues.json")), before)
+        text, _ = self.tool(self.app, "issue_list", {})
+        self.assertIn(OG.NUDGE_HEAD, text)                                                # 아껴 둔 한 번은 사람 세션에
+
+
+class MsMachineStart(DeskBase):
+    def test_m11_a_machine_session_in_mindshare_gets_no_nudge_and_does_not_spend_it(self):
+        ms = os.path.join(self.tmp, "office")
+        ledger = F.mindshare_db(os.path.join(self.tmp, "home", ".mindshare", "book.sqlite"))
+        make_ms_folder(ms, ledger)
+        c = sqlite3.connect(ledger)
+        for j in range(3):
+            c.execute("INSERT INTO issues VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      ("Z%d" % j, None, "새 큰 일 %d" % j, "필수", "진행", "2026-12-01T00:00:00+00:00",
+                       "2026-12-01T00:00:00+00:00", None, None, None, None, None, "uz%d" % j))
+        c.commit()
+        c.close()
+        kw = {"ISSUE_TRACKER_UPDATE_CHECK": "0", "ISSUE_TRACKER_NOW": NOW}
+        for ep in ("local-agent", "sdk-cli"):                    # 사람 말 판정이 기계로 보는 세션(local-agent 는 앞 판부터 기계)
+            _, ctx = self.start(ms, sid="M-" + ep, CLAUDE_CODE_ENTRYPOINT=ep, **kw)
+            self.assertNotIn("정리 제안", ctx, ep)
+        _, ctx = self.start(ms, sid="M-cli", CLAUDE_CODE_ENTRYPOINT="cli", **kw)
+        self.assertIn("정리 제안", ctx)
 
 
 if __name__ == "__main__":

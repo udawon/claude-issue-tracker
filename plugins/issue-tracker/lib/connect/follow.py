@@ -95,8 +95,9 @@ def _project_folders(payload: dict, env) -> list:
 def why_machine(payload: dict, env) -> str:
     if payload.get("agent_id") or payload.get("agentId"):
         return "subagent"
-    if (env.get("CLAUDE_CODE_ENTRYPOINT") or "") in MACHINE_ENTRYPOINTS and env.get("ISSUE_TRACKER_TEST_AS_HUMAN") != "1":
-        return "headless"                 # 시험용 예외: 격리 claude -p 로 「사람 첫 세션」을 재현할 때만
+    if ic.machine_session(env, MACHINE_ENTRYPOINTS):
+        return "headless"                 # 자동 작업 판정과 한 함수(띄운 claude 가 -p 면 진입점이 무엇이든 · 검증 2026-12-09 결함 ②) ·
+        #                                   시험용 예외: 격리 claude -p 로 「사람 첫 세션」을 재현할 때만(ISSUE_TRACKER_TEST_AS_HUMAN=1)
     if payload.get("source") in MACHINE_SOURCES:      # Claude Code 가 「사람이 안 친 글」이라고 알려 줌(sdk 는 위 헤드리스 규칙)
         return "source:%s" % payload.get("source")
     origin = payload.get("origin")

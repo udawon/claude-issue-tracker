@@ -60,6 +60,8 @@ WRITE_TOOLS = ("issue_new", "issue_update", "issue_organize")   # 기록을 바�
 DESKTOP_ENTRIES = ("claude-desktop", "claude-desktop-3p")   # Claude 데스크톱 앱(Code 화면)이 띄운 Claude Code 의 진입점 이름
 HEADLESS_ENTRIES = ("sdk-cli", "sdk-ts", "sdk-py", "mcp", "claude-code-github-action", "bench")   # 다른 프로그램이 띄운 자동 작업의
 #   진입점 — 띄운 claude 의 명령줄을 못 읽거나 SDK 꼴일 때 이 값으로 가른다(원님 기준 Q7 · headless). local-agent 는 일부러 뺐다
+MACHINE_SPEECH_ENTRIES = HEADLESS_ENTRIES + ("local-agent", "local_agent")   # 사람 말이 아닌 세션의 진입점(따라가기 · 카드 답 ·
+#   정리 승인이 쓰는 machine_session) — 이슈를 만들지 않는 자동 작업(HEADLESS_ENTRIES)보다 하나 넓다(local-agent 는 앞 판부터 기계로 봄)
 HEADLESS_TEXT = ("이슈 추적기: 다른 프로그램이 띄운 자동 작업이라 이슈를 만들지 않았습니다. 기록은 이 작업을 띄운 쪽이 합니다. "
                  "다른 길(터미널 명령 등)로 만들지 마세요.")
 HEADLESS_CONNECT_TEXT = ("이슈 추적기: 다른 프로그램이 띄운 자동 작업이라 연결을 고르지 않았습니다. 이 물음은 사람이 고르고, "
@@ -1247,6 +1249,18 @@ def _depth_error(db, p):
         % (p["code"], p["title"], where, sub["code"] if sub else "?", sub["title"] if sub else "?", sub["code"] if sub else "?"))
 
 
+def target_refusal(it, to):
+    """to 밑으로 it 를 둘 수 없는 까닭(다른 폴더 이슈 · 끝난 · 취소된 이슈) 또는 None. 일반 옮기기(_move_target)와 정리 옮기기 ·
+    정리 되돌리기(lib/organize)가 같은 검사를 쓴다(검증 2026-12-09 결함 ④⑥: 정리는 이 검사를 안 거쳐 끝난 이슈 밑으로 옮겼다)."""
+    if to.get("proj") != it.get("proj"):         # 다른 폴더 이슈 밑: 이 폴더 목록에서 부모를 못 보여 「그 이슈는 진행」 같은 꼬리표가 붙었다(반증 4)
+        return ("%s 는 다른 폴더의 이슈라 그 밑으로 옮기지 않습니다(부모와 아래 일은 같은 폴더). 아무것도 바꾸지 않았습니다. "
+                "이 폴더의 이슈를 고르세요." % to["code"])
+    if to["st"] in CLOSED:
+        return ("%s 「%s」는 %s 상태라 그 밑으로 옮기지 않습니다. 아무것도 바꾸지 않았습니다. "
+                "그 이슈를 다시 열거나 다른 이슈를 고르세요." % (to["code"], to["title"], to["st"]))
+    return None
+
+
 def _move_target(db, it, ref):
     """옮길 자리를 본다(아무것도 안 바꿈) → 옮길 부모 · 이미 그 밑이면 None. 다른 폴더 이슈 밑 · 끝난 이슈 밑 · 자기 자신이나
     자기 아래(고리) · 3단을 넘겨 더 깊어지는 옮김은 거절한다. 옛 깊은 나무(4단 이상)는 지금보다 더 깊어지지만 않으면 옮긴다(얕게 옮기기 · 제자리 높이)."""
@@ -1256,12 +1270,9 @@ def _move_target(db, it, ref):
                            % (it["code"], it["title"], to["code"]))
     if to["n"] == it.get("pa"):
         return None
-    if to.get("proj") != it.get("proj"):         # 다른 폴더 이슈 밑: 이 폴더 목록에서 부모를 못 보여 「그 이슈는 진행」 같은 꼬리표가 붙었다(반증 4)
-        raise TrackerError("%s 는 다른 폴더의 이슈라 그 밑으로 옮기지 않습니다(부모와 아래 일은 같은 폴더). 아무것도 바꾸지 않았습니다. "
-                           "이 폴더의 이슈를 고르세요." % to["code"])
-    if to["st"] in CLOSED:
-        raise TrackerError("%s 「%s」는 %s 상태라 그 밑으로 옮기지 않습니다. 아무것도 바꾸지 않았습니다. "
-                           "그 이슈를 다시 열거나 다른 이슈를 고르세요." % (to["code"], to["title"], to["st"]))
+    why = target_refusal(it, to)
+    if why:
+        raise TrackerError(why)
     h = _height(db, it)
     now_deep, then_deep = level_of(db, it) + h - 1, level_of(db, to) + h
     if then_deep > MAX_LEVEL and then_deep > now_deep:
@@ -2488,6 +2499,20 @@ def headless(env=None, mode=_AUTO):
     if m == "tty":
         return False
     return ep in HEADLESS_ENTRIES
+
+
+def machine_session(env=None, entries=None):
+    """이 세션의 말을 사람 말로 세지 않나 — 자동 작업 판정(headless · 띄운 claude 의 명령줄이 먼저)이거나 진입점이 기계 목록(entries ·
+    기본 MACHINE_SPEECH_ENTRIES)이면 기계. 「사람이 답했다」(정리 승인 · lib/organize) · 따라가기 신호 · 처음 켤 때 카드 답을 한 함수로
+    가른다(검증 2026-12-09 결함 ②: 사람 말 판정이 진입점만 봐서, 앱 Code · VS Code 안에서 띄운 claude -p 의 말이 사람 말로 셌다 —
+    claude -p 는 그 진입점을 물려받는다). 두 판정의 합집합이라 어느 쪽보다 넓게 거른다(사람 말을 놓치는 쪽보다 기계 말을 사람 말로 세는
+    쪽이 비싸다 · 승인 관문). 시험용 예외 ISSUE_TRACKER_TEST_AS_HUMAN=1 은 둘 다 사람."""
+    env = os.environ if env is None else env
+    if env.get("ISSUE_TRACKER_TEST_AS_HUMAN") == "1":
+        return False
+    if (env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip() in (entries or MACHINE_SPEECH_ENTRIES):
+        return True
+    return headless(env)
 
 
 def desktop_first_line_text(line):

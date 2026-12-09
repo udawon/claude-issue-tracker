@@ -61,9 +61,12 @@ lib/connect/ms_turn) — 추적기 창은 그 장부를 읽어 그리므로, 새
                       카드가 뜬 세션은 미룸 · 같은 폴더에 다시는 새 메인 3개 + 하루 뒤). Mindshare 폴더는 장부를 읽어 같은 규칙으로 한 번
                       (기록은 이 추적기 자리 · 옮기기는 그 폴더 Mindshare 명령 move · split · ms_turn.nudge_text). 먼저 읽기만으로 보고
                       제안할 때만 기록 파일을 쓴다(세션마다 새로 쓰지 않게).
-  UserPromptSubmit  : 사람 말이면 답을 기다리는 정리 안에 「들었음」을 적는다(기계 글은 안 셈) · 「이슈 정리해 줘」류 말이면 콕 집는 한 줄
-                      (이 추적기 기록 = organize.point_text · Mindshare = ms_turn.organize_text).
-  PreToolUse        : issue_organize 의 옮기기(apply)는 그 안을 보인 뒤 사람 말이 와야 허락한다(아니면 deny · 자동 허용 끄기와 상관없음).
+  PostToolUse       : issue_organize · Bash · PowerShell 결과에 안 표지(itplan-…)가 있으면 그 안에 「보인 세션」을 붙인다(org_stamp).
+  UserPromptSubmit  : 안을 보인 그 세션 · 그 폴더(전체 경로)의 사람 말이면 답을 기다리는 정리 안에 「들었음」을 적는다(다른 대화 ·
+                      이름이 같은 다른 폴더 · 기계 글은 안 셈 · 사람 말 판정은 issues_core.machine_session = 자동 작업 판정과 한 함수) ·
+                      「이슈 정리해 줘」류 말이면 콕 집는 한 줄(이 추적기 기록 = organize.point_text · Mindshare = ms_turn.organize_text).
+  PreToolUse        : issue_organize 의 옮기기(apply)는 그 안을 보인 그 세션 · 그 폴더의 사람 말이 안 뒤에 와야 허락한다(아니면 deny ·
+                      자동 허용 끄기와 상관없음 · 검증 2026-12-09 결함 ①② · PM 크리티컬).
                       PM 폴더 · 다른 곳에 연결한 폴더에서는 정리 도구를 거절하고 그곳 방식(Mindshare 면 move · split)을 까닭에 적는다.
 다른 프로그램이 띄운 자동 작업(issues_core.headless · 원님 기준 Q7 · 2026-12-09 Mindshare 자동 작업이 이슈 7건): 세션 시작 · 매 말에
 규칙 글과 열린 목록을 싣지 않는다(places = issues_core.guide_places 가 빈다 · 아래 두 자리가 그 값만 본다). 가르는 것은 이 훅을 띄운
@@ -140,6 +143,33 @@ def ms_stop(p):
         pass
 
 
+def org_stamp(p):
+    """PostToolUse: 정리 도구(issue_organize)나 터미널 명령(Bash · PowerShell)의 결과에 안 표지(itplan-…)가 있으면 그 안에 「보인 세션」을
+    붙인다(lib/organize.stamp · 처음 한 번 · 세션 번호는 sha256 앞 16자). 옮기기 관문은 그 세션의 사람 말만 받는다(검증 2026-12-09
+    결함 ① · PM 크리티컬). 도구 서버는 /clear 뒤 세션 번호를 모르므로 훅이 붙인다. 표지가 없으면 기록을 열지도 않는다(Bash 마다 불림)."""
+    try:
+        if p.get("tool_name") not in ("mcp__plugin_issue-tracker_tracker__" + ORGANIZE_TOOL, "Bash", "PowerShell"):
+            return
+        resp = p.get("tool_response")
+        if "itplan-" not in (resp if isinstance(resp, str) else str(resp)):
+            return
+        import issues_core as ic
+        og = _connect("organize")
+        tags = og.tags_in(resp) if og else []
+        if not tags:
+            return
+        st = ic.Store(ic.resolve_data_dir(os.environ))
+        db0 = st.load()
+        if not any(isinstance(x, dict) and isinstance(x.get("plan"), dict) and x["plan"].get("id") in tags and not x["plan"].get("sid")
+                   for x in (db0.get("org") or {}).values()):
+            return
+        with st.tx() as db:
+            for t in tags:
+                og.stamp(db, t, p.get("session_id"))
+    except Exception:  # noqa: BLE001 — 못 붙이면 옮기기가 막힐 뿐(안을 다시 보이면 됨)
+        pass
+
+
 def main():
     import oscompat
     oscompat.utf8_stdio()                 # 윈도우: 관(pipe) 글을 cp949 등 시스템 코드 페이지로 읽고 쓰지 않게(Claude Code 는 UTF-8)
@@ -151,6 +181,8 @@ def main():
     if not isinstance(p, dict):
         return
     event = event or p.get("hook_event_name") or ""
+    if event == "PostToolUse":            # 정리 안 표지 → 그 안에 「보인 세션」(옮기기 관문이 대조한다)
+        org_stamp(p)
     if event == "Stop":                   # Mindshare 폴더 턴 끝 확인(0.8.0) — 기다리는 말이 없으면 파일 하나 있나만 본다
         ms_stop(p)
     if event in ("PostToolUse", "Stop"):  # 예약 칸만(모든 폴더 · 이슈 알림·카드와 상관없음)
@@ -223,15 +255,17 @@ def main():
     if event == "UserPromptSubmit":
         try:
             machine = fol.why_machine(p, env) if fol else (
+                "headless" if ic.machine_session(env) else
                 "notice" if str(p.get("prompt") or "").lstrip().startswith(ic.NOT_HUMAN_PREFIX) else "")
         except Exception:  # noqa: BLE001
             machine = ""
     if event == "UserPromptSubmit" and not machine and og and org_proj:
-        try:                              # 정리 안을 보인 뒤 사람 말이 왔다 → 그 안은 답을 받을 수 있다(PreToolUse 관문 · 기계 글은 안 셈)
-            st0 = ic.Store(data_dir)
-            if og.heard_pending(st0.load(), at, org_proj):
+        try:                              # 정리 안을 보인 그 세션 · 그 폴더의 사람 말 → 그 안은 답을 받을 수 있다(PreToolUse 관문 ·
+            st0 = ic.Store(data_dir)      # 다른 대화 · 이름이 같은 다른 폴더 · 기계 글(claude -p 포함)은 안 셈 · 검증 2026-12-09 결함 ①②)
+            sid0, where0 = p.get("session_id"), og.where_of(project_dir)
+            if og.heard_pending(st0.load(), at, org_proj, sid0, where0):
                 with st0.tx() as db0:
-                    og.mark_heard(db0, at, org_proj)
+                    og.mark_heard(db0, at, org_proj, sid0, where0)
         except Exception:  # noqa: BLE001
             pass
     if event == "UserPromptSubmit" and fol:   # 창이 따라갈 신호: PM 폴더·연결된 폴더에서도 남긴다(사람 말일 때만)
@@ -295,7 +329,7 @@ def main():
                 return
             if short == ORGANIZE_TOOL and og and isinstance(p.get("tool_input"), dict) and p["tool_input"].get("apply"):
                 try:                      # 정리 옮기기: 안을 보인 뒤 사람 말이 와야 한다(승인 전 안 옮김 · 자동 허용 끄기와 상관없음)
-                    why = og.apply_blocked(ic.Store(data_dir).load(), at, org_proj)
+                    why = og.apply_blocked(ic.Store(data_dir).load(), at, org_proj, p.get("session_id"), og.where_of(project_dir))
                 except Exception:  # noqa: BLE001 — 기록을 못 읽으면 도구가 따진다(안이 없으면 거절)
                     why = None
                 if why:

@@ -10,9 +10,11 @@
     따져 보고(고리 · 3단 넘김 · 끝난 이슈 · 다른 폴더) ② 사람에게 보일 꼴로 한 번에 그리고 ③ 「좋아」 뒤 한 번에 옮기고 ④ 한 번 되돌린다.
   · 기록: issues.json 의 org[<폴더 이름>] = {plan(답을 기다리는 안) · undo(마지막 정리 전 모습) · nudge(마지막 제안 · 그때 메인)}.
     Mindshare 폴더의 제안 기록은 org["ms:<폴더 열쇠>"](장부에는 쓰지 않는다 · 그 폴더 정리는 Mindshare 명령으로 · ms_turn).
-  · 승인 전 안 옮김: 도구는 「보인 안(plan)」만 옮긴다. 훅이 붙는 화면(터미널 · IDE · 앱 Code)에서는 그 안을 보인 뒤 사람 말이 와야
-    옮기기를 허락한다(훅 PreToolUse · apply_blocked · 사람 말이 오면 UserPromptSubmit 이 heard 를 적음). 훅이 없는 화면(앱 일반 대화)은
-    도구 설명의 규약뿐이다(도구 서버는 훅이 있는 화면인지 모른다).
+  · 승인 전 안 옮김: 도구는 「보인 안(plan)」만 옮긴다. 훅이 붙는 화면(터미널 · IDE · 앱 Code)에서는 그 안을 보인 그 세션 · 그 폴더
+    (전체 경로)의 사람 말이 안 뒤에 와야 옮기기를 허락한다(검증 2026-12-09 결함 ①② · PM 크리티컬). 안에는 표지(id) · 보인 폴더(where)를
+    적고, 같은 세션의 PostToolUse 훅이 도구 결과의 표지를 읽어 보인 세션(sid)을 붙인다(stamp). 사람 말이 오면 UserPromptSubmit 이 그 세션
+    것일 때만 heard 를 적고(mark_heard), PreToolUse 가 apply 앞에서 대조한다(apply_blocked). 훅이 없는 화면(앱 일반 대화)은 도구 설명의
+    규약뿐이다(도구 서버는 훅이 있는 화면인지 모른다 · 이름이 같은 다른 폴더에서 보인 안만 도구가 거절).
   · 제안(nudge): 이 폴더의 부모 없는 열린 메인이 NUDGE_MIN_MAINS 개 이상이면 한 번. 그 뒤로는 그때 없던 메인이 NUDGE_NEW_MAINS 개
     넘게 새로 생기고 하루가 지나야 다시 한다(같은 폴더에 조르지 않게). 안이 답을 기다리는 동안은 하지 않는다.
   · 다른 프로그램이 띄운 자동 작업(issues_core.headless)에서는 보기 · 안 · 옮기기 · 되돌리기 · 제안 모두 하지 않는다(사용자 기준 Q7).
@@ -21,8 +23,11 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
+import os
 import re
+import secrets
 
 import issues_core as ic
 
@@ -37,6 +42,8 @@ DETAIL_MAX = 160           # 옮긴 뒤 알림 한 줄의 글자 수 상한
 KEYS = ("pa", "dfrom", "det", "hold", "cw")       # 옮기기가 바꾸는 칸(되돌리기가 이것만 되살린다 · 손댄 날 t1 은 안 되살림)
 TOP_WORDS = ("main", "메인", "top", "맨 위", "맨위", "none", "null", "")
 
+TAG = "itplan-"            # 도구 결과에 싣는 안 표지(PostToolUse 훅이 읽어 그 안에 「보인 세션」을 붙인다 · 영문 · 사람에게 보일 안에는 없음)
+_TAG_RE = re.compile(r"itplan-([0-9a-f]{8})")
 PLAN_HEAD = "[이슈 정리 안]"
 NUDGE_HEAD = "[이슈 추적기 · 정리 제안]"
 POINT_HEAD = "[이슈 추적기 · 이슈 정리]"
@@ -251,11 +258,28 @@ def plan_text(db, proj, final):
     return "\n".join(out)
 
 
-def _ask_text(tools):
+def _ask_text(tools, plan_id):
     w = _words(tools)
     return ("[이슈 추적기] 위 정리 안을 고치지 말고 그대로 사용자에게 보여 주세요(메시지 하나 · 한 번). 사용자가 답하기 전에는 옮기지 "
             "않습니다. 「좋아」 → %s · 고칠 곳만 말하면 %s 에 %s(그대로 둘 번호) · %s(사용자가 말한 새 자리 · main = 메인) · "
-            "「그대로 둬」 → %s. 사용자가 고친 곳 밖은 바꾸지 않습니다." % (w["apply"], w["apply"], w["drop"], w["change"], w["dismiss"]))
+            "「그대로 둬」 → %s. 사용자가 고친 곳 밖은 바꾸지 않습니다. 옮기기는 이 안을 보인 이 대화에서 사용자가 답한 뒤에만 됩니다"
+            "(안 표지 %s%s)." % (w["apply"], w["apply"], w["drop"], w["change"], w["dismiss"], TAG, plan_id))
+
+
+def sid_key(session_id):
+    """세션 번호 → 기록에 남길 열쇠(sha256 앞 16자 · 원문은 안 남김 · ms_turn 과 같은 꼴). 없으면 None."""
+    s = str(session_id or "").strip()
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()[:16] if s else None
+
+
+def where_of(folder):
+    """폴더 → 기록에 남길 열쇠(실제 경로의 sha256 앞 16자 · registry.folder_key 와 같은 꼴). 이름이 같은 다른 폴더와 가른다."""
+    if not folder:
+        return None
+    try:
+        return hashlib.sha256(os.path.realpath(str(folder)).encode("utf-8")).hexdigest()[:16]
+    except (TypeError, ValueError, OSError):
+        return None
 
 
 # ─── 보기 · 안 · 옮기기 · 되돌리기 · 접기 ─────────────────────────
@@ -312,8 +336,10 @@ def _live_plan(db, at, proj):
     return plan
 
 
-def register(db, at, proj, moves, tools="mcp"):
-    """Claude 의 안을 받아 따지고(틀리면 통째로 거절 · 안도 안 남김) 사람에게 보일 글을 돌려준다. 아무것도 옮기지 않는다."""
+def register(db, at, proj, moves, tools="mcp", where=None):
+    """Claude 의 안을 받아 따지고(틀리면 통째로 거절 · 안도 안 남김) 사람에게 보일 글을 돌려준다. 아무것도 옮기지 않는다.
+    안에는 표지(id · 도구 결과에 실음) · 보인 폴더(where · 전체 경로 열쇠)를 적는다. 보인 세션(sid)은 같은 세션의 PostToolUse 훅이 도구
+    결과의 표지를 읽어 붙인다(stamp) — 도구 서버는 /clear 뒤의 세션 번호를 모른다(설치본: /clear 가 세션 번호를 새로 짓고 도구 서버는 그대로)."""
     errs = []
     final = _read_moves(db, proj, moves, errs)
     if errs:
@@ -327,9 +353,10 @@ def register(db, at, proj, moves, tools="mcp"):
         st.pop("plan", None)
         _baseline(db, at, proj, mains(db, proj))
         return "[이슈 추적기] 옮길 것이 없습니다(모두 지금 자리 그대로). 사용자가 청한 정리면 「묶을 것이 없습니다」 한 줄만 알리세요."
-    st["plan"] = {"at": ic.iso(at), "moves": {str(n): to for n, to in final.items()},
+    pid = secrets.token_hex(4)
+    st["plan"] = {"at": ic.iso(at), "id": pid, "where": where, "moves": {str(n): to for n, to in final.items()},
                   "from": {str(n): _issue(db, n).get("pa") for n in final}}
-    return plan_text(db, proj, final) + "\n" + _ask_text(tools)
+    return plan_text(db, proj, final) + "\n" + _ask_text(tools, pid)
 
 
 def _snap(db):
@@ -371,15 +398,37 @@ def _detail(final):
     return s
 
 
-def apply(db, at, proj, drop=(), change=None, tools="mcp"):
+def _target_why(db, it, to):
+    """새 부모 to(번호 · None = 메인) 밑으로 it 를 둘 수 없으면 짧은 까닭, 되면 None. 판정은 일반 옮기기와 같은 ic.target_refusal."""
+    if to is None:
+        return None
+    tgt = _issue(db, to)
+    if tgt is None:
+        return "#%s 없음" % to
+    if ic.target_refusal(it, tgt) is None:
+        return None
+    return "#%d %s" % (tgt["n"], tgt["st"] if tgt["st"] in ic.CLOSED else "다른 폴더")
+
+
+def _skipped_text(skipped, word):
+    return " · %s %d(%s)" % (word, len(skipped), " · ".join("#%d: %s" % (n, why) for n, why in skipped[:10])
+                              + (" 외 %d" % (len(skipped) - 10) if len(skipped) > 10 else ""))
+
+
+def apply(db, at, proj, drop=(), change=None, tools="mcp", where=None):
     """답을 기다리는 안을 한 번에 옮긴다. drop = 그대로 둘 번호(사용자가 「따로」라고 한 것) · change = 사용자가 말한 새 자리.
-    안을 보인 뒤 옮길 이슈의 자리가 바뀌었거나 닫혔으면 아무것도 안 바꾸고 거절한다(안을 다시 보인다)."""
+    안을 보인 뒤 옮길 이슈의 자리가 바뀌었거나 닫혔으면 아무것도 안 바꾸고 거절한다(안을 다시 보인다). 다른 폴더(이름이 같아도)에서 보인
+    안은 옮기지 않는다(where). 안을 보인 뒤 새 부모가 끝나거나 취소됐으면 그 항목만 안 옮기고 까닭을 알린다(일반 옮기기와 같은 검사 ·
+    검증 2026-12-09 결함 ④ · 나머지는 사용자가 본 그대로라 옮긴다)."""
     w = _words(tools)
     plan = _live_plan(db, at, proj)
     if not plan:
         raise ic.TrackerError("이슈 추적기: 답을 기다리는 정리 안이 없습니다(없거나 이레가 지나 버렸습니다). 아무것도 옮기지 않았습니다. "
                               "%s 로 안을 다시 만들어 사용자에게 보이세요." % w["view"])
-    errs, final = [], {}
+    if where and plan.get("where") and plan["where"] != where:
+        raise ic.TrackerError("이슈 추적기: 이 정리 안은 이름이 같은 다른 폴더에서 보인 안이라 여기서 옮기지 않았습니다(아무것도 바꾸지 "
+                              "않았습니다). 이 폴더에서 %s 로 안을 다시 만들어 사용자에게 보이세요." % w["view"])
+    errs, final, skipped = [], {}, []
     for k, to in plan["moves"].items():
         it = _issue(db, k)
         was = plan.get("from", {}).get(k)
@@ -388,7 +437,11 @@ def apply(db, at, proj, drop=(), change=None, tools="mcp"):
         elif it.get("pa") != was:
             errs.append("#%s: 안을 보인 뒤 자리가 바뀌었습니다" % k)
         else:
-            final[int(k)] = to
+            why = _target_why(db, it, to)
+            if why:
+                skipped.append((int(k), "새 부모 " + why))
+            else:
+                final[int(k)] = to
     if errs:
         raise ic.TrackerError("이슈 추적기: 정리 안을 옮기지 않았습니다(아무것도 바꾸지 않았습니다). " + " · ".join(errs)
                               + ". %s 로 안을 다시 만들어 사용자에게 보이세요." % w["view"])
@@ -407,33 +460,41 @@ def apply(db, at, proj, drop=(), change=None, tools="mcp"):
         _refuse(errs)
     st = _org(db, proj, make=True)
     st.pop("plan", None)
+    skip = _skipped_text(skipped, "안 옮김") if skipped else ""
     if not final:
         _baseline(db, at, proj, mains(db, proj))
-        return "[이슈] 정리할 것이 없어 아무것도 옮기지 않았습니다"
+        return "[이슈] 정리할 것이 없어 아무것도 옮기지 않았습니다%s\n[이슈 추적기] 위 한 줄을 사용자에게 그대로 알리세요." % skip
     items = _apply_final(db, at, proj, final)
     st["undo"] = {"at": ic.iso(at), "items": items}
     _baseline(db, at, proj, mains(db, proj))
-    return ("[이슈] 정리했습니다 · 옮김 %d(%s) · 되돌리려면 「정리 되돌려」\n[이슈 추적기] 위 한 줄을 사용자에게 그대로 알리세요. "
-            "「정리 되돌려」면 %s." % (len(final), _detail(final), w["undo"]))
+    return ("[이슈] 정리했습니다 · 옮김 %d(%s)%s · 되돌리려면 「정리 되돌려」\n[이슈 추적기] 위 한 줄을 사용자에게 그대로 알리세요. "
+            "「정리 되돌려」면 %s." % (len(final), _detail(final), skip, w["undo"]))
 
 
 def undo(db, at, proj, tools="mcp"):
     """마지막 정리를 되돌린다(한 번). 정리 뒤에 다시 옮기거나 바꾼 이슈는 건드리지 않고 알린다. 되돌린 모습에 고리나 3단 넘김이
-    생기면 아무것도 안 바꾸고 거절한다."""
+    생기면 아무것도 안 바꾸고 거절한다. 옛 부모가 그 사이 끝났거나 취소됐으면 그 이슈는 끝난 이슈 밑으로 돌려놓지 않고 지금 자리에 둔다
+    (일반 옮기기와 같은 검사 · 검증 2026-12-09 결함 ⑥ · 맨 위로 올리지 않는 까닭: 사용자가 가진 적 없는 세 번째 모습을 만들지 않는다 ·
+    한 줄에 이름을 대므로 「메인으로」·「○○ 밑으로」 한마디로 고친다)."""
     st = _org(db, proj)
     rec = st.get("undo") if isinstance(st, dict) else None
     if not isinstance(rec, dict) or not isinstance(rec.get("items"), list):
         raise ic.TrackerError("이슈 추적기: 되돌릴 정리가 없습니다(이 폴더에서 정리한 적이 없거나 이미 되돌렸습니다). 아무것도 바꾸지 않았습니다.")
-    back, left = [], []
+    back, left, stay = [], [], []
     for r in rec["items"]:
         it = _issue(db, r.get("n"))
         if it is None or not isinstance(r.get("after"), dict) or not isinstance(r.get("before"), dict):
             continue
         now_v = {kk: it.get(kk) for kk in KEYS}
+        old_pa = r["before"].get("pa")
         if json.dumps(now_v, sort_keys=True) != json.dumps(r["after"], sort_keys=True):
             left.append(it["n"])           # 정리 뒤에 다시 옮기거나 바꿨다 — 건드리지 않는다
         else:
-            back.append(r)
+            why = _target_why(db, it, old_pa) if old_pa != it.get("pa") and it["st"] not in ic.CLOSED else None
+            if why:
+                stay.append((it["n"], "옛 부모 " + why))   # 끝난 · 취소된 옛 부모 밑으로는 안 돌려놓음
+            else:
+                back.append(r)
     # 되살릴 부모 칸으로 본 모습을 옮기기와 같은 규칙으로 따진다(고리 · 3단 넘김). 다른 칸은 모양에 안 닿는다
     errs = _check(db, proj, {r["n"]: r["before"].get("pa") for r in back})
     if errs:
@@ -449,9 +510,13 @@ def undo(db, at, proj, tools="mcp"):
             dst["t1"] = ic.iso(at)
     back = [r["n"] for r in back]
     st.pop("undo", None)
-    line = "[이슈] 정리를 되돌렸습니다 · 제자리로 %d(%s)" % (len(back), "·".join("#%d" % n for n in back[:20]) + (" 외" if len(back) > 20 else ""))
+    line = "[이슈] 정리를 되돌렸습니다 · 제자리로 %d" % len(back)
+    if back:
+        line += "(%s)" % ("·".join("#%d" % n for n in back[:20]) + (" 외" if len(back) > 20 else ""))
     if left:
         line += " · 그 뒤 다시 옮겨 그대로 둠 %d(%s)" % (len(left), "·".join("#%d" % n for n in left[:10]))
+    if stay:
+        line += _skipped_text(stay, "지금 자리 그대로")
     return line + "\n[이슈 추적기] 위 한 줄을 사용자에게 그대로 알리세요."
 
 
@@ -463,8 +528,8 @@ def dismiss(db, at, proj, tools="mcp"):
             "않습니다. 사용자가 청한 정리였으면 한 줄로만 알리세요." % (NUDGE_NEW_MAINS - 1))
 
 
-def run(store, at, proj, args, tools="mcp"):
-    """도구 · 터미널 명령의 본체. 보기는 읽기만, 나머지는 기록 하나를 잠그고 바꾼다."""
+def run(store, at, proj, args, tools="mcp", where=None):
+    """도구 · 터미널 명령의 본체. 보기는 읽기만, 나머지는 기록 하나를 잠그고 바꾼다. where = 부른 폴더의 전체 경로 열쇠(where_of)."""
     args = args if isinstance(args, dict) else {}
     if args.get("undo"):
         with store.tx() as db:
@@ -474,39 +539,81 @@ def run(store, at, proj, args, tools="mcp"):
             return dismiss(db, at, proj, tools)
     if args.get("apply"):
         with store.tx() as db:
-            return apply(db, at, proj, drop=args.get("drop") or (), change=args.get("change"), tools=tools)
+            return apply(db, at, proj, drop=args.get("drop") or (), change=args.get("change"), tools=tools, where=where)
     if args.get("moves") is not None:
         with store.tx() as db:
-            return register(db, at, proj, args.get("moves"), tools)
+            return register(db, at, proj, args.get("moves"), tools, where=where)
     return view_text(store.load(), at, proj, tools)
 
 
 # ─── 승인 전 안 옮김(훅) ────────────────────────────────────────
-def mark_heard(db, at, proj):
-    """사람 말이 왔다: 그 전에 보인 안이 답을 받을 수 있게 적는다 → 적었나."""
+# 검증 2026-12-09 결함 ①②(PM 크리티컬): 「사람이 답했다」가 폴더 이름 단위라 같은 폴더의 다른 대화 · 이름이 같은 다른 폴더 · claude -p
+# 자동 작업의 말로도 관문이 열렸다. 이제 안을 보인 그 세션 · 그 폴더(전체 경로)의 사람 말만 연다. 사람 말 판정은 훅이 하고(follow.why_machine
+# = issues_core.machine_session · 자동 작업 판정과 한 함수), 여기서는 세션 · 폴더 열쇠만 맞춘다.
+def tags_in(obj):
+    """도구 결과(문자열이든 내용 덩어리 목록이든)에 실린 안 표지들."""
+    try:
+        text = obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        text = str(obj)
+    return _TAG_RE.findall(text or "")
+
+
+def stamp(db, plan_id, session_id):
+    """표지가 plan_id 인 답 기다리는 안에 「보인 세션」을 붙인다(처음 한 번만 · 다른 세션이 덮지 못함) → 붙였나."""
+    sid = sid_key(session_id)
+    if not sid or not plan_id:
+        return False
+    for st in (db.get("org") or {}).values():
+        plan = st.get("plan") if isinstance(st, dict) else None
+        if isinstance(plan, dict) and plan.get("id") == plan_id and not plan.get("sid"):
+            plan["sid"] = sid
+            return True
+    return False
+
+
+def _same_place(plan, sid, where):
+    return bool(sid) and plan.get("sid") == sid and not (where and plan.get("where") and plan["where"] != where)
+
+
+def mark_heard(db, at, proj, session_id, where=None):
+    """사람 말이 왔다: 그 말이 안을 보인 그 세션 · 그 폴더의 것이고 안보다 늦으면 답을 받을 수 있게 적는다 → 적었나."""
     plan = _live_plan(db, at, proj)
-    if not plan or plan.get("heard"):
+    sid = sid_key(session_id)
+    if not plan or plan.get("heard") or not _same_place(plan, sid, where):
         return False
     t = ic.parse_t(plan.get("at"))
     if t is None or t >= at:
         return False
-    _org(db, proj)["plan"]["heard"] = ic.iso(at)
+    plan["heard"] = {"at": ic.iso(at), "sid": sid}
     return True
 
 
-def heard_pending(db, at, proj):
-    """사람 말을 적을 안이 있나(훅이 쓰기 전에 읽기만으로 본다)."""
+def heard_pending(db, at, proj, session_id, where=None):
+    """이 세션의 사람 말을 적을 안이 있나(훅이 쓰기 전에 읽기만으로 본다)."""
     plan = _live_plan(db, at, proj)
-    return bool(plan and not plan.get("heard"))
+    return bool(plan and not plan.get("heard") and _same_place(plan, sid_key(session_id), where))
 
 
-def apply_blocked(db, at, proj):
-    """옮기기를 막을 까닭(안을 보인 뒤 사람 말이 아직 없음) 또는 None. 안이 없으면 None(도구가 거절한다)."""
+def apply_blocked(db, at, proj, session_id, where=None):
+    """옮기기를 막을 까닭 또는 None. 안이 없으면 None(도구가 거절한다). 막는 경우: 다른 폴더에서 보인 안 · 보인 세션을 모름(표지를 못 읽음)
+    · 다른 대화에서 보인 안 · 그 대화의 사람 말이 안 뒤에 아직 없음."""
     plan = _live_plan(db, at, proj)
-    if not plan or plan.get("heard"):
+    if not plan:
         return None
-    return ("이슈 추적기: 이 정리 안에 사용자가 아직 답하지 않았습니다. 안을 그대로 보여 주고 사용자의 답(「좋아」 또는 고칠 곳)을 "
-            "받은 뒤에 옮기세요. 답을 받기 전에는 하나도 옮기지 않습니다.")
+    sid = sid_key(session_id)
+    again = " 이 대화에서 안을 다시 만들어 보여 주고 사용자의 답(「좋아」 또는 고칠 곳)을 받은 뒤에 옮기세요. 답을 받기 전에는 하나도 옮기지 않습니다."
+    if where and plan.get("where") and plan["where"] != where:
+        return "이슈 추적기: 이 정리 안은 이름이 같은 다른 폴더에서 보인 안입니다." + again
+    if not plan.get("sid"):
+        return "이슈 추적기: 이 정리 안을 어느 대화에서 보였는지 확인하지 못했습니다." + again
+    if plan["sid"] != sid:
+        return "이슈 추적기: 이 정리 안은 다른 대화에서 보인 안입니다(그 대화의 사용자 답만 받습니다)." + again
+    heard = plan.get("heard")
+    if not (isinstance(heard, dict) and heard.get("sid") == sid):
+        return ("이슈 추적기: 이 정리 안에 사용자가 아직 답하지 않았습니다. 안을 그대로 보여 주고 사용자의 답(「좋아」 또는 고칠 곳)을 "
+                "받은 뒤에 옮기세요. 답을 받기 전에는 하나도 옮기지 않습니다.")
+    return None
 
 
 # ─── 제안 ──────────────────────────────────────────────────────

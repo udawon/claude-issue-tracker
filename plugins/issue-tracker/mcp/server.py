@@ -21,7 +21,9 @@ initialize 답의 instructions 에 싣는다. 거절하는 폴더(PM 폴더 · �
 issue_organize 는 이미 있는 이슈 정리(lib/organize · 2026-12-09): 인자 없음 = 이 폴더 열린 이슈 전체 · moves = 안(사람에게 보일 글 ·
 아직 안 옮김) · apply = 답을 기다리는 안을 한 번에 옮김(drop · change = 사용자가 고친 곳) · undo = 마지막 정리 되돌리기 · dismiss = 접기.
 자동 작업이면 모두 거절(organize.HEADLESS_TEXT) · PM 폴더 · 다른 곳에 연결한 폴더면 그곳 방식을 붙여 거절. 「사용자가 답한 뒤에만 옮긴다」는
-훅(PreToolUse)이 지킨다 — 이 서버는 훅이 있는 화면인지 모르므로 도구 설명의 규약만 있다(앱 일반 대화).
+훅(PreToolUse)이 지킨다 — 이 서버는 훅이 있는 화면인지 모르므로 도구 설명의 규약만 있다(앱 일반 대화). 이 서버가 지키는 것은
+「이름이 같은 다른 폴더에서 보인 안은 옮기지 않는다」(안에 보인 폴더의 전체 경로 열쇠 · organize.where_of)뿐이다. 보인 세션은 이 서버가
+적지 않는다 — /clear 뒤에도 이 서버는 옛 세션 번호를 들고 있다(설치본 2.1.332 글자) · 같은 세션의 PostToolUse 훅이 결과의 안 표지로 붙인다.
 훅이 없는 화면에도 정리 제안이 닿게 issue_new · issue_list 결과 끝에 한 번 붙인다(nudge_tail · 같은 폴더에 조르지 않음).
 ISSUE_TRACKER_DEBUG_DIR 가 있으면(시험 때만) 그 폴더에 쓰는 자리·플러그인 자리·폴더 이름·CLAUDE_PLUGIN_DATA 를 받았는지·환경 변수 이름(값 아님)을 한 줄 적는다.
 """
@@ -220,7 +222,7 @@ def run_tool_inner(store, name, args, at, pj):
             except Exception:  # noqa: BLE001
                 hc = None
             raise ic.TrackerError(OG.refusal_text(refusal, hc[2] if hc else None, hc[0] if hc else folder))
-        return OG.run(store, at, pj, args, "mcp")
+        return OG.run(store, at, pj, args, "mcp", where=OG.where_of(os.environ.get("CLAUDE_PROJECT_DIR") or here()))
     if name == "issue_connect" and str(args.get("choice") or "").strip() and ic.headless():
         # 연결 고르기는 사람 몫의 물음이다 — 자동 작업이 답하면 「알아서 만든다」는 반대 안내가 나갔다(검증 2026-12-09). 목록 보기는 된다
         raise ic.TrackerError(ic.HEADLESS_CONNECT_TEXT)
