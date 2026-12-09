@@ -55,6 +55,14 @@ TRAP = os.path.join(tmpdir("it-trap-"), "window-trap.jsonl")
 os.environ[TRAP_ENV] = TRAP
 
 
+# ─── 시험을 돌리는 쪽의 진입점(2026-12-09) ─────────────────────
+# 이 추적기는 진입점 CLAUDE_CODE_ENTRYPOINT 로 다른 프로그램이 띄운 자동 작업을 가른다(issues_core.headless · 그때는 규칙도 안 싣고
+# 새 이슈도 안 만든다). 시험을 claude -p 같은 자동 작업 안에서 돌리면 그 값이 이 프로세스에 들어와, 기본 환경(os.environ)을 읽는
+# 시험(make_mains · guide_places 등)이 시험 내용과 상관없이 빨개진다(실측: 진입점 sdk-cli 로 전체를 돌리면 chk_close_sort MadeBy 1건).
+# 그래서 이 파일을 읽는 순간 그 값을 뺀다. 진입점을 보는 시험은 값을 직접 준다(하위 프로세스 도우미는 이미 CLAUDE* 를 모두 뺀다).
+os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)
+
+
 def trap_lines(path=None):
     try:
         with open(path or TRAP, encoding="utf-8") as fh:

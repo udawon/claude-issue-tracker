@@ -56,6 +56,10 @@ TOOL_NAMES = ("issue_new", "issue_update", "issue_list", "issue_window", "issue_
 #   issue_connect: 이 폴더의 이슈를 어디와 이어 볼지 저장(데스크톱 앱 연결 질문의 답 · /issue-tracker:connect) — 둘 다 2026-12-01
 WRITE_TOOLS = ("issue_new", "issue_update")        # 기록을 바꾸는 도구 — PM 폴더에서는 거절한다(issue_list 는 보기만)
 DESKTOP_ENTRIES = ("claude-desktop", "claude-desktop-3p")   # Claude 데스크톱 앱(Code 화면)이 띄운 Claude Code 의 진입점 이름
+HEADLESS_ENTRIES = ("sdk-cli", "sdk-ts", "sdk-py", "mcp", "claude-code-github-action", "bench")   # 다른 프로그램이 띄운 자동 작업의
+#   진입점 — 규칙 글을 싣지 않고 새 이슈를 만들지 않는다(원님 기준 Q7 · headless). local-agent 는 일부러 뺐다(headless 설명)
+HEADLESS_TEXT = ("이슈 추적기: 다른 프로그램이 띄운 자동 작업이라 이슈를 만들지 않았습니다. 기록은 이 작업을 띄운 쪽이 합니다. "
+                 "다른 길(터미널 명령 등)로 만들지 마세요.")
 NOT_HUMAN_PREFIX = ("<task-notification", "<scheduled-task", "<cron", "<peer-message", "<teammate-message",
                     "<agent-message", "<local-command", "<command-")
 AUTOALLOW_OFF = ("0", "false", "off", "no")
@@ -1707,9 +1711,12 @@ def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, 
     return it, changes
 
 
-def make_mains(store, items, at, proj):
+def make_mains(store, items, at, proj, env=None):
     """처음 켤 때 제안한 후보를 메인 이슈로 만든다(카드 「예」 · 연결 도구 「예」 둘 다 이것 하나로). items = [(제목, 코드명)].
-    → 만든 것 글 목록 「ISS-… 「제목」」. 코드명이 틀리면 그 후보는 제목에서 다시 짓고, 그래도 안 되면 「first-issue」로 짓는다."""
+    → 만든 것 글 목록 「ISS-… 「제목」」. 코드명이 틀리면 그 후보는 제목에서 다시 짓고, 그래도 안 되면 「first-issue」로 짓는다.
+    다른 프로그램이 띄운 자동 작업(headless)이면 하나도 만들지 않고 TrackerError(HEADLESS_TEXT) — 부른 쪽이 연결 기억을 적기 전에 멈춘다."""
+    if headless(env):
+        raise TrackerError(HEADLESS_TEXT)
     made = []
     with store.tx() as db:
         for title, name in items:
@@ -2354,6 +2361,24 @@ def desktop(env=None):
     return (env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip() in DESKTOP_ENTRIES
 
 
+def headless(env=None):
+    """다른 프로그램이 띄운 자동 작업(헤드리스)인가 — Claude Code 가 훅 · 도구 서버 · Bash 에 넘기는 진입점(CLAUDE_CODE_ENTRYPOINT)으로
+    가른다. 원님 기준 Q7(2026-12-03): 「다른 프로그램이 띄운 자동 작업(헤드리스)에서는 이슈를 만들지 않는다(띄운 쪽 장부가 기록)」.
+    그런 세션에서는 규칙 글을 어디에도 싣지 않고(guide_places 가 빈다) 새 이슈를 만들지 않는다(도구 issue_new · 터미널 명령 new ·
+    처음 켤 때 제안 「예」 make_mains 가 HEADLESS_TEXT 로 거절). 이미 있는 이슈 보기 · 바꾸기는 그대로 둔다.
+    왜: 2026-12-09 실측 — 0.8.0 뒤 Mindshare 가 띄운 claude -p(sdk-cli)가 이 기록에 이슈 7건을 만들었다. 규칙 글로는 못 막는다
+    (모델은 자기가 자동 작업 안에 있는지 모른다 · 2026-12-03 실험 H1·H2).
+    값: 원님 맥 대화 기록 621개의 진입점은 sdk-cli 532 · cli 77(터미널 · IDE 안 터미널) · claude-desktop 12(앱 Code 화면)뿐이었다.
+    claude -p 는 부모 세션이 cli 여도 sdk-cli 로 바뀐다(Claude Code 2.1.332 설치본 글자). 모르는 값 · 빈 값은 사람으로 본다
+    (놓침보다 헛거름이 더 나쁘다 · 앱 Code 화면 · IDE 를 거르면 맡긴 일이 조용히 사라진다).
+    local-agent 는 다른 기계 목록(onboard.HEADLESS · follow · update_check · window_launch)에는 있지만 Claude Code 2.1.332 가
+    claude-desktop · claude-desktop-3p 와 한 무리(데스크톱 앱 · 앱 판 번호를 읽는 값)로 묶는 값이라 여기서는 사람으로 본다.
+    시험용 예외 ISSUE_TRACKER_TEST_AS_HUMAN=1(격리 claude -p 로 사람 세션을 재현할 때 · onboard · follow 와 같은 값)."""
+    env = os.environ if env is None else env
+    return ((env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip() in HEADLESS_ENTRIES
+            and env.get("ISSUE_TRACKER_TEST_AS_HUMAN") != "1")
+
+
 def desktop_first_line_text(line):
     """앱에서 첫 화면 한 줄(켜졌습니다 · 잊힘 알림)을 Claude 첫 답 첫머리에 싣게 하는 지시(앱은 사람 화면 글을 접는다).
     사용자 지침이 첫머리(인사말 등)를 정해 두었으면 그 바로 다음 줄. 「맨 앞」이라 적으면 인사말 지침과 같은 자리를 다툰다
@@ -2367,7 +2392,11 @@ def desktop_first_line_text(line):
 
 
 def guide_places(env=None):
+    """규칙 글을 싣는 자리(ISSUE_TRACKER_GUIDE · 기본 desc,start,turn). 다른 프로그램이 띄운 자동 작업(headless)이면 설정과
+    상관없이 빈 모음 — 훅의 세션 시작 · 매 말, 도구 서버의 issue_new 도구 설명 · 서버 안내가 모두 이 값 하나를 본다(원님 기준 Q7)."""
     env = os.environ if env is None else env
+    if headless(env):
+        return set()
     v = env.get("ISSUE_TRACKER_GUIDE")
     if v is None:
         v = "desc,start,turn"     # 자동 정리 규칙 실험 1안(DH): issue_new 도구 설명 + 세션 시작 전문 + 매 말 짧은 규칙. README 「설정」 절

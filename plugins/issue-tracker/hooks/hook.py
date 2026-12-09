@@ -56,6 +56,8 @@ lib/connect/ms_turn) — 추적기 창은 그 장부를 읽어 그리므로, 새
 남기는 것: 처음 안내 시각 · 깨진 파일 옮기기 · 다른 자리 기록 한 곳을 옮겨 오기(원본은 그대로) · 알린 다른 기록 자리 이름 ·
 연결 기억(connections.json) · 따라가기 신호(follow.json · 폴더 열쇠와 이름만). 프롬프트·세션 번호는 남기지 않는다.
 연결 부분(lib/connect)을 못 읽어도 원래 기능(알림·도구 허용·PM 폴더 거절)은 돈다.
+다른 프로그램이 띄운 자동 작업(진입점 sdk-cli 등 · issues_core.headless · 원님 기준 Q7 · 2026-12-09 Mindshare 자동 작업이 이슈 7건):
+세션 시작 · 매 말에 규칙 글과 열린 목록을 싣지 않는다(places = issues_core.guide_places 가 빈다 · 아래 두 자리가 그 값만 본다).
 """
 import json
 import os

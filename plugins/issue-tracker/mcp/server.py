@@ -15,6 +15,8 @@ pmcc-core 의 PM 폴더와 다른 곳(PM 이슈 파일·Mindshare·md 폴더·�
 이슈 자동 정리 규칙(issues_core.guide_text): ISSUE_TRACKER_GUIDE 에 desc 가 있으면(기본) issue_new 도구 설명 끝에, mcp 가 있으면
 initialize 답의 instructions 에 싣는다. 거절하는 폴더(PM 폴더 · 다른 곳에 연결된 폴더)에서는 어디에도 싣지 않는다(만들 수 없는 곳에서
 「알아서 만들라」고 하지 않게). issue_new 는 만든 뒤 사용자에게 알릴 한 줄(issues_core.new_notice · 120자 안)을 돌려준다.
+다른 프로그램이 띄운 자동 작업(진입점 sdk-cli 등 · issues_core.headless · 원님 기준 Q7)에서는 규칙을 어디에도 싣지 않고(guide_places 가 빈다)
+issue_new · issue_connect 「예」가 만들지 않고 한 줄(issues_core.HEADLESS_TEXT)을 돌려준다. 보기(issue_list) · 바꾸기는 그대로.
 ISSUE_TRACKER_DEBUG_DIR 가 있으면(시험 때만) 그 폴더에 쓰는 자리·플러그인 자리·폴더 이름·CLAUDE_PLUGIN_DATA 를 받았는지·환경 변수 이름(값 아님)을 한 줄 적는다.
 """
 import json
@@ -180,6 +182,8 @@ def connected_text(store, at, show_all):
 
 
 def run_tool_inner(store, name, args, at, pj):
+    if name == "issue_new" and ic.headless():   # 다른 프로그램이 띄운 자동 작업: 만들지 않고 한 줄(원님 기준 Q7 · 2026-12-09 7건)
+        raise ic.TrackerError(ic.HEADLESS_TEXT)
     if name in ic.WRITE_TOOLS:            # 만들기·바꾸기 거절: 훅을 꺼도, 명령으로 불러도 같다(검증 r5 · 시제품 신고)
         refusal = refusal_here(store)
         if refusal:
