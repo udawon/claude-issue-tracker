@@ -56,6 +56,15 @@ lib/connect/ms_turn) — 추적기 창은 그 장부를 읽어 그리므로, 새
 남기는 것: 처음 안내 시각 · 깨진 파일 옮기기 · 다른 자리 기록 한 곳을 옮겨 오기(원본은 그대로) · 알린 다른 기록 자리 이름 ·
 연결 기억(connections.json) · 따라가기 신호(follow.json · 폴더 열쇠와 이름만). 프롬프트·세션 번호는 남기지 않는다.
 연결 부분(lib/connect)을 못 읽어도 원래 기능(알림·도구 허용·PM 폴더 거절)은 돈다.
+이미 있는 이슈 정리(lib/organize · 2026-12-09 사용자 결정 「가」 · 정리 안을 한 번에 보이고 「좋아」 뒤에 옮김):
+  SessionStart      : 이 폴더(이 추적기 기록)의 부모 없는 열린 메인이 5개 이상이면 한 번 정리 제안(Claude 에게만 · 새로 연 세션 ·
+                      카드가 뜬 세션은 미룸 · 같은 폴더에 다시는 새 메인 3개 + 하루 뒤). Mindshare 폴더는 장부를 읽어 같은 규칙으로 한 번
+                      (기록은 이 추적기 자리 · 옮기기는 그 폴더 Mindshare 명령 move · split · ms_turn.nudge_text). 먼저 읽기만으로 보고
+                      제안할 때만 기록 파일을 쓴다(세션마다 새로 쓰지 않게).
+  UserPromptSubmit  : 사람 말이면 답을 기다리는 정리 안에 「들었음」을 적는다(기계 글은 안 셈) · 「이슈 정리해 줘」류 말이면 콕 집는 한 줄
+                      (이 추적기 기록 = organize.point_text · Mindshare = ms_turn.organize_text).
+  PreToolUse        : issue_organize 의 옮기기(apply)는 그 안을 보인 뒤 사람 말이 와야 허락한다(아니면 deny · 자동 허용 끄기와 상관없음).
+                      PM 폴더 · 다른 곳에 연결한 폴더에서는 정리 도구를 거절하고 그곳 방식(Mindshare 면 move · split)을 까닭에 적는다.
 다른 프로그램이 띄운 자동 작업(issues_core.headless · 원님 기준 Q7 · 2026-12-09 Mindshare 자동 작업이 이슈 7건): 세션 시작 · 매 말에
 규칙 글과 열린 목록을 싣지 않는다(places = issues_core.guide_places 가 빈다 · 아래 두 자리가 그 값만 본다). 가르는 것은 이 훅을 띄운
 claude 의 명령줄(-p 면 자동 · 대화형이면 사람 · issues_core.launch_mode)이 먼저이고, SDK 통로이거나 못 읽으면 진입점이다.
@@ -79,6 +88,7 @@ ALLOW_WHY = {"": "이슈 추적기 자기 도구(이 컴퓨터 안 기록만 바
              "issue_list": "이슈 추적기 자기 도구(이 컴퓨터 안 기록을 읽기만 함)",
              "issue_window": "이슈 추적기 자기 도구(맥 이슈 창만 띄움 · 기록은 안 바꿈)",
              "issue_connect": "이슈 추적기 자기 도구(이 폴더를 어디와 이어 볼지 이 컴퓨터 안 연결 기억만 바꿈)",
+             "issue_organize": "이슈 추적기 자기 도구(이 폴더 이슈의 자리만 이 컴퓨터 안 기록에서 바꿈 · 옮기기는 사용자가 안을 본 뒤에만)",
              "schedule_note": "이슈 추적기 자기 도구(이 컴퓨터 안 예약 칸 기록만 바꿈 · 실제 예약은 안 건드림)",
              "plugin_update": "이슈 추적기 자기 도구(사용자가 고른 이슈 추적기 새 판만 이 맥의 claude plugin 명령으로 받음 · 이슈 기록은 안 바꿈)"}
 
@@ -91,6 +101,7 @@ def own_tool(name):
 
 SCHEDULE_TOOL = "schedule_note"          # 예약 칸에 바깥 예약을 적는 도구(mcp/server.py · lib/schedules.TOOL)
 UPDATE_TOOL = "plugin_update"            # 새 판 확인·받기 도구(mcp/server.py · lib/update_check.TOOL_NAME)
+ORGANIZE_TOOL = "issue_organize"         # 이미 있는 이슈 정리 도구(mcp/server.py · lib/organize.TOOL_NAME)
 
 
 def schedule_hook(event, p):
@@ -206,6 +217,8 @@ def main():
             pass
         return text
 
+    og = _connect("organize")             # 이미 있는 이슈 정리(lib/organize · 2026-12-09)
+    org_proj = ic.proj_name(project_dir) if project_dir else None   # 정리 기록 열쇠 = 도구 서버와 같은 폴더 이름(CLAUDE_PROJECT_DIR 먼저)
     machine = ""                          # 사람 말이 아니면 그 까닭(완료 알림 · 예약 깨우기 · 헤드리스 등). 카드 답 세기에도 쓴다
     if event == "UserPromptSubmit":
         try:
@@ -213,6 +226,14 @@ def main():
                 "notice" if str(p.get("prompt") or "").lstrip().startswith(ic.NOT_HUMAN_PREFIX) else "")
         except Exception:  # noqa: BLE001
             machine = ""
+    if event == "UserPromptSubmit" and not machine and og and org_proj:
+        try:                              # 정리 안을 보인 뒤 사람 말이 왔다 → 그 안은 답을 받을 수 있다(PreToolUse 관문 · 기계 글은 안 셈)
+            st0 = ic.Store(data_dir)
+            if og.heard_pending(st0.load(), at, org_proj):
+                with st0.tx() as db0:
+                    og.mark_heard(db0, at, org_proj)
+        except Exception:  # noqa: BLE001
+            pass
     if event == "UserPromptSubmit" and fol:   # 창이 따라갈 신호: PM 폴더·연결된 폴더에서도 남긴다(사람 말일 때만)
         try:
             if fol.record(data_dir, p, env, why=machine) and project_dir and ob:
@@ -263,9 +284,24 @@ def main():
                 refusal = write_refusal()
             if refusal:                   # PM 폴더·다른 곳에 연결된 폴더: 만들기·바꾸기는 거절(까닭이 모델에게 간다), 보기는 평소 승인 창
                 if name[len(ic.TOOL_PREFIX):] in ic.WRITE_TOOLS:
+                    if short == ORGANIZE_TOOL and og:   # 정리: 그 폴더 체계로 정리하는 법(Mindshare 면 move · split)을 붙인다
+                        try:
+                            hc = here_conn()
+                            refusal = og.refusal_text(refusal, hc[2] if hc else None, hc[0] if hc else project_dir)
+                        except Exception:  # noqa: BLE001
+                            pass
                     out({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                 "permissionDecisionReason": refusal}})
                 return
+            if short == ORGANIZE_TOOL and og and isinstance(p.get("tool_input"), dict) and p["tool_input"].get("apply"):
+                try:                      # 정리 옮기기: 안을 보인 뒤 사람 말이 와야 한다(승인 전 안 옮김 · 자동 허용 끄기와 상관없음)
+                    why = og.apply_blocked(ic.Store(data_dir).load(), at, org_proj)
+                except Exception:  # noqa: BLE001 — 기록을 못 읽으면 도구가 따진다(안이 없으면 거절)
+                    why = None
+                if why:
+                    out({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                "permissionDecisionReason": why}})
+                    return
         if ic.autoallow_on(env) and own_tool(name):
             why, once = autoallow_block()
             if why:                       # 같은 이름의 다른 서버가 받을 수 있다: 허용하지 않고 평소 승인 창으로(5단계 실측)
@@ -327,8 +363,20 @@ def main():
                 mt = _connect("ms_turn")  # Mindshare 폴더: 새 결과물은 그 폴더 명령(add --parent)으로 하위 이슈를 만들라는 짧은 규칙만(0.8.0)
                 if mt:
                     try:
-                        out({"hookSpecificOutput": {"hookEventName": "SessionStart",
-                                                    "additionalContext": mt.session_text(mt.front(hc[0]))}})
+                        pre = mt.front(hc[0])
+                        text = mt.session_text(pre)
+                        if og and p.get("source") in ("startup", None):   # 메인이 쌓였으면 한 번 정리 제안(장부는 읽기만 · 기록은 이 추적기 자리)
+                            try:
+                                found = mt.open_mains(hc[2])
+                                key = og.ms_key(hc[1])   # 먼저 읽기만으로 본다(세션마다 기록 파일을 새로 쓰지 않게)
+                                if found is not None and og.nudge_due(store.load(), at, key, found):
+                                    with store.tx() as db:
+                                        due = og.ms_take(db, at, hc[1], found)
+                                    if due:
+                                        text += "\n\n" + mt.nudge_text(pre, len(found))
+                            except Exception:  # noqa: BLE001
+                                pass
+                        out({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}})
                     except Exception:  # noqa: BLE001
                         pass
             return
@@ -459,6 +507,18 @@ def main():
         if card_context or (upd and upd.get("context")):
             hso = res.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart", "additionalContext": ""})
             hso["additionalContext"] = ((card_context or upd["context"]) + "\n\n" + hso.get("additionalContext", "")).strip()
+        elif (og and org_proj and human and p.get("source") in ("startup", None) and not card_system and not (upd and upd.get("system"))
+              and not hc and ic.rule_on(places) and not write_refusal()):
+            nudge = None                  # 부모 없는 열린 메인이 쌓였으면 한 번 정리 제안(카드가 뜬 세션은 미룸 · 같은 폴더에 조르지 않음)
+            try:                          # 먼저 읽기만으로 본다(세션마다 기록 파일을 새로 쓰지 않게 · chk_entry InstalledLayout)
+                if og.nudge_due(snap, at, org_proj, og.mains(snap, org_proj)):
+                    with store.tx() as db:
+                        nudge = og.take_nudge(db, at, org_proj, tools)
+            except Exception:  # noqa: BLE001
+                nudge = None
+            if nudge:
+                hso = res.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart", "additionalContext": ""})
+                hso["additionalContext"] = (hso.get("additionalContext", "") + "\n\n" + nudge).strip()
         first = ic.WELCOME if welcomed else (head[0] if head else None)
         if news:                          # 앱 Code 화면은 사람 화면 글을 접는다 → 새 판 안내도 첫 답 첫머리로(잊힘 알림 다음 줄)
             first = first + "\n" + news if first else news
@@ -509,10 +569,14 @@ def main():
                 and not write_refusal()):  # 매 말: 짧은 규칙 + 열린 나무(전문을 세션 시작·도구 서버 안내에 안 실으면 전문)
             ctx = ic.reminder_text(store.load(), at, proj, status_mode, tools,
                                    full="start" not in places and "mcp" not in places)
+            if og and og.asked(prompt):   # 「이슈 정리해 줘」류: 하나씩 묻지 말고 정리 안을 한 번에(2026-12-09)
+                ctx += "\n\n" + og.point_text(tools)
         elif ms_said is not None and "turn" in places:   # Mindshare 폴더: 매 말 한 줄 · 새 일로 보이면 그 폴더 명령까지 콕 집어(0.8.0)
             mt = _connect("ms_turn")
             if mt:
                 ctx = mt.flag_text(ms_said[2], ms_said[1]) if ms_said[0] else mt.TURN_TEXT
+                if og and og.asked(prompt):   # 정리 요청: 같은 안 꼴 · 옮기기는 그 폴더 Mindshare 명령(move · split)
+                    ctx += "\n\n" + mt.organize_text(ms_said[2])
         ctx = "\n\n".join(x for x in (late and late.get("context"), note, ctx) if x)
         res = {"systemMessage": late["system"]} if late and late.get("system") else {}
         if ctx:

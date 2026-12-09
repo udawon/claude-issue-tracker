@@ -2,7 +2,7 @@
 """issue-tracker 도구 서버(MCP · stdio · 줄마다 JSON-RPC 2.0). 표준 라이브러리만 · python3.9 호환 · 네트워크는 plugin_update 만
 (새 판 확인 = lib/update_check 의 공개 주소·gh 읽기 · 받기 = 이 맥의 claude plugin 명령 · ISSUE_TRACKER_UPDATE_CHECK=0 이면 둘 다 안 함).
 
-도구 셋: issue_new · issue_update · issue_list · issue_window · issue_connect · schedule_note · plugin_update.
+도구 셋: issue_new · issue_update · issue_list · issue_window · issue_connect · issue_organize · schedule_note · plugin_update.
 plugin_update 는 이슈 추적기 새 판을 확인하거나(choice 비움) 사용자가 고른 대로 받는다(yes = 이 맥의 claude plugin 명령 · lib/update_check). 기록은 lib/issues_core.Store(이 컴퓨터 안 한 파일)에만 쓴다.
 schedule_note 는 이슈 창 「예약」 칸에 바깥 예약(aside·Slack·메일·맥 정기 작업 등 저절로 안 잡히는 것)을 적는다(lib/schedules · 따로 한 파일 ·
 이슈 체계가 아니라서 PM 폴더·연결된 폴더에서도 된다). 도구 설명에 언제 쓰는지 적어 두지만, 연결 도구는
@@ -18,6 +18,11 @@ initialize 답의 instructions 에 싣는다. 거절하는 폴더(PM 폴더 · �
 다른 프로그램이 띄운 자동 작업(issues_core.headless · 원님 기준 Q7 · 이 서버를 띄운 claude 의 명령줄이 먼저 · 못 읽으면 진입점)에서는
 규칙을 어디에도 싣지 않고(guide_places 가 빈다) issue_new 가 만들지 않고 한 줄(issues_core.HEADLESS_TEXT), issue_connect 에 고른 값을 주면
 고르지 않고 한 줄(HEADLESS_CONNECT_TEXT · 사람이 고를 물음 · 목록 보기는 됨)을 돌려준다. 보기(issue_list) · 바꾸기는 그대로.
+issue_organize 는 이미 있는 이슈 정리(lib/organize · 2026-12-09): 인자 없음 = 이 폴더 열린 이슈 전체 · moves = 안(사람에게 보일 글 ·
+아직 안 옮김) · apply = 답을 기다리는 안을 한 번에 옮김(drop · change = 사용자가 고친 곳) · undo = 마지막 정리 되돌리기 · dismiss = 접기.
+자동 작업이면 모두 거절(organize.HEADLESS_TEXT) · PM 폴더 · 다른 곳에 연결한 폴더면 그곳 방식을 붙여 거절. 「사용자가 답한 뒤에만 옮긴다」는
+훅(PreToolUse)이 지킨다 — 이 서버는 훅이 있는 화면인지 모르므로 도구 설명의 규약만 있다(앱 일반 대화).
+훅이 없는 화면에도 정리 제안이 닿게 issue_new · issue_list 결과 끝에 한 번 붙인다(nudge_tail · 같은 폴더에 조르지 않음).
 ISSUE_TRACKER_DEBUG_DIR 가 있으면(시험 때만) 그 폴더에 쓰는 자리·플러그인 자리·폴더 이름·CLAUDE_PLUGIN_DATA 를 받았는지·환경 변수 이름(값 아님)을 한 줄 적는다.
 """
 import json
@@ -38,6 +43,10 @@ try:
     import update_check as UC  # noqa: E402  새 판 알림이 깨져도 이슈 도구는 돈다
 except Exception:  # noqa: BLE001
     UC = None
+try:
+    import organize as OG  # noqa: E402  이미 있는 이슈 정리가 깨져도 이슈 도구는 돈다(그 도구만 목록에서 빠짐)
+except Exception:  # noqa: BLE001
+    OG = None
 
 PROTO_DEFAULT = "2025-06-18"
 
@@ -104,7 +113,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "choice": {"type": "string", "description": "사용자가 고른 것: 번호(\"1\") · \"yes\"(예) · \"later\"(나중에) · "
                                                      "\"here\"(이 컴퓨터에만) · \"edit\"(제안을 고쳐서 적음). 비우면 목록"}}}},
-] + ([SC.TOOL] if SC else []) + ([UC.TOOL] if UC else [])
+] + ([OG.TOOL] if OG else []) + ([SC.TOOL] if SC else []) + ([UC.TOOL] if UC else [])
 
 
 def tool_list(store):
@@ -182,9 +191,36 @@ def connected_text(store, at, show_all):
     return ("\n" + "\n".join(lines)) if lines else ""
 
 
+def nudge_tail(store, at, pj):
+    """훅이 없는 화면(앱 일반 대화)에도 정리 제안이 닿게: 이슈 만들기 · 보기 결과 끝에 한 번(lib/organize · 같은 폴더에 조르지 않음).
+    자동 작업 · 규칙을 끈 자리 · 만들 수 없는 폴더에서는 안 한다. 무엇이 깨져도 결과는 그대로."""
+    if OG is None or ic.headless() or not ic.rule_on(ic.guide_places()):
+        return ""
+    try:
+        if refusal_here(store) or not OG.nudge_due(store.load(), at, pj, OG.mains(store.load(), pj)):
+            return ""
+        with store.tx() as db:
+            text = OG.take_nudge(db, at, pj, "mcp")
+    except Exception:  # noqa: BLE001
+        return ""
+    return ("\n\n" + text) if text else ""
+
+
 def run_tool_inner(store, name, args, at, pj):
     if name == "issue_new" and ic.headless():   # 다른 프로그램이 띄운 자동 작업: 만들지 않고 한 줄(원님 기준 Q7 · 2026-12-09 7건)
         raise ic.TrackerError(ic.HEADLESS_TEXT)
+    if OG and name == OG.TOOL_NAME:      # 이미 있는 이슈 정리(보기 · 안 · 옮기기 · 되돌리기 · 접기 · lib/organize)
+        if ic.headless():                 # 자동 작업에서는 아무것도 안 한다(사용자 기준 Q7 · 2026-12-09 요구 5)
+            raise ic.TrackerError(OG.HEADLESS_TEXT)
+        refusal = refusal_here(store)
+        if refusal:                       # PM 폴더 · 다른 곳에 연결한 폴더: 그 체계로 정리하는 법을 붙여 거절(Mindshare 면 move · split)
+            folder = os.environ.get("CLAUDE_PROJECT_DIR") or here()
+            try:
+                hc = registry.connected_here(store.dir, folder)
+            except Exception:  # noqa: BLE001
+                hc = None
+            raise ic.TrackerError(OG.refusal_text(refusal, hc[2] if hc else None, hc[0] if hc else folder))
+        return OG.run(store, at, pj, args, "mcp")
     if name == "issue_connect" and str(args.get("choice") or "").strip() and ic.headless():
         # 연결 고르기는 사람 몫의 물음이다 — 자동 작업이 답하면 「알아서 만든다」는 반대 안내가 나갔다(검증 2026-12-09). 목록 보기는 된다
         raise ic.TrackerError(ic.HEADLESS_CONNECT_TEXT)
@@ -208,7 +244,7 @@ def run_tool_inner(store, name, args, at, pj):
             return "[%s] 이미 있는 이슈입니다: %s 「%s」(%s). 새로 만들지 않았습니다." % (snap["code"], snap["code"], snap["title"], snap["st"])
         return (line + "\n[이슈 추적기] 만들었습니다. 위 한 줄을 이번 답 맨 끝에 그대로 붙이세요(이번 답에서 여럿을 만들었으면 "
                 "「 · 」로 이어 한 줄로). 사용자가 「지워」·「메인으로」·「○○ 밑으로」라고 하면 issue_update 의 status=취소 · "
-                "detach=true · parent=○○ 로 되돌립니다.")
+                "detach=true · parent=○○ 로 되돌립니다." + nudge_tail(store, at, pj))
     if name == "issue_update":
         rep = {}
         with store.tx() as db:             # subs: 하위마다 가름 표(빈 표 포함) · "auto" · 옛 "close"/"detach" · JSON 글(ic.parse_subs)
@@ -256,7 +292,7 @@ def run_tool_inner(store, name, args, at, pj):
             text = ic.text_view(store.load(), at, show_all=show_all, proj=None if show_all else pj)
         else:
             text = ic.model_list(store.load(), at, proj=pj, show_all=show_all)
-        return text + connected_text(store, at, show_all)
+        return text + connected_text(store, at, show_all) + nudge_tail(store, at, pj)
     raise ic.TrackerError("모르는 도구입니다: %s" % name)
 
 

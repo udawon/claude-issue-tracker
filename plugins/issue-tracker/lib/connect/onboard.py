@@ -4,7 +4,8 @@
   owned   : 그 폴더를 맡은 체계가 분명함(PM 표시 .pmcc/config.json · PMCC 모양 · Mindshare 훅) → 묻지 않고 연결
   ask     : 이슈를 적어 둔 곳을 찾음(md 이슈 폴더 · 할 일 파일 · GitHub 이슈 흔적) → 카드 한 장으로 한 번 묻기
   propose : 이슈로 나눠 적는 곳은 없고 커밋 이력이 있음 → 이슈로 나눠 적는 방식 + 그 프로젝트에서 뽑은 첫 이슈 후보를
-            한 장으로 제안(예 / 고쳐서 / 나중에). 동의 없이 아무것도 안 만든다. 「예」로 만든 이슈는 이 컴퓨터 기록에만 적는다
+            한 장으로 제안(예 / 고쳐서 / 나중에). 동의 없이 아무것도 안 만든다. 「예」로 만든 이슈는 이 컴퓨터 기록에만 적는다.
+            후보는 메인 · 서브 모양으로 보인다(shape · 커밋 묶음 이름이 든 브랜치는 그 묶음 밑 · 2026-12-09) — 「예」면 그 모양 그대로
   silent  : 아무것도 없음 → 묻지 않고 이 컴퓨터 기록으로 시작
 찾기는 네트워크 0: 파일·.git/config·git log 만 본다(GitHub 이슈는 연결을 고른 뒤에 처음 읽는다). 노션은 찾지도 권하지도 않는다.
 새로 연 세션만: 카드는 세션 시작 까닭(source)이 startup 인 세션에서만 띄우고 답을 받는다. 이어 열기(resume · fork)는
@@ -406,7 +407,53 @@ def proposal(root, today, probe=None):
             seen.add(i["title"])
             out.append(i)
     del out[PROPOSE_MAX:]
+    out = shape(out)
     return {"candidates": out, "default_branch": default} if out else None
+
+
+# 브랜치 이름 · 커밋 묶음 이름에서 묶음을 가를 때 빼는 낱말(일의 종류라서 무엇에 관한 일인지 말해 주지 않는다)
+_KIND_WORDS = frozenset("feat feature fix bugfix hotfix chore docs doc test tests refactor build ci wip style perf main master "
+                        "dev develop release revert merge update".split())
+
+
+def _topic(word):
+    return [w for w in re.findall(r"[a-z0-9]+", str(word or "").lower()) if w not in _KIND_WORDS]
+
+
+def shape(cands):
+    """제안 후보를 메인 · 서브 모양으로(2026-12-09 「전부 메인으로 만들지 말고 정리 안으로」). 기계가 확실히 아는 묶음 하나만 본다:
+    최근 커밋 묶음 이름(feat(checkout) 의 checkout)이 낱말째 든 안 합친 브랜치는 그 묶음의 부분 → 그 묶음 밑 서브(under = 부모 차례).
+    부모가 먼저 오게 차례를 바꾼다(번호 = 만드는 순서 · 「고쳐서 2번 빼고」의 번호도 이 차례). 뜻으로만 알 수 있는 묶음은 하지 않는다
+    (README 할 일 · TODO 는 늘 메인) — 그건 만든 뒤 정리 제안(lib/organize)이 Claude 에게 맡긴다."""
+    groups = [k for k, c in enumerate(cands) if c.get("src") == "group" and _topic(c.get("word"))]
+    parent = {}
+    for k, c in enumerate(cands):
+        if c.get("src") != "branch":
+            continue
+        toks = set(_topic(c.get("word")))
+        for g in groups:
+            if all(w in toks for w in _topic(cands[g].get("word"))):
+                parent[k] = g
+                break
+    order = []
+    for k, c in enumerate(cands):
+        if k in parent:
+            continue
+        order.append(k)
+        order += [j for j in range(len(cands)) if parent.get(j) == k]
+    out = []
+    for k in order:
+        c = dict(cands[k])
+        c.pop("under", None)
+        if k in parent:
+            c["under"] = order.index(parent[k])
+        out.append(c)
+    return out
+
+
+def _under(c):
+    u = c.get("under") if isinstance(c, dict) else None
+    return u if type(u) is int and u >= 0 else None
 
 
 def discover(folder, env, owned_only=False, today=None):
@@ -482,9 +529,8 @@ def _card(mode, items, again=False, have=False, store_no=None):
         return "\n".join(lines)
     if mode == "propose":
         lines = ["이슈 추적기: 이 폴더에는 일을 이슈로 나눠 적는 곳이 아직 없습니다. 최근 작업을 보니 지금 하고 계신 일이 "
-                 "%d가지로 보입니다." % len(items)]
-        for i, c in enumerate(items, 1):
-            lines.append("  %d. %s: %s" % (i, c["title"], c["why"]))
+                 "%d가지로 보입니다." % len(items) + _shape_note(items)]
+        lines += _cand_lines(items)
         lines.append("이렇게 적어 두면 잊혀진 일이 저절로 보입니다:")
         lines.append(WAY)
         lines.append("기록은 이 컴퓨터 안에만 둡니다(저장소에 파일을 만들지 않습니다).")
@@ -492,6 +538,23 @@ def _card(mode, items, again=False, have=False, store_no=None):
         lines.append(note)
         return "\n".join(lines)
     return ""
+
+
+def _shape_note(items):
+    k = sum(1 for c in items if _under(c) is not None)
+    return " %d가지는 다른 일의 부분이라 그 밑에 둡니다." % k if k else ""
+
+
+def _cand_lines(items):
+    """제안 후보 줄: 다른 후보의 부분이면 들여 쓰고 「N번 밑」(번호는 1부터)."""
+    out = []
+    for i, c in enumerate(items, 1):
+        u = _under(c)
+        if u is not None and u < i - 1:
+            out.append("      %d. %s: %s (%d번 밑)" % (i, c.get("title"), c.get("why"), u + 1))
+        else:
+            out.append("  %d. %s: %s" % (i, c.get("title"), c.get("why")))
+    return out
 
 
 def _store_no(opts):
@@ -515,7 +578,8 @@ def _context(mode, card):
         tail = "사용자가 번호로 답하면 이슈 추적기가 알아서 연결합니다."
     else:
         tail = ("사용자가 「예」라고 하면 이슈 추적기가 알아서 만듭니다. 「고쳐서 …」라고 하면 고친 목록대로 issue_new 도구로 "
-                "한 건씩 만드세요(메인 이슈로 · 이름(name)은 제목을 보고 영어 낱말로 · 사용자가 말한 대로만).")
+                "한 건씩 만드세요(「N번 밑」으로 보인 후보는 그 후보 밑에 parent · 나머지는 메인 이슈로 · 이름(name)은 제목을 보고 "
+                "영어 낱말로 · 사용자가 말한 대로만).")
     return "%s %s\n\n%s" % (head, tail, card)
 
 
@@ -564,9 +628,8 @@ def desk_question(mode, items, again=False, have=False, store_no=None):
                          "이 폴더에서는 바꿀 수 없습니다.")
     elif mode == "propose":
         lines.append("이 폴더에는 일을 이슈로 나눠 적는 곳이 아직 없습니다. 최근 작업을 보니 지금 하시는 일이 %d가지로 보입니다."
-                     % len(items))
-        for i, c in enumerate(items, 1):
-            lines.append("  %d. %s: %s" % (i, c.get("title"), c.get("why")))
+                     % len(items) + _shape_note(items))
+        lines += _cand_lines(items)
         lines.append("이 %d가지를 이 컴퓨터에 이슈로 적어 둘까요? 적어 두면 오래 손대지 않은 일을 알려 드립니다. "
                      "(예 / 고쳐서 (예: 「고쳐서 2번 빼고」) / 나중에)" % len(items))
     if again:
@@ -578,7 +641,8 @@ def desk_question(mode, items, again=False, have=False, store_no=None):
 def _desk_map(mode, items):
     if mode == "propose":
         return ("「예」 → choice=\"yes\" · 「나중에」 → choice=\"later\" · 「고쳐서 …」 → 사용자 말대로 고친 목록을 issue_new 로 한 건씩 "
-                "메인 이슈로 만들고(name 포함) issue_connect(choice=\"edit\") 를 한 번 부른다.")
+                "만들고(name 포함 · 「N번 밑」으로 보인 후보는 그 후보 밑에 parent · 나머지는 메인) issue_connect(choice=\"edit\") 를 "
+                "한 번 부른다.")
     cands = [o for o in items if o.get("kind") not in ("plugin_store", "later")]
     store_no = _store_no(items) or len(items) - 1
     if len(cands) == 1:
@@ -837,12 +901,11 @@ def _answer(data_dir, root, p, prompt, now, creator):
         return {"context": "[이슈 추적기] 사용자가 고른 대로 이 폴더를 「%s」에 연결했습니다. 이 폴더의 이슈는 이제 그곳에서 읽습니다. "
                            "사용자에게 한 줄로만 알리세요." % label, "created": []}
     items = _cand_items(p)
-    titles = [t for t, _ in items]
     if said_as == "yes":
         made = creator(data_dir, registry.folder_name(root), items, now) if creator else []   # 만드는 일은 issues_core 하나(훅이 넘김)
         registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "proposed-yes", "at": now})
-        return {"context": "[이슈 추적기] 사용자가 「예」라고 해서 메인 이슈 %d개를 만들었습니다: %s. 사용자에게 한 줄로 알리세요."
-                           % (len(made), " · ".join(made)), "created": made}
+        return {"context": "[이슈 추적기] 사용자가 「예」라고 해서 카드에 보인 모양 그대로 이슈 %d개를 만들었습니다: %s. "
+                           "사용자에게 한 줄로 알리세요." % (len(made), " · ".join(made)), "created": made}
     if said_as == "later":
         registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "declined", "at": now})
         return {"context": "[이슈 추적기] 사용자가 「나중에」라고 해서 아무것도 만들지 않았습니다. 다시 묻지 않습니다. "
@@ -852,13 +915,16 @@ def _answer(data_dir, root, p, prompt, now, creator):
         # 「고쳐서 …」 꼴만 받는다(재검증 결함 1: 전에는 「고쳐」·「수정」으로 시작하는 평소 작업 요청까지 답으로 먹어 카드가 닫혔다)
         registry.save_connection(data_dir, root, {"kind": "plugin_store", "cfg": {}, "how": "edited", "at": now})
         return {"context": "[이슈 추적기] 사용자가 후보를 고쳐서 만들라고 했습니다. 제안한 후보: %s. 사용자 말대로 고친 목록을 "
-                           "issue_new 도구로 한 건씩 메인 이슈로 만들고(이름(name)은 제목을 보고 영어 낱말로), 만든 것을 한 줄로 알리세요."
-                           % " / ".join("%d. %s" % (i, t) for i, t in enumerate(titles, 1)), "created": []}
+                           "issue_new 도구로 한 건씩 만들고(「N번 밑」인 후보는 그 후보 밑에 parent · 나머지는 메인 · 이름(name)은 제목을 "
+                           "보고 영어 낱말로), 만든 것을 한 줄로 알리세요."
+                           % " / ".join("%d. %s%s" % (i, t, " (%d번 밑)" % (u + 1) if u is not None else "")
+                                        for i, (t, _n, u) in enumerate(items, 1)), "created": []}
     return None
 
 
 def _cand_items(p):
-    """제안 카드 후보 → [(제목, 코드명)]. 제목은 한 번 더 가리고(옛 판 카드), 코드명은 저장해 둔 것(없으면 가린 글에서 다시 짓는다)."""
+    """제안 카드 후보 → [(제목, 코드명, 부모 차례 또는 None)]. 제목은 한 번 더 가리고(옛 판 카드), 코드명은 저장해 둔 것(없으면 가린
+    글에서 다시 짓는다). 부모 차례는 카드에 「N번 밑」으로 보인 그대로(옛 판 카드는 없음 = 메인 · 앞선 후보만 부모가 된다)."""
     out = []
     for c in p.get("candidates") or []:
         if not isinstance(c, dict):
@@ -868,7 +934,8 @@ def _cand_items(p):
             nm = ic.normalize_name(c.get("name")) if c.get("name") else candidate_name(c2)
         except ic.TrackerError:
             nm = candidate_name(c2)
-        out.append((c2["title"], nm))
+        u = _under(c)
+        out.append((c2["title"], nm, u if u is not None and u < len(out) else None))
     return out
 
 
@@ -914,7 +981,7 @@ def _list_text(name, conn, mode, opts, cands, folder):
                                           and conn.get("how") != "pending" else "")]
     if mode == "propose":
         head.append("이 폴더에는 일을 이슈로 나눠 적는 곳이 없습니다. 최근 작업에서 뽑은 이슈 후보입니다:")
-        head += ["  %d. %s: %s" % (i, c.get("title"), c.get("why")) for i, c in enumerate(cands, 1)]
+        head += _cand_lines(cands)
         head.append("이 후보를 이 컴퓨터에 이슈로 적으려면 /issue-tracker:connect 예 · 적지 않으려면 /issue-tracker:connect 나중에 · "
                     "고쳐서 적으려면 Claude 에게 「고쳐서 2번 빼고」처럼 말합니다.")
         return "\n".join(head)
@@ -999,9 +1066,11 @@ def connect(data_dir, folder, env, choice=None, now=None, make=None):
                           "(나중에 바꾸려면 /issue-tracker:connect).")
         if kind == "edit":
             registry.save_connection(data_dir, root, dict(base, kind="plugin_store", how="edited"))
-            return True, ("이슈 추적기: 고쳐서 적기로 했습니다. 제안한 후보: %s. 사용자 말대로 고친 목록을 issue_new 로 한 건씩 메인 "
-                          "이슈로 만드세요(이름(name)은 제목을 보고 영어 낱말로). 다시 묻지 않습니다."
-                          % " / ".join("%d. %s" % (i, c.get("title")) for i, c in enumerate(cands, 1)))
+            return True, ("이슈 추적기: 고쳐서 적기로 했습니다. 제안한 후보: %s. 사용자 말대로 고친 목록을 issue_new 로 한 건씩 "
+                          "만드세요(「N번 밑」인 후보는 그 후보 밑에 parent · 나머지는 메인 · 이름(name)은 제목을 보고 영어 낱말로). "
+                          "다시 묻지 않습니다."
+                          % " / ".join("%d. %s%s" % (i, c.get("title"), " (%d번 밑)" % (_under(c) + 1) if _under(c) is not None else "")
+                                       for i, c in enumerate(cands, 1)))
         return False, "이슈 추적기: 이 질문은 예 · 고쳐서 · 나중에로 답합니다.\n" + listing
     pick = None
     if kind == "num" and 1 <= n <= len(opts):

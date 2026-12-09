@@ -52,9 +52,11 @@ TITLE_MAX = 200
 DEFAULT_DIR_NAME = "issue-tracker-inline"
 LINE_PX, HEADER_PX = 24, 48          # 3판 tree_build 와 같은 가정값
 TOOL_PREFIX = "mcp__plugin_issue-tracker_tracker__"
-TOOL_NAMES = ("issue_new", "issue_update", "issue_list", "issue_window", "issue_connect")   # issue_window: 맥 이슈 창 켜기 ·
-#   issue_connect: 이 폴더의 이슈를 어디와 이어 볼지 저장(데스크톱 앱 연결 질문의 답 · /issue-tracker:connect) — 둘 다 2026-12-01
-WRITE_TOOLS = ("issue_new", "issue_update")        # 기록을 바꾸는 도구 — PM 폴더에서는 거절한다(issue_list 는 보기만)
+TOOL_NAMES = ("issue_new", "issue_update", "issue_list", "issue_window", "issue_connect", "issue_organize")   # issue_window: 맥 이슈
+#   창 켜기 · issue_connect: 이 폴더의 이슈를 어디와 이어 볼지 저장(데스크톱 앱 연결 질문의 답 · /issue-tracker:connect) — 둘 다 2026-12-01
+#   issue_organize: 이미 있는 이슈 정리(안 보이기 · 「좋아」 뒤 옮기기 · 되돌리기 · lib/organize · 2026-12-09)
+WRITE_TOOLS = ("issue_new", "issue_update", "issue_organize")   # 기록을 바꾸는 도구 — PM 폴더 · 다른 곳에 연결한 폴더에서는 거절한다
+#   (issue_list 는 보기만 · issue_organize 는 보기도 거절: 그 폴더 이슈는 그 체계에서 정리한다 · 거절 글에 그 방식)
 DESKTOP_ENTRIES = ("claude-desktop", "claude-desktop-3p")   # Claude 데스크톱 앱(Code 화면)이 띄운 Claude Code 의 진입점 이름
 HEADLESS_ENTRIES = ("sdk-cli", "sdk-ts", "sdk-py", "mcp", "claude-code-github-action", "bench")   # 다른 프로그램이 띄운 자동 작업의
 #   진입점 — 띄운 claude 의 명령줄을 못 읽거나 SDK 꼴일 때 이 값으로 가른다(원님 기준 Q7 · headless). local-agent 는 일부러 뺐다
@@ -1784,20 +1786,38 @@ def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, 
 
 
 def make_mains(store, items, at, proj, env=None, mode=_AUTO):
-    """처음 켤 때 제안한 후보를 메인 이슈로 만든다(카드 「예」 · 연결 도구 「예」 둘 다 이것 하나로). items = [(제목, 코드명)].
-    → 만든 것 글 목록 「ISS-… 「제목」」. 코드명이 틀리면 그 후보는 제목에서 다시 짓고, 그래도 안 되면 「first-issue」로 짓는다.
+    """처음 켤 때 제안한 후보를 이슈로 만든다(카드 「예」 · 연결 도구 「예」 둘 다 이것 하나로). items = [(제목, 코드명)] 또는
+    [(제목, 코드명, 부모 차례)] — 부모 차례는 같은 목록에서 앞선 후보의 자리(0부터)이고, 그 후보 밑 서브로 만든다(카드에 보인 모양 그대로 ·
+    2026-12-09 「전부 메인으로 만들지 말고」). 부모 차례가 틀리거나 뒤에 있으면 메인으로 만든다.
+    → 만든 것 글 목록 「ISS-… 「제목」」(서브는 「 ← 부모 번호 밑」). 코드명이 틀리면 그 후보는 제목에서 다시 짓고, 그래도 안 되면
+    「first-issue」로 짓는다. 만든 뒤 그 폴더의 정리 제안 기준을 지금 메인으로 둔다(보인 모양을 「예」로 받았으니 바로 또 정리를 권하지 않음).
     다른 프로그램이 띄운 자동 작업(headless)이면 하나도 만들지 않고 TrackerError(HEADLESS_TEXT) — 부른 쪽이 연결 기억을 적기 전에 멈춘다."""
     if headless(env, mode):
         raise TrackerError(HEADLESS_TEXT)
-    made = []
+    made, codes = [], []
     with store.tx() as db:
-        for title, name in items:
+        for k, item in enumerate(items):
+            title, name = item[0], item[1]
+            under = item[2] if len(item) > 2 else None
+            parent = codes[under] if type(under) is int and 0 <= under < len(codes) and codes[under] else None
             try:
                 nm = normalize_name(name)
             except TrackerError:
                 nm = name_from_text(title) or "first-issue"
-            it, created = new_issue(db, title, at, proj=proj, name=nm, by=BY_USER)   # 사용자가 「예」라고 한 후보
-            made.append("%s 「%s」%s" % (it["code"], it["title"], "" if created else "(이미 있던 이슈)"))
+            try:
+                it, created = new_issue(db, title, at, parent=parent, proj=proj, name=nm, by=BY_USER)   # 사용자가 「예」라고 한 후보
+            except TrackerError:
+                if parent is None:
+                    raise
+                it, created = new_issue(db, title, at, proj=proj, name=nm, by=BY_USER)     # 부모 밑에 못 두면 메인으로(잃지 않게)
+            codes.append(it["code"])
+            made.append("%s 「%s」%s%s" % (it["code"], it["title"], " ← %s 밑" % parent if it.get("pa") is not None else "",
+                                          "" if created else "(이미 있던 이슈)"))
+        try:
+            import organize as OG                 # 정리 제안 기준(같은 lib 폴더 · 깨져도 만들기는 그대로)
+            OG.set_baseline(db, at, proj_name(proj) if proj else None)
+        except Exception:  # noqa: BLE001
+            pass
     return made
 
 
@@ -2319,12 +2339,13 @@ def _tool_words(tools):
                 "cancel": "`issue-tracker set <번호> --status 취소`", "detach": "`issue-tracker set <번호> --detach`",
                 "move": "`issue-tracker set <번호> --parent ○○`", "set": "`issue-tracker set`",
                 "sort": "`--sub <하위 번호>=close|detach|keep`(뺀 하위는 기본값 · `--subs auto` = 모두 기본값)",
-                "direct": "이슈 명령은 Bash 로 직접 부른다"}
+                "direct": "이슈 명령은 Bash 로 직접 부른다", "organize": "`issue-tracker organize`",
+                "organize_undo": "`issue-tracker organize --undo`"}
     return {"new": "issue_new", "parent": "parent", "no_parent": "parent 없이", "later": "later=true",
             "from": "from=<끝난 이슈 번호>", "list": "issue_list", "by": "by=user", "cancel": "status=취소",
             "detach": "detach=true", "move": "issue_update(parent=○○)", "set": "issue_update",
             "sort": 'subs={"<하위 번호>": "close|detach|keep"}(뺀 하위는 기본값 · subs="auto" = 모두 기본값)',
-            "direct": "이슈 도구는 직접 부른다"}
+            "direct": "이슈 도구는 직접 부른다", "organize": "issue_organize", "organize_undo": "issue_organize(undo=true)"}
 
 
 def guide_text(status_mode="tell", tools="mcp"):
@@ -2364,6 +2385,9 @@ def guide_text(status_mode="tell", tools="mcp"):
         % (NO_BASELESS_CLOSE, w["sort"]),
         "7. %s. /issue-tracker:… 명령은 사용자가 치는 것이라 Skill 로 부르지 않는다. " % w["direct"] +
         "이슈 일과 상관없는 질문에는 이 규칙을 말하지 않는다.",
+        "8. 사용자가 이슈 정리를 청하면(「이슈 정리해 줘」 · 이슈를 지정하거나 메인·서브를 말하지 않아도) 하나씩 묻지 말고 %s 로 이 폴더 "
+        "열린 이슈 전체를 보고 정리 안을 한 번에 보인다. 「좋아」 전에는 옮기지 않는다. 「정리 되돌려」 → %s."
+        % (w["organize"], w["organize_undo"]),
     ])
 
 

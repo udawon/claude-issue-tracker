@@ -20,6 +20,10 @@
      두 번째 끝내기는 지나간다(PMCC issue_slot.stop_output 과 같은 꼴). 장부를 못 읽으면 막지 않는다.
      Mindshare 자체 턴 끝 검사(말을 이슈에 연결했나)와 같은 턴에 같이 막힐 수 있어, 안내에 「메인에 link 만 해서는 이 확인이 안 채워진다 ·
      add 로 만들면 Mindshare 가 그 말을 새 이슈에 이어 준다」를 넣는다(Mindshare ledger.auto_link_message · 코드 읽기).
+  ③ 이미 있는 이슈 정리(2026-12-09 · lib/organize): 「이슈 정리해 줘」류 말이면 같은 안 꼴(메인별로 옮길 이슈만 한 줄씩)을 보이고
+     「좋아」 뒤에 그 폴더 명령 move <번호> --under <새 부모>(맨 위로는 파생 하위만 split)로 옮기라는 한 줄(organize_text) · 장부의
+     부모 없는 열린 메인이 쌓이면 세션 시작에 한 번(nudge_text · 언제인지는 organize.ms_take). 세션 시작 규칙(session_text)에는 줄을
+     더하지 않았다(그 글의 크기 상한 · 시험 1400바이트). move 는 번호를 바꾸므로(Mindshare ledger.move_issue · _rename_subtree) 한 명령씩.
 남기는 것: <기록 자리>/ms-turn/<세션 번호의 sha256 앞 16자>.json(600) — 말을 받은 시각 · 알아본 까닭 · 상태 · 장부 경로 · 명령 앞부분.
 말 원문과 세션 번호는 남기지 않는다. 이틀 넘은 것은 다음 말 때 지운다(이 폴더의 그 꼴 파일만).
 표준 라이브러리만 · 3.9.
@@ -85,6 +89,47 @@ def block_text(pre, why):
             "add 로 만들면 Mindshare 가 이 말을 새 이슈에 이어 주어 Mindshare 의 연결 확인도 함께 풀립니다(안 이어졌으면 link <새 번호>). "
             "Mindshare 안내대로 메인에 link 만 하면 이 확인은 채워지지 않습니다. 질문·고침·이미 있는 이슈의 일이면 만들지 말고 "
             "그대로 끝내면 됩니다. 이 말로는 이번 한 번만 막습니다." % (why or "-", cmd_text(pre)))
+
+
+def move_text(pre):
+    """그 폴더에서 이미 있는 이슈를 옮기는 명령(Mindshare move · 맨 위로는 split · 플러그인은 장부에 쓰지 않는다)."""
+    if pre:
+        return "%s move <번호> --under <새 부모>" % pre, "같은 앞부분에 split <번호>"
+    return "그 폴더 Mindshare 의 move <번호> --under <새 부모>", "그 폴더 Mindshare 의 split <번호>"
+
+
+def _organize_how(pre):
+    move, split = move_text(pre)
+    return ("정리 안: 메인별로 묶어 옮길 이슈만 한 줄씩(번호 · 짧은 제목 · 지금 자리 → 새 자리) · 그대로인 것은 수만 · 메시지 하나로 "
+            "한 번. 사용자에게 이슈를 하나씩 묻거나 메인 · 서브를 되묻지 않는다. 「좋아」(또는 고칠 곳만 말함) 뒤에만 한 명령씩 옮긴다: "
+            "%s (Bash · 맨 위로는 파생 하위만 %s) · 옮기면 번호가 바뀌니 명령이 돌려준 새 번호로 다음 명령을 고친다. 그 전에는 옮기지 "
+            "않는다. 이 추적기 도구(issue_organize)는 여기서 쓰지 않는다." % (move, split))
+
+
+def organize_text(pre):
+    """「이슈 정리해 줘」류 말에 콕 집는 한 줄(이 폴더 장부가 정본 · 정리는 Mindshare 명령으로 · 2026-12-09)."""
+    return (HEAD + " 이번 말은 이미 있는 이슈의 정리를 청하는 말로 보인다. 맞으면 issue_list 로 열린 일 전체를 보고 "
+            + _organize_how(pre))
+
+
+def nudge_text(pre, n):
+    """부모 없는 열린 메인이 쌓였을 때 한 번(organize.ms_take 가 언제인지 정한다)."""
+    return (HEAD.rstrip("]") + " · 정리 제안] 이 폴더 Mindshare 장부에 부모 없는 열린 메인이 %d개입니다. 이번 답에서 사용자 말에 먼저 "
+            "답한 뒤, 답 끝에 issue_list 로 열린 일 전체를 보고 묶을 것이 있으면 정리 안을 한 번 보여 준다(묶을 것이 없으면 아무 말도 "
+            "하지 않는다). " % n + _organize_how(pre))
+
+
+def open_mains(conn):
+    """그 폴더 Mindshare 장부의 부모 없는 열린 이슈 번호(읽기만) · 못 읽으면 None(제안하지 않음)."""
+    try:
+        import datetime as _dt
+        from connectors import mindshare_ledger as ML
+        res = ML.read(conn.get("cfg") or {}, _dt.date.today().isoformat())
+    except Exception:  # noqa: BLE001
+        return None
+    if res.get("warnings"):
+        return None
+    return sorted(r["key"] for r in res.get("records") or [] if not r.get("closed") and r.get("parent") is None)
 
 
 def how_text(folder):

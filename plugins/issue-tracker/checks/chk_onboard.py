@@ -483,8 +483,8 @@ class CardAnswerScope(unittest.TestCase):
         self.made = []
 
     def creator(self, _data, _pj, items, _now):
-        titles = [t for t, _ in items]                    # 훅이 넘기는 꼴: [(제목, 코드명)] (이름 규칙 2026-12-01)
-        for _, nm in items:
+        titles = [t for t, *_ in items]                   # 훅이 넘기는 꼴: [(제목, 코드명, 부모 차례)] (이름 규칙 2026-12-01 · 부모 2026-12-09)
+        for _, nm, *_ in items:
             ic.normalize_name(nm)                         # 코드명은 언제나 맞는 꼴
         self.made.append(titles)
         return ["ISS-261201-x 「%s」" % titles[0]]
@@ -587,8 +587,8 @@ class CardReplyWords(unittest.TestCase):
         self.assertEqual([c["how"] for c in self.waiting.values()], ["pending", "pending"])
 
     def creator(self, _data, _pj, items, _now):
-        titles = [t for t, _ in items]                    # 훅이 넘기는 꼴: [(제목, 코드명)] (이름 규칙 2026-12-01)
-        for _, nm in items:
+        titles = [t for t, *_ in items]                   # 훅이 넘기는 꼴: [(제목, 코드명, 부모 차례)] (이름 규칙 2026-12-01 · 부모 2026-12-09)
+        for _, nm, *_ in items:
             ic.normalize_name(nm)                         # 코드명은 언제나 맞는 꼴
         self.made.append(titles)
         return ["ISS-261201-x 「%s」" % titles[0]]
@@ -678,8 +678,8 @@ class CardWindow(unittest.TestCase):
         self.made = []
 
     def creator(self, _data, _pj, items, _now):
-        titles = [t for t, _ in items]                    # 훅이 넘기는 꼴: [(제목, 코드명)] (이름 규칙 2026-12-01)
-        for _, nm in items:
+        titles = [t for t, *_ in items]                   # 훅이 넘기는 꼴: [(제목, 코드명, 부모 차례)] (이름 규칙 2026-12-01 · 부모 2026-12-09)
+        for _, nm, *_ in items:
             ic.normalize_name(nm)                         # 코드명은 언제나 맞는 꼴
         self.made.append(titles)
         return ["ISS-261201-x 「%s」" % titles[0]]
@@ -1347,8 +1347,8 @@ class FreshSessionsOnly(HookBase):
         self.made = []
 
     def creator(self, _data, _pj, items, _now):
-        titles = [t for t, _ in items]                    # 훅이 넘기는 꼴: [(제목, 코드명)] (이름 규칙 2026-12-01)
-        for _, nm in items:
+        titles = [t for t, *_ in items]                   # 훅이 넘기는 꼴: [(제목, 코드명, 부모 차례)] (이름 규칙 2026-12-01 · 부모 2026-12-09)
+        for _, nm, *_ in items:
             ic.normalize_name(nm)                         # 코드명은 언제나 맞는 꼴
         self.made.append(titles)
         return ["ISS-261201-x 「%s」" % titles[0]]

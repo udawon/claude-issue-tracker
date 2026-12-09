@@ -11,6 +11,12 @@
                                                   # --parent = 그 이슈 밑으로 옮김(아래 일째 · 끝난 이슈 밑 · 자기 아래 · 3단 넘김은 종료 2)
                                                   # 열린 하위가 있는 이슈를 끝낼 때: --sub 로 하위마다 가름(뺀 하위는 기본값) ·
                                                   # --subs auto = 모두 기본값 · close/detach = 사용자가 전부 그렇게 하라고 했을 때
+  issue-tracker organize [--move "#7=#3" ...] [--apply [--drop "#7"] [--change "#7=#5"]] [--undo] [--dismiss]
+                                                  # 이미 있는 이슈 정리(lib/organize · 도구 issue_organize 와 같은 일):
+                                                  # 인자 없음 = 이 폴더 열린 이슈 전체 · --move = 안(보일 글 · 아직 안 옮김) ·
+                                                  # --apply = 답을 기다리는 안을 한 번에 옮김 · --undo = 마지막 정리 되돌리기 ·
+                                                  # --dismiss = 안 접기. 폴더 = CLAUDE_PROJECT_DIR(없으면 지금 폴더) · Claude 가 Bash 로
+                                                  # 부른 --apply 는 안을 보인 뒤 사람 말이 왔을 때만(아니면 종료 2) · 사람이 친 명령은 바로
   issue-tracker list [--all]                      # Claude 용 짧은 목록(이 폴더)
   issue-tracker view [--all] [--here]             # 사람이 보는 한 화면(모든 폴더 · --here 면 이 폴더만)
   issue-tracker export [--json 파일] [--js 파일] [--key 이름]   # 4판 창이 읽는 자료
@@ -59,6 +65,47 @@ def connected_lines(store, at, show_all):
         return []
 
 
+def _pairs(items, flag):
+    out = {}
+    for pair in items:
+        k, eq, v = pair.partition("=")
+        if not eq or not k.strip():
+            raise ic.TrackerError("%s 는 <번호>=<새 부모 번호 또는 main> 꼴로 주세요: %r" % (flag, pair))
+        out[k.strip()] = v.strip()
+    return out
+
+
+def run_organize(ns):
+    """이미 있는 이슈 정리(도구 issue_organize 와 같은 본체 lib/organize.run). 자동 작업이면 아무것도 안 하고 종료 2."""
+    import organize as OG
+    if ic.headless():
+        print(OG.HEADLESS_TEXT, file=sys.stderr)
+        return 2
+    store = ic.Store(ic.resolve_data_dir())
+    folder = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    refusal = registry.write_refusal(store.dir, os.environ.get("CLAUDE_PROJECT_DIR"), os.getcwd())
+    if refusal:
+        hc = registry.connected_here(store.dir, folder)
+        print(OG.refusal_text(refusal, hc[2] if hc else None, hc[0] if hc else folder), file=sys.stderr)
+        return 2
+    at, proj = ic.now(), ic.proj_name(folder)
+    try:
+        args = {"undo": ns.undo, "dismiss": ns.dismiss, "apply": ns.apply, "drop": ns.drop,
+                "change": _pairs(ns.change, "--change") or None, "moves": _pairs(ns.move, "--move") if ns.move else None}
+        if ns.apply and (os.environ.get("CLAUDE_CODE_ENTRYPOINT") or "").strip():
+            # Claude 가 Bash 로 부름: 안을 보인 뒤 사람 말이 와야 옮긴다(훅이 그 말을 적는다 · 도구는 훅 PreToolUse 가 같은 일을 함).
+            # 진입점이 빈 명령은 Claude Code 밖(사람이 터미널에서 친 것) — 그 명령이 곧 답이다
+            why = OG.apply_blocked(store.load(), at, proj)
+            if why:
+                print(why, file=sys.stderr)
+                return 2
+        print(OG.run(store, at, proj, args, "cli"))
+    except ic.TrackerError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    return 0
+
+
 def main(argv=None):
     ic.oscompat.utf8_stdio()              # 윈도우: Claude 가 Bash·PowerShell 로 읽는 출력을 UTF-8 로
     ap = argparse.ArgumentParser(prog="issue-tracker")
@@ -90,6 +137,13 @@ def main(argv=None):
     e.add_argument("--js")
     e.add_argument("--key", default="plugin")
     e.add_argument("--here", action="store_true")
+    og = sub.add_parser("organize")
+    og.add_argument("--move", action="append", default=[], metavar="#번호=#새 부모|main")
+    og.add_argument("--apply", action="store_true")
+    og.add_argument("--drop", action="append", default=[], metavar="#번호")
+    og.add_argument("--change", action="append", default=[], metavar="#번호=#새 부모|main")
+    og.add_argument("--undo", action="store_true")
+    og.add_argument("--dismiss", action="store_true")
     sub.add_parser("notice")
     sub.add_parser("window")
     ad = sub.add_parser("adopt")
@@ -128,6 +182,8 @@ def main(argv=None):
     if ns.cmd == "new" and ic.headless():   # 다른 프로그램이 띄운 자동 작업: 만들지 않고 한 줄(원님 기준 Q7 · 도구 issue_new 와 같음)
         print(ic.HEADLESS_TEXT, file=sys.stderr)
         return 2
+    if ns.cmd == "organize":
+        return run_organize(ns)
     store = ic.Store(ic.resolve_data_dir())
     at = ic.now()
     proj = ic.proj_name(os.getcwd())
