@@ -60,6 +60,8 @@ os.environ[TRAP_ENV] = TRAP
 # 새 이슈도 안 만든다). 시험을 claude -p 같은 자동 작업 안에서 돌리면 그 값이 이 프로세스에 들어와, 기본 환경(os.environ)을 읽는
 # 시험(make_mains · guide_places 등)이 시험 내용과 상관없이 빨개진다(실측: 진입점 sdk-cli 로 전체를 돌리면 chk_close_sort MadeBy 1건).
 # 그래서 이 파일을 읽는 순간 그 값을 뺀다. 진입점을 보는 시험은 값을 직접 준다(하위 프로세스 도우미는 이미 CLAUDE* 를 모두 뺀다).
+# 진입점이 비면 headless 는 띄운 claude 의 명령줄(launch_mode)도 안 읽는다 — 그래서 시험을 돌리는 claude 가 -p 로 떴어도 이 프로세스
+# 안의 판정이 그 claude 를 따라 갈리지 않는다(하위 프로세스는 부모가 시험 python 이라 launch_mode 가 거기서 멈춘다).
 os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)
 
 

@@ -57,9 +57,12 @@ TOOL_NAMES = ("issue_new", "issue_update", "issue_list", "issue_window", "issue_
 WRITE_TOOLS = ("issue_new", "issue_update")        # 기록을 바꾸는 도구 — PM 폴더에서는 거절한다(issue_list 는 보기만)
 DESKTOP_ENTRIES = ("claude-desktop", "claude-desktop-3p")   # Claude 데스크톱 앱(Code 화면)이 띄운 Claude Code 의 진입점 이름
 HEADLESS_ENTRIES = ("sdk-cli", "sdk-ts", "sdk-py", "mcp", "claude-code-github-action", "bench")   # 다른 프로그램이 띄운 자동 작업의
-#   진입점 — 규칙 글을 싣지 않고 새 이슈를 만들지 않는다(원님 기준 Q7 · headless). local-agent 는 일부러 뺐다(headless 설명)
+#   진입점 — 띄운 claude 의 명령줄을 못 읽거나 SDK 꼴일 때 이 값으로 가른다(원님 기준 Q7 · headless). local-agent 는 일부러 뺐다
 HEADLESS_TEXT = ("이슈 추적기: 다른 프로그램이 띄운 자동 작업이라 이슈를 만들지 않았습니다. 기록은 이 작업을 띄운 쪽이 합니다. "
                  "다른 길(터미널 명령 등)로 만들지 마세요.")
+HEADLESS_CONNECT_TEXT = ("이슈 추적기: 다른 프로그램이 띄운 자동 작업이라 연결을 고르지 않았습니다. 이 물음은 사람이 고르고, "
+                         "이 작업에서는 이슈를 만들지 않습니다.")
+_AUTO = object()          # headless · make_mains 의 mode 기본값: 띄운 claude 의 명령줄을 직접 읽는다(launch_mode)
 NOT_HUMAN_PREFIX = ("<task-notification", "<scheduled-task", "<cron", "<peer-message", "<teammate-message",
                     "<agent-message", "<local-command", "<command-")
 AUTOALLOW_OFF = ("0", "false", "off", "no")
@@ -659,6 +662,75 @@ def launch_info(limit=3):
             return {"pid": pid, "argv": words, "exe": exe, "cwd": proc_cwd(pid)}
         pid = proc_parent(pid)
     return None
+
+
+SHELL_NAMES = ("sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "tcsh", "csh", "ash")   # launch_mode 가 건너뛰는 사이 프로세스
+_PRINT_WORDS = ("-p", "--print", "--init-only")
+_SHORT_FLAGS = re.compile(r"^-[A-Za-z]{2,}$")
+_MODE_CACHE = []
+
+
+def _claude_script(w):
+    w = str(w or "").replace("\\", "/")
+    return "claude" in w and (os.path.basename(w) in ("cli.js", "cli.mjs") or (os.path.basename(w) == "claude" and "/" in w))
+
+
+def claude_run_mode(words):
+    """claude 프로세스의 명령줄 낱말 → "print"(비대화형으로 한 번 돌고 끝남) · "stream"(SDK 통로) · "tty"(대화형).
+    print = -p · --print · --init-only(Claude Code 2.1.332 의 비대화형 판정 c() 와 같은 낱말 · 설치본 글자) · 줄인 꼴(-cp) ·
+            `claude mcp serve`(다른 프로그램이 부리는 도구 서버). Mindshare 가 띄우는 꼴(`claude -p --model …`)과 데스크톱 앱이 한 번
+            돌리는 도우미(`claude -p <글> --tools ""`)도 여기 든다.
+    stream = --input-format stream-json · --sdk-url — 데스크톱 앱 Code 화면(앱 안 SDK 가 이 꼴로 띄우고 --print 는 안 넘김 · 앱 설치본
+            글자)과 SDK 로 짠 자동 작업이 같은 꼴이라 이것만으로는 못 가른다(headless 가 진입점으로 가름).
+    「--」 뒤는 말(프롬프트)이라 보지 않는다. node 가 cli.js 를 돌리는 꼴은 그 뒤 낱말만 본다."""
+    words = [str(w) for w in (words or [])]
+    start = 1
+    if words and os.path.basename(words[0]).startswith("node"):
+        start = next((i + 1 for i, w in enumerate(words[1:], 1) if _claude_script(w)), len(words))
+    args = words[start:]
+    stream = False
+    for i, w in enumerate(args):
+        if w == "--":
+            break
+        if w in _PRINT_WORDS or (_SHORT_FLAGS.match(w) and "p" in w):
+            return "print"
+        if w == "mcp" and i + 1 < len(args) and args[i + 1] == "serve":
+            return "print"
+        if (w == "--input-format" and i + 1 < len(args) and args[i + 1] == "stream-json") or \
+                w == "--input-format=stream-json" or w.startswith("--sdk-url"):
+            stream = True
+    return "stream" if stream else "tty"
+
+
+def launch_mode(limit=4):
+    """이 프로세스(훅 · 도구 서버 · 터미널 명령)를 띄운 claude 가 어떻게 떴나 → claude_run_mode 값 또는 None(못 읽음).
+    위로 올라가되 셸(SHELL_NAMES)만 건너뛴다 — 실제 사슬은 훅 「claude → 셸 → python」 · Bash 명령 「claude → zsh -c → python」 ·
+    도구 서버 「claude → python」. 셸이 아닌 것(터미널 앱 · tmux · 시험을 돌리는 python 등)을 만나면 멈추고 None — 그 위의 claude 는
+    이 세션을 띄운 claude 가 아닐 수 있다(시험을 돌리는 claude 를 읽으면 시험이 그 claude 에 따라 갈린다).
+    윈도우는 명령줄을 못 읽어 늘 None(launch_info 와 같은 한계). 한 프로세스 안에서는 처음 값을 그대로 쓴다(띄운 claude 는 안 바뀜)."""
+    if _MODE_CACHE:
+        return _MODE_CACHE[0]
+    got = None
+    try:
+        pid = os.getppid()
+        for _ in range(limit):
+            if not pid or pid <= 1:
+                break
+            a = _proc_args(pid)
+            if a is None:
+                break
+            exe, words = a
+            if _looks_like_claude(words, exe):
+                got = claude_run_mode(words)
+                break
+            name = os.path.basename(str(words[0] if words else exe)).lstrip("-")
+            if name not in SHELL_NAMES:
+                break
+            pid = proc_parent(pid)
+    except Exception:  # noqa: BLE001 — 못 읽으면 진입점으로 가른다
+        got = None
+    _MODE_CACHE.append(got)
+    return got
 
 
 def same_name_text(hits):
@@ -1711,11 +1783,11 @@ def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, 
     return it, changes
 
 
-def make_mains(store, items, at, proj, env=None):
+def make_mains(store, items, at, proj, env=None, mode=_AUTO):
     """처음 켤 때 제안한 후보를 메인 이슈로 만든다(카드 「예」 · 연결 도구 「예」 둘 다 이것 하나로). items = [(제목, 코드명)].
     → 만든 것 글 목록 「ISS-… 「제목」」. 코드명이 틀리면 그 후보는 제목에서 다시 짓고, 그래도 안 되면 「first-issue」로 짓는다.
     다른 프로그램이 띄운 자동 작업(headless)이면 하나도 만들지 않고 TrackerError(HEADLESS_TEXT) — 부른 쪽이 연결 기억을 적기 전에 멈춘다."""
-    if headless(env):
+    if headless(env, mode):
         raise TrackerError(HEADLESS_TEXT)
     made = []
     with store.tx() as db:
@@ -2361,22 +2433,37 @@ def desktop(env=None):
     return (env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip() in DESKTOP_ENTRIES
 
 
-def headless(env=None):
-    """다른 프로그램이 띄운 자동 작업(헤드리스)인가 — Claude Code 가 훅 · 도구 서버 · Bash 에 넘기는 진입점(CLAUDE_CODE_ENTRYPOINT)으로
-    가른다. 원님 기준 Q7(2026-12-03): 「다른 프로그램이 띄운 자동 작업(헤드리스)에서는 이슈를 만들지 않는다(띄운 쪽 장부가 기록)」.
-    그런 세션에서는 규칙 글을 어디에도 싣지 않고(guide_places 가 빈다) 새 이슈를 만들지 않는다(도구 issue_new · 터미널 명령 new ·
-    처음 켤 때 제안 「예」 make_mains 가 HEADLESS_TEXT 로 거절). 이미 있는 이슈 보기 · 바꾸기는 그대로 둔다.
-    왜: 2026-12-09 실측 — 0.8.0 뒤 Mindshare 가 띄운 claude -p(sdk-cli)가 이 기록에 이슈 7건을 만들었다. 규칙 글로는 못 막는다
-    (모델은 자기가 자동 작업 안에 있는지 모른다 · 2026-12-03 실험 H1·H2).
-    값: 원님 맥 대화 기록 621개의 진입점은 sdk-cli 532 · cli 77(터미널 · IDE 안 터미널) · claude-desktop 12(앱 Code 화면)뿐이었다.
-    claude -p 는 부모 세션이 cli 여도 sdk-cli 로 바뀐다(Claude Code 2.1.332 설치본 글자). 모르는 값 · 빈 값은 사람으로 본다
-    (놓침보다 헛거름이 더 나쁘다 · 앱 Code 화면 · IDE 를 거르면 맡긴 일이 조용히 사라진다).
-    local-agent 는 다른 기계 목록(onboard.HEADLESS · follow · update_check · window_launch)에는 있지만 Claude Code 2.1.332 가
-    claude-desktop · claude-desktop-3p 와 한 무리(데스크톱 앱 · 앱 판 번호를 읽는 값)로 묶는 값이라 여기서는 사람으로 본다.
-    시험용 예외 ISSUE_TRACKER_TEST_AS_HUMAN=1(격리 claude -p 로 사람 세션을 재현할 때 · onboard · follow 와 같은 값)."""
+def headless(env=None, mode=_AUTO):
+    """다른 프로그램이 띄운 자동 작업(헤드리스)인가. 원님 기준 Q7(2026-12-03): 「다른 프로그램이 띄운 자동 작업(헤드리스)에서는 이슈를
+    만들지 않는다(띄운 쪽 장부가 기록)」. 그런 세션에서는 규칙 글을 어디에도 싣지 않고(guide_places 가 빈다) 새 이슈를 만들지 않는다
+    (도구 issue_new · 터미널 명령 new · 처음 켤 때 제안 「예」 make_mains 가 HEADLESS_TEXT 로 · 연결 고르기는 HEADLESS_CONNECT_TEXT 로
+    거절). 이미 있는 이슈 보기 · 바꾸기는 그대로 둔다.
+    가르는 차례:
+      ① 진입점(CLAUDE_CODE_ENTRYPOINT)이 비었으면 사람 — Claude Code 는 자기 진입점을 늘 넣으므로 빈 값은 Claude Code 밖(사람이
+         터미널에서 친 명령 · 값을 지운 시험)이다. 시험용 예외 ISSUE_TRACKER_TEST_AS_HUMAN=1 도 사람(onboard · follow 와 같은 값).
+      ② 띄운 claude 의 명령줄(mode · 기본은 launch_mode 로 직접 읽음): print → 자동 작업 · tty(대화형) → 사람.
+      ③ stream(앱 Code 화면과 SDK 프로그램이 같이 쓰는 꼴)이거나 못 읽으면(None · 윈도우 · 셸 아닌 것이 낌) 진입점이 HEADLESS_ENTRIES
+         에 있나로 가른다.
+    ② 가 ③ 보다 먼저인 까닭(검증 2026-12-09 · a6c17d3 반증): 진입점은 물려받는 값이다. Claude Code 2.1.332 는 값이 이미 있으면 두고
+    cli 일 때만 -p 에서 sdk-cli 로 바꾼다(설치본 글자). 그래서 앱 Code 화면(claude-desktop) · VS Code(claude-vscode) · local-agent
+    세션 안에서 띄운 claude -p 는 그 값을 물려받아 진입점만으로는 사람으로 보였고(깨짐 A), 자동 작업이 띄운 터미널 · tmux 에서 사람이
+    연 대화형 claude 는 sdk-cli 를 물려받아 걸러졌다(깨짐 B). 명령줄의 -p 는 물려받지 않는다.
+    못 읽을 때 ③ 으로 기우는 까닭: 실제로 쌓인 피해(0.8.0 뒤 Mindshare 의 claude -p 가 만든 이슈 7건 · 원님 맥 대화 기록 621개 중
+    sdk-cli 532)는 진입점만으로 잡히고, 진입점으로 잘못 거르는 길(깨짐 B)은 자동 작업이 띄운 터미널에서 사람이 claude 를 여는 드문 경우뿐이다
+    — 사람 쪽으로만 기울면 윈도우에서 Q7 이 통째로 꺼진다.
+    진입점 값: 원님 맥 대화 기록 621개는 sdk-cli 532 · cli 77(터미널 · IDE 안 터미널) · claude-desktop 12(앱 Code 화면)뿐이었다. 모르는
+    값은 사람으로 본다(놓침보다 헛거름이 더 나쁘다). local-agent 는 다른 기계 목록(onboard.HEADLESS · follow · update_check ·
+    window_launch)에는 있지만 Claude Code 2.1.332 가 claude-desktop · claude-desktop-3p 와 한 무리(데스크톱 앱)로 묶는 값이라 사람으로 본다."""
     env = os.environ if env is None else env
-    return ((env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip() in HEADLESS_ENTRIES
-            and env.get("ISSUE_TRACKER_TEST_AS_HUMAN") != "1")
+    ep = (env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip()
+    if not ep or env.get("ISSUE_TRACKER_TEST_AS_HUMAN") == "1":
+        return False
+    m = launch_mode() if mode is _AUTO else mode
+    if m == "print":
+        return True
+    if m == "tty":
+        return False
+    return ep in HEADLESS_ENTRIES
 
 
 def desktop_first_line_text(line):

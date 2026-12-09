@@ -26,7 +26,7 @@
                                                   # --data 는 훅이 일깨움에 적어 주는 기록 자리(훅과 같은 자리에 쓰게)
 기록 자리: ISSUE_TRACKER_DATA → CLAUDE_PLUGIN_DATA → 장터 설치본 자리에서 계산 → <설정 폴더>/plugins/data/issue-tracker*/ (lib/issues_core.resolve_data_dir)
 종료 코드: 0 성공 · 2 잘못된 입력(schedule 의 빠진 값·못 읽는 시각 포함) 또는 PM 폴더(pmcc-core)·다른 곳에 연결된 폴더에서 new·set
-          또는 다른 프로그램이 띄운 자동 작업(진입점 sdk-cli 등 · issues_core.headless)에서 new(만들지 않고 한 줄) ·
+          또는 다른 프로그램이 띄운 자동 작업(이 명령을 부른 claude 가 -p 로 떴음 등 · issues_core.headless)에서 new(만들지 않고 한 줄) ·
           3 아직 안 닫음(열린 하위를 가를 표 · 사용자에게 물을 한 줄 · 부모 안 닫음 · 아무것도 안 바꿈)
 """
 import argparse
