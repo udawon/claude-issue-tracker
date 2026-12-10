@@ -584,10 +584,12 @@ class _JS(unittest.TestCase):
         lay = cut(HTML_FILE, "⟦배치 판단 시작⟧", "⟦배치 판단 끝⟧")
         sched = cut(HTML_FILE, "⟦예약 칸 시작⟧", "⟦예약 칸 끝⟧")
         tabs = cut(HTML_FILE, "⟦탭 칸 시작⟧", "⟦탭 칸 끝⟧")
+        glow = cut(HTML_FILE, "⟦빛 판단 시작⟧", "⟦빛 판단 끝⟧")   # 탭 칸이 다른 탭의 점 + 수를 셀 때 쓴다(2026-12-10 · chk_glow 가 따로 시험)
         cls.core_src, cls.page_src, cls.layout_src, cls.sched_src, cls.tabs_src = core, page, lay, sched, tabs
+        cls.glow_src = glow
         cls.prog = os.path.join(cls.tmp, "driver.js")
         with open(cls.prog, "w", encoding="utf-8") as fh:
-            fh.write(core + "\n" + page + "\n" + LAYOUT_PRELUDE + "\n" + lay + "\n" +
+            fh.write(core + "\n" + page + "\n" + LAYOUT_PRELUDE + "\n" + lay + "\n" + glow + "\n" +
                      DRIVER.replace("__DOCS__", json.dumps(DOCS, ensure_ascii=False)) + "\n" + FRAME_DRIVER + "\n" +
                      LAYOUT_DRIVER + "\n" + SCHED_DRIVER + "\n" + SCHED_DOM_PRELUDE + "\n" + sched + "\n" + SCHED_DOM_DRIVER +
                      "\n" + TAB_DOM_PRELUDE + "\n" + tabs + "\n" + TAB_DOM_DRIVER)
@@ -617,6 +619,9 @@ class PureBlocks(_JS):
         for pat in (r"document", r"window\.", r"getComputedStyle", r"\bCTX\b", r"\bpost\(", r"this\.", r"\bel\(", r"\bsv\(",
                     r"function tw\("):
             self.assertIsNone(re.search(pat, self.layout_src), "배치 덩어리에 「%s」" % pat)
+        # 빛 판단 덩어리(2026-12-10 「지금 일하는 중」): 판단만 — 화면 요소를 만들면 시험(chk_glow)이 실제 창과 다른 것을 잰다
+        for pat in (r"document", r"window\.", r"\bel\(", r"\bsv\(", r"this\.", r"\bpost\(", r"getComputedStyle"):
+            self.assertIsNone(re.search(pat, self.glow_src), "빛 판단 덩어리에 「%s」" % pat)
 
 
 # 맥 화면 좌표(아래가 0) — 13인치 노트북 보이는 영역 · 왼쪽 큰 모니터(음수 x·아래로 내려감) · 오른쪽 넓은 모니터

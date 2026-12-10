@@ -53,6 +53,10 @@ lib/connect/ms_turn) — 추적기 창은 그 장부를 읽어 그리므로, 새
 맥 이슈 창: SessionStart 에서 맥 · 사람이 연 세션(새로 열기 · 이어 열기)이면 창 켜기(lib/window_launch)를 따로 떼어 맡기고
                       기다리지 않는다(이미 떠 있으면 떼어 낸 쪽이 아무것도 안 함). PM 폴더·맡은 폴더에서도 맡긴다(창은 보기라서).
                       헤드리스 · 담당 세션 · 대화 요약 · /clear · ISSUE_TRACKER_WINDOW=0 이면 안 맡긴다. 맥이 아니면 안내 한 줄을 한 번만.
+이슈 창 「지금 일하는 중」 표시(lib/glow · ISS-2026-12-03-tracker-active-glow): 사람 말 · 모든 도구 끝 · 차례 끝 · 세션 끝 · 질문 도구 앞 ·
+                      입력 기다림 알림(idle_prompt) · 도구 멈춤(PostToolUseFailure is_interrupt) · 차례 오류 끝(StopFailure) ·
+                      새 프로그램의 세션 시작을 glow.json 에 적기만 한다(출력 없음 · 모든 폴더).
+                      켜고 끄는 규칙 표는 lib/glow 머리. 창 자료 입구(feed.py)가 그 기록으로 줄마다 표시를 붙인다.
 남기는 것: 처음 안내 시각 · 깨진 파일 옮기기 · 다른 자리 기록 한 곳을 옮겨 오기(원본은 그대로) · 알린 다른 기록 자리 이름 ·
 연결 기억(connections.json) · 따라가기 신호(follow.json · 폴더 열쇠와 이름만). 프롬프트·세션 번호는 남기지 않는다.
 연결 부분(lib/connect)을 못 읽어도 원래 기능(알림·도구 허용·PM 폴더 거절)은 돈다.
@@ -129,6 +133,19 @@ def _connect(name):
         return None
 
 
+def glow_hook(event, p, why=""):
+    """이슈 창 「지금 일하는 중」 표시(lib/glow · ISS-2026-12-03-tracker-active-glow): 사건을 glow.json 에 적기만 한다(아무것도 출력하지
+    않음 · 막지 않음). 적을 만한 사건이 아니면 기록 자리도 안 찾는다. 모든 폴더(PM 폴더 · 연결한 폴더 포함 — 창은 보기라서)."""
+    try:
+        import glow
+        if not glow.enabled() or not glow.wants(event, p):
+            return
+        import issues_core as ic
+        glow.record(ic.resolve_data_dir(os.environ), event, p, os.environ, why=why)
+    except Exception:  # noqa: BLE001 — 표시를 못 적어도 작업은 그대로(빛이 늦거나 안 켜질 뿐)
+        pass
+
+
 def ms_stop(p):
     """Stop: Mindshare 폴더에서 새 일로 보이는 사람 말 뒤 장부에 새 이슈가 없으면 한 번 막는다(lib/connect/ms_turn · 0.8.0).
     막는 글은 곧바로 내보낸다(뒤의 예약 칸이 시간 상한에 걸려 끊겨도 막음은 닿게). 무엇이 깨져도 막지 않는다."""
@@ -185,9 +202,14 @@ def main():
         org_stamp(p)
     if event == "Stop":                   # Mindshare 폴더 턴 끝 확인(0.8.0) — 기다리는 말이 없으면 파일 하나 있나만 본다
         ms_stop(p)
+    if event != "UserPromptSubmit":       # 「지금 일하는 중」 표시(사람 말인지는 아래에서 가른 뒤 적는다)
+        glow_hook(event, p)
     if event in ("PostToolUse", "Stop"):  # 예약 칸만(모든 폴더 · 이슈 알림·카드와 상관없음)
         schedule_hook(event, p)
         return
+    if event in ("SessionEnd", "Notification", "SubagentStop", "PostToolUseFailure", "StopFailure") or \
+            (event == "PreToolUse" and p.get("tool_name") == "AskUserQuestion"):
+        return                            # 「지금 일하는 중」 표시만 받는 사건(질문 도구 앞: 허용·거절을 내지 않는다 · 평소대로 뜬다)
     import issues_core as ic
     env = os.environ
     places = ic.guide_places(env)
@@ -259,6 +281,8 @@ def main():
                 "notice" if str(p.get("prompt") or "").lstrip().startswith(ic.NOT_HUMAN_PREFIX) else "")
         except Exception:  # noqa: BLE001
             machine = ""
+    if event == "UserPromptSubmit":       # 「지금 일하는 중」 표시: 사람 말이면 답 기다림을 끈다(기계 글은 그대로 · 완료 알림은 그 담당을 끈다)
+        glow_hook(event, p, why=machine)
     if event == "UserPromptSubmit" and not machine and og and org_proj:
         try:                              # 정리 안을 보인 그 세션 · 그 폴더의 사람 말 → 그 안은 답을 받을 수 있다(PreToolUse 관문 ·
             st0 = ic.Store(data_dir)      # 다른 대화 · 이름이 같은 다른 폴더 · 기계 글(claude -p 포함)은 안 셈 · 검증 2026-12-09 결함 ①②)

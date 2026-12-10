@@ -437,29 +437,39 @@ class Never(Base):
                               text=True, encoding="utf-8", env=env, timeout=30)
 
     def test_hooks_json_wires_post_tool_and_stop_for_schedules(self):
+        """PostToolUse 는 모든 도구에 건다(2026-12-10 · 「지금 일하는 중」 표시가 도구 끝마다 지금 이슈를 본다 · ISS-2026-12-03-tracker-active-glow).
+        옛 판은 matcher 세 묶음으로 예약 칸에 올 도구만 골랐다 — 이제 그 가르기는 훅 안의 schedules.wants 가 한다(같은 목록).
+        그래서 예약과 상관없는 도구(Read 등)는 예약 칸 기록을 열지 않고, 이슈 도구에도 예약 칸은 안 걸린다(손댄 날 규칙)."""
         spec = json.loads(read(os.path.join(PLUGIN, "hooks", "hooks.json")))["hooks"]
         self.assertIn("Stop", spec)
         import re
         groups = [g.get("matcher", "") for g in spec.get("PostToolUse", [])]
+        self.assertEqual(groups, [""], "PostToolUse 는 matcher 없는 한 묶음(모든 도구 · 훅이 한 번만 뜨게)")
 
-        def fires(tool):                  # claude 2.1.332 판정 그대로: 글자·숫자·_·| 만이면 이름 목록, 아니면 정규식 test(앞뒤 고정 없음)
+        def fires(tool):                  # claude 2.1.332 판정 그대로: 글자·숫자·_·| 만이면 이름 목록, 아니면 정규식 test(앞뒤 고정 없음 · 빈 값 = 모두)
             for m in groups:
+                if not m or m == "*":
+                    return True
                 if re.fullmatch(r"[a-zA-Z0-9_|]+", m):
                     if tool in m.split("|"):
                         return True
                 elif re.search(m, tool):
                     return True
             return False
-        for name in ("CronCreate", "CronDelete", "ScheduleWakeup", "CronList", "RemoteTrigger", "Bash", "PowerShell",
+        import schedules
+        for name in ("CronCreate", "CronDelete", "ScheduleWakeup", "CronList", "RemoteTrigger",
                      "mcp__scheduled-tasks__create_scheduled_task", "mcp__scheduled-tasks__list_scheduled_tasks",
                      "mcp__someslack__slack_schedule_message"):
             self.assertTrue(fires(name), name)
+            self.assertTrue(schedules.wants({"tool_name": name, "tool_input": {}}), name)
+        for name in ("Bash", "PowerShell"):   # 셸 도구는 훅이 받고, 예약 칸은 예약 꼴 명령일 때만 연다
+            self.assertTrue(fires(name), name)
+            self.assertFalse(schedules.wants({"tool_name": name, "tool_input": {"command": "ls -la"}}), name)
         for name in ("Read", "Edit", "Write", "BashOutput", "Grep", "mcp__someslack__slack_send_message"):
-            self.assertFalse(fires(name), name)
-        for short in ("issue_new", "issue_update", "issue_list", "issue_window", "issue_connect"):
-            self.assertFalse(fires("mcp__plugin_issue-tracker_tracker__" + short), short)   # 손댄 날 규칙: 이슈 도구에는 안 건다
-        import schedules                  # 자기 예약 적기 도구는 둘째 묶음에 걸리지만 훅이 바로 돌아간다
-        self.assertFalse(schedules.wants({"tool_name": "mcp__plugin_issue-tracker_tracker__schedule_note", "tool_input": {}}))
+            self.assertTrue(fires(name), name)               # 「지금 일하는 중」 표시는 모든 도구를 본다
+            self.assertFalse(schedules.wants({"tool_name": name, "tool_input": {}}), name)   # 예약 칸은 열지 않는다
+        for short in ("issue_new", "issue_update", "issue_list", "issue_window", "issue_connect", "schedule_note"):
+            self.assertFalse(schedules.wants({"tool_name": "mcp__plugin_issue-tracker_tracker__" + short, "tool_input": {}}), short)
 
     def test_real_hook_records_cron_and_stop_never_blocks(self):
         p = self.run_hook("PostToolUse", {"session_id": SID, "cwd": self.tmp, "tool_name": "CronCreate",

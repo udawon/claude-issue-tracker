@@ -24,6 +24,10 @@ meta 에 덧붙는 칸: source{kind,label,folder_name,key,pinned,following} · t
   schedules{rows,alerts,counts} — 「예약」 칸(lib/schedules · 보이는 폴더와 상관없이 모든 예약 · 지금 폴더 것이 앞). 예약 칸 계산 결과
   (살아 있나·다음 시각 글)가 바뀌면 지문도 바뀐다. 칸 안에 "sig" 열쇠를 두지 않는다 — 창이 JSON 의 첫 "sig" 를 지문으로 읽는다.
   예약 칸이 깨지면 schedules 만 null(이슈 나무는 그대로).
+  glow{rows{마디 번호: a|b|w}, tabs{폴더 열쇠: {a, b, w 수}}} — 「지금 일하는 중」 표시(lib/glow · 2026-12-10 ISS-2026-12-03-tracker-active-glow ·
+  a 작업 중 · b 뒤에서 작업 중 · w 답 기다림). 훅이 적은 기록 + PMCC 연결 폴더의 결정 장부로 셈하고, 셈 결과가 바뀌면 지문도 바뀐다
+  (claude 프로그램이 사라지거나 10분 조용하면 기록 파일이 그대로여도 꺼져야 하므로 파일 시각이 아니라 셈 결과로 지문을 만든다).
+  깨지면 glow 만 null(이슈 나무는 그대로). 칸 안에 "sig" 열쇠를 두지 않는다(위와 같은 까닭).
 """
 from __future__ import annotations
 
@@ -238,6 +242,52 @@ def schedules_view(data: str, name, env):
         return None, "x"
 
 
+def _ledger_path(src):
+    """PM 이슈 파일(PMCC)이면 그 결정 장부 자리 · 아니면 None(「답 기다림」 ③ · lib/glow.ledger_waits)."""
+    if not isinstance(src, dict) or src.get("kind") != "pmcc_files" or not isinstance((src.get("cfg") or {}).get("root"), str):
+        return None
+    from connectors import pmcc_files     # 늦은 import — PMCC 를 안 쓰면 vendor 사본을 읽지도 않는다
+    return pmcc_files.IT.ledger_path_for(src["cfg"]["root"])
+
+
+def glow_view(data: str, sel: dict, env):
+    """→ (「지금 일하는 중」 표시 셈 · 그 지문). 훅이 적은 기록(lib/glow.view) + PMCC 연결 폴더의 결정 장부(보이는 폴더 · 탭).
+    깨지면 (None, "x") — 표시만 빠지고 나무는 그대로(예약 칸과 같은 원칙)."""
+    try:
+        lib = os.path.dirname(_HERE)
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import glow                       # 늦은 import — 표시가 깨져도 이슈 나무는 그린다
+        v = glow.view(data, env=env)
+        seen, folders = set(), None
+        for key, src in [(sel["key"], sel["src"])] + [(r["key"], None) for r in sel["recent"] if isinstance(r, dict)]:
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            if src is None:
+                folders = registry.load(data)["folders"] if folders is None else folders   # 연결 기억은 한 번만 읽는다(탭마다 다시 안 읽게)
+                conn = folders.get(key)
+                src = {"kind": conn.get("kind"), "cfg": conn.get("cfg")} if isinstance(conn, dict) else None
+            path = _ledger_path(src)
+            if path:
+                glow.merge(v, key, glow.ledger_waits(path, env=env))
+        return v, glow.sig(v)
+    except Exception:  # noqa: BLE001
+        return None, "x"
+
+
+def glow_meta(v, payload: dict, sel: dict):
+    """나무 자료 meta.glow(줄마다 표시 · 탭마다 수) · 셈이 깨졌으면 None."""
+    if v is None:
+        return None
+    try:
+        import glow
+        keys = [sel["key"]] + [r["key"] for r in sel["recent"] if isinstance(r, dict) and r.get("key")]
+        return glow.attach(v, payload, [k for k in keys if k])
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def full_sig(sel: dict, today: str, extra: str = "") -> str:
     h = hashlib.sha1()
     h.update(extra.encode("utf-8"))
@@ -305,7 +355,8 @@ def main(argv=None, env=None) -> int:
     today = a.today or dt.date.today().isoformat()
     sel = resolve(data, a.state, a.root, env)
     sched, sched_sig = schedules_view(data, sel["name"], env)
-    sig = full_sig(sel, today, sched_sig)
+    gv, glow_sig = glow_view(data, sel, env)
+    sig = full_sig(sel, today, sched_sig + "|" + glow_sig)
     if a.if_changed and a.if_changed == sig:
         _emit(json.dumps({"same": True, "sig": sig}), a.out)
         return 0
@@ -313,6 +364,7 @@ def main(argv=None, env=None) -> int:
     p = payload_for(sel["src"], today, os.path.join(data, "codes"), sig=sig, extra_meta=extra)
     p["meta"]["tabs"] = tabs(sel)
     p["meta"]["schedules"] = sched
+    p["meta"]["glow"] = glow_meta(gv, p, sel)
     _emit(json.dumps(p, ensure_ascii=False, sort_keys=True), a.out)
     return 0
 

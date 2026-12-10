@@ -149,13 +149,18 @@ class LaunchCommands(unittest.TestCase):
     def test_powershell_tool_reaches_the_schedule_hook(self):
         """공식 문서: 윈도우에서 PowerShell 도구가 켜져 있으면 Claude 는 PowerShell 을 주 셸로 쓴다. 예약 칸 훅(PostToolUse)의
         이름 목록에 PowerShell 이 있어야 PowerShell 로 건 타이머가 보인다."""
-        names = []
-        for g in hooks_spec()["PostToolUse"]:
-            m = g.get("matcher", "")
-            if all(ch.isalnum() or ch in "_|" for ch in m):
-                names += m.split("|")
-        self.assertIn("PowerShell", names)
-        self.assertIn("Bash", names)
+        # 2026-12-10 부터 PostToolUse 는 matcher 없는 한 묶음(모든 도구 · 「지금 일하는 중」 표시)이다 — PowerShell 도 훅에 온다.
+        # 예약 칸에 가는지는 훅 안 schedules.wants 가 가른다(PowerShell 은 타이머 꼴일 때만 · 옛 matcher 목록과 같은 뜻)
+        def reaches(tool):
+            for g in hooks_spec()["PostToolUse"]:
+                m = g.get("matcher", "")
+                if not m or m == "*" or (all(ch.isalnum() or ch in "_|" for ch in m) and tool in m.split("|")):
+                    return True
+            return False
+        self.assertTrue(reaches("PowerShell"))
+        self.assertTrue(reaches("Bash"))
+        import schedules
+        self.assertTrue(schedules.wants({"tool_name": "PowerShell", "tool_input": {"command": "Start-Sleep -Seconds 300; echo 알림", "run_in_background": True}}))
 
     def test_tool_server_starts_python3_with_the_server_file_only(self):
         """.mcp.json 은 셸 없이 바로 띄운다(명령 하나 + 인자). 셸 문법이 끼면 윈도우에서 안 뜬다."""

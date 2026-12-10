@@ -87,7 +87,7 @@ class _Rows(unittest.TestCase):
         src = self.html()
         a = src.index("⟦배치 판단 시작⟧")
         a = src.rfind("\n", 0, a) + 1
-        b = src.find("\n", src.index("⟦배치 판단 끝⟧"))
+        b = src.find("\n", src.index("⟦빛 판단 끝⟧"))     # 배치 판단 + 바로 뒤 빛 판단(「지금 일하는 중」 · 2026-12-10 · 모아 보기 칸이 쓴다)
         c = src.index("Sticky.prototype.lGutter")
         d = src.index("/* ── 방사형 ── */")
         e = src.index("Sticky.prototype.rNode")
