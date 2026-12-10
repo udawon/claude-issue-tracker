@@ -27,7 +27,13 @@
   상태 폴더가 PMCC 것)은 건드리지 않는다.
 맥이 아니면 띄우지 않고 안내 한 줄만 돌려준다(오류로 끝내지 않는다).
 끄는 스위치 ISSUE_TRACKER_WINDOW=0 · false · off · no 는 ①(저절로 띄우기)만 끈다. 명령(②③)은 사람이 청한 것이라 띄운다.
-남기는 것: <기록 자리>/window/(권한 700) 안에 창 상태(번호 · 크기·자리 · 고른 보기 · 고정 탭 · 기록 파일 issue_window.log).
+남기는 것: <기록 자리>/window/(권한 700) 안에 창 상태(번호 · 크기·자리 · 고른 보기 · 고정 탭 · 기록 파일 issue_window.log ·
+  치우기 기록 issue_window_moves.jsonl — 창이 쓴다 · 아래 「치우기 횟수」).
+치우기 횟수(2026-12-10 ISS-2026-12-10-tracker-window-float-dock-icon · 원님 DEC-20261210-287 가장자리 띠): 창이 치워지거나
+  다시 불릴 때마다 시각·종류·방식만 한 줄(파일 600 · 64KB 넘으면 새 쪽 절반 · 창 제목·이슈 내용은 안 남김). moves_by_day 가
+  날마다 센다 — 「Dock 으로 최소화」와 「띠로 접기」는 같은 「치우기」. 터미널 issue-tracker window --count [--days N].
+최소화 칸 그림 window/issue_window_icon.png 는 issue_window_icon.svg(아이콘 시안 C · 그림자 필터 뺌)를 맥 기본 도구로 만든 것:
+  sips -s format png -z 512 512 issue_window_icon.svg --out issue_window_icon.png (SVG 주석 안에는 붙임표 두 개를 쓰지 않는다)
 프로그램을 끄지 않는다(남의 프로그램을 죽일 일이 없게) · 포트를 쓰지 않는다.
 
 시험용 환경 변수(보통은 없음):
@@ -427,6 +433,63 @@ def launch(data_dir, root, auto=False, wait=10.0, env=None, platform=None, py=No
         time.sleep(0.1)
     tail = _tail(log_path)
     return 1, ("이슈 창을 띄우지 못했습니다. 기록 파일: %s%s" % (log_path, (" · 끝 줄: " + tail.splitlines()[-1]) if tail else ""))
+
+
+# ─── 치우기 횟수(창이 남긴 issue_window_moves.jsonl 을 날마다 센다) ─────────────────────────
+MOVES_NAME = "issue_window_moves.jsonl"      # 창(window/issue_window.js)과 같은 이름 — 시험이 맞대 본다
+MOVE_HOW = {"hide": ("strip", "dock"), "show": ("hover", "click", "dock", "command")}
+HOW_TEXT = {"strip": "띠로 접기", "dock": "Dock", "hover": "띠에 올리기", "click": "띠 누르기", "command": "명령으로 꺼내기"}
+
+
+def read_moves(state):
+    """→ [(날짜 YYYY-MM-DD, 종류, 방식)]. 깨진 줄 · 모르는 종류·방식 · 시각 없는 줄은 뺀다. 파일이 없으면 []."""
+    out = []
+    try:
+        with open(os.path.join(state, MOVES_NAME), encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(o, dict):
+            continue
+        at, kind, how = o.get("at"), o.get("kind"), o.get("how")
+        if not isinstance(at, str) or not re.match(r"^\d{4}-\d{2}-\d{2}", at) or how not in MOVE_HOW.get(kind, ()):
+            continue
+        out.append((at[:10], kind, how))
+    return out
+
+
+def moves_by_day(state, days=7, today=None):
+    """→ 오늘까지 days 날의 [{date, hide, show, hide_how{방식: 수}, show_how{방식: 수}}](오래된 날부터 · 기록 없는 날은 0)."""
+    import datetime
+    end = datetime.date.fromisoformat(today) if today else datetime.date.today()
+    days = max(1, min(int(days), 731))             # 두 해까지(큰 수를 넣어도 줄이 끝없이 늘지 않게)
+    rows = [{"date": (end - datetime.timedelta(days=days - 1 - i)).isoformat(), "hide": 0, "show": 0, "hide_how": {}, "show_how": {}}
+            for i in range(days)]
+    by = {r["date"]: r for r in rows}
+    for date, kind, how in read_moves(state):
+        r = by.get(date)
+        if r is None:
+            continue
+        r[kind] += 1
+        r[kind + "_how"][how] = r[kind + "_how"].get(how, 0) + 1
+    return rows
+
+
+def moves_text(state, days=7, today=None):
+    """사람이 보는 몇 줄 — 날마다 「치우기 N번(방식별) · 다시 부르기 M번(방식별)」."""
+    def ways(d):
+        return " · ".join("%s %d" % (HOW_TEXT.get(k, k), v) for k, v in sorted(d.items()))
+    lines = ["이슈 창을 치운 횟수(Dock 최소화와 띠로 접기를 함께 셈 · 기록: %s)" % os.path.join(state, MOVES_NAME)]
+    for r in moves_by_day(state, days, today):
+        lines.append("%s · 치우기 %d번%s · 다시 부르기 %d번%s" % (
+            r["date"], r["hide"], " (%s)" % ways(r["hide_how"]) if r["hide"] else "",
+            r["show"], " (%s)" % ways(r["show_how"]) if r["show"] else ""))
+    return "\n".join(lines)
 
 
 def main(argv=None):

@@ -30,6 +30,14 @@
 예약 칸 끝난 줄 접기(원님 요청 2026-12-03 · ISS-2026-12-01-tracker-schedules): ScheduleEndedFold* ⟦예약 칸⟧ 덩어리를 작은 가짜 화면 요소로
   그대로 돌린다 — 정상적으로 끝난 줄만 칸 맨 아래 「끝난 예약 N개」 한 줄로 · 0개면 줄 없음 · 처음 닫힘 · 다시 그려도 연 채로 · 새 창은 닫힘 ·
   도는 중·예정·꺼짐·살펴볼 것은 늘 펼침 · 접기는 단추(초점 유지). 진짜 창의 마우스·그림은 손 점검(창을 따로 띄워 찍음)으로 본다
+가장자리 띠·최소화 칸·첫 실행 초점·치우기 기록(2026-12-10 ISS-2026-12-10-tracker-window-float-dock-icon · 원님 DEC-20261210-287
+  「1 창 동작 : 가장자리 띠 / 2 띠 색만 파랑색으로 (dock 아이콘 색상) / 3 Dock 표시 : 추천대로 / 4 아이콘시안 C 떠 있는 창」):
+  EdgeStripPlacement*  띠는 창이 있던 화면의 가까운 옆 끝 · 창 위쪽에 맞춤 · Dock 이 붙은 쪽은 피함 · 모니터를 빼면 남은 화면 안으로 ·
+                       어떤 경우에도 띠 전체가 한 화면 안
+  EdgeStripOpening*    누르면 늘 펼침 · 올려 두기는 마우스 단추를 누른 채(끌고 온 것)면 안 펼침 · 접은 직후 잠깐은 안 펼침
+  EdgeStripWaitColor*  답 기다림(meta.glow 의 w)이 하나라도 있으면 파랑(아이콘 C 바탕색 그대로) · 없거나 깨지면 회색
+  MoveLog*             치우기·다시 부르기 한 줄에는 시각·종류·방식만 · Dock 최소화와 띠로 접기는 같은 「치우기」 · 64KB 넘으면 새 쪽 절반
+  FocusGiveBack*       처음 뜰 때 앞 앱을 가져갔으면 3초 안에만 돌려준다(그 뒤 원님이 창을 누른 것은 그대로)
 """
 from __future__ import annotations
 
@@ -237,6 +245,24 @@ SC.place_many = function (cases) {
   return JSON.stringify(cases.map(function (c) { return placeFrame(c.saved, c.screens, c.main, [340, 260], [340, 500], 24); }));
 };
 '''
+
+# ── 가장자리 띠·치우기 기록·첫 실행 초점(맥 창 판단 덩어리) ──
+STRIP_DRIVER = r"""
+SC.strip_many = function (cases) {
+  return JSON.stringify(cases.map(function (c) { return stripFrame(c.panel, c.screens, c.main, c.avoid || ''); }));
+};
+SC.strip_consts = function () {
+  return JSON.stringify({w: STRIP_W, h: STRIP_H, hover: HOVER_OPEN_S, quiet: COLLAPSE_QUIET_S, blue: STRIP_BLUE, max: MOVES_MAX, give: GIVE_BACK_S});
+};
+SC.may_open = function (cases) {
+  return JSON.stringify(cases.map(function (c) { return stripMayOpen(c[0], c[1], c[2], c[3]); }));
+};
+SC.waiting = function (texts) { return JSON.stringify(texts.map(function (x) { return waitingIn(x); })); };
+SC.move_lines = function (cases) { return JSON.stringify(cases.map(function (c) { return moveLine(c[0], c[1], c[2]); })); };
+SC.trim = function (a) { return JSON.stringify(trimMoves(a.text, a.max)); };
+SC.give_back = function (cases) { return JSON.stringify(cases.map(function (c) { return giveBackOk(c[0], c[1], c[2]); })); };
+"""
+
 
 # ── 방사형 배치(⟦배치 판단⟧ 덩어리) — 글자 폭은 화면 밖에서 재는 것(캔버스)이라 여기서는 고정 셈으로 바꿔 끼운다 ──
 LAYOUT_PRELUDE = r'''
@@ -592,7 +618,7 @@ class _JS(unittest.TestCase):
             fh.write(core + "\n" + page + "\n" + LAYOUT_PRELUDE + "\n" + lay + "\n" + glow + "\n" +
                      DRIVER.replace("__DOCS__", json.dumps(DOCS, ensure_ascii=False)) + "\n" + FRAME_DRIVER + "\n" +
                      LAYOUT_DRIVER + "\n" + SCHED_DRIVER + "\n" + SCHED_DOM_PRELUDE + "\n" + sched + "\n" + SCHED_DOM_DRIVER +
-                     "\n" + TAB_DOM_PRELUDE + "\n" + tabs + "\n" + TAB_DOM_DRIVER)
+                     "\n" + TAB_DOM_PRELUDE + "\n" + tabs + "\n" + TAB_DOM_DRIVER + "\n" + STRIP_DRIVER)
 
     @classmethod
     def tearDownClass(cls):
@@ -1149,6 +1175,166 @@ class TabCloseRow(_JS):
         self.assertFalse(o["fail"]["wait"])
         self.assertEqual(o["no_native"]["posts"], [{"type": "close", "key": "k2", "force": False}])   # 앞서 보낸 것뿐
         self.assertEqual(o["no_native"]["flashes"][-1], "끄지 못했습니다")
+
+
+
+def _inside(f, s):
+    return f[0] >= s[0] and f[1] >= s[1] and f[0] + f[2] <= s[0] + s[2] and f[1] + f[3] <= s[1] + s[3]
+
+
+class EdgeStripPlacement(_JS):
+    """노란 단추를 누르면 창이 화면 옆 끝의 얇은 띠로 접힌다(원님 DEC-20261210-287 「가장자리 띠」)."""
+
+    def strips(self, cases):
+        return self.js("strip_many", cases)
+
+    def test_right_half_window_folds_to_the_right_edge_at_its_top(self):
+        c = self.js("strip_consts")
+        r = self.strips([{"panel": [1100, 300, 340, 500], "screens": [MAIN], "main": MAIN}])[0]
+        self.assertEqual(r["side"], "right")
+        self.assertEqual(r["frame"], [1512 - c["w"], 300 + 500 - c["h"], c["w"], c["h"]], "창 위쪽에 맞춘 오른쪽 끝")
+
+    def test_left_half_window_folds_to_the_left_edge(self):
+        c = self.js("strip_consts")
+        r = self.strips([{"panel": [40, 100, 340, 500], "screens": [MAIN], "main": MAIN}])[0]
+        self.assertEqual(r["side"], "left")
+        self.assertEqual(r["frame"][0], 0)
+        self.assertEqual(r["frame"][2:], [c["w"], c["h"]])
+
+    def test_the_dock_side_is_avoided(self):
+        """원님 Dock 은 왼쪽에 숨어 있다(2026-12-10 실측) — 왼쪽 끝 띠는 Dock 을 꺼내려다 펼쳐진다."""
+        c = self.js("strip_consts")
+        r = self.strips([{"panel": [40, 100, 340, 500], "screens": [MAIN], "main": MAIN, "avoid": "left"},
+                         {"panel": [1100, 100, 340, 500], "screens": [MAIN], "main": MAIN, "avoid": "right"},
+                         {"panel": [1100, 100, 340, 500], "screens": [MAIN], "main": MAIN, "avoid": "bottom"}])
+        self.assertEqual((r[0]["side"], r[0]["frame"][0]), ("right", 1512 - c["w"]))
+        self.assertEqual((r[1]["side"], r[1]["frame"][0]), ("left", 0))
+        self.assertEqual(r[2]["side"], "right", "아래 Dock 은 옆 끝과 안 겹친다")
+
+    def test_window_on_the_right_monitor_folds_on_that_monitor(self):
+        r = self.strips([{"panel": [2600, 400, 400, 600], "screens": [MAIN, LEFT, RIGHT], "main": MAIN},
+                         {"panel": [-1500, 0, 400, 600], "screens": [MAIN, LEFT, RIGHT], "main": MAIN}])
+        self.assertTrue(_inside(r[0]["frame"], RIGHT), r[0])
+        self.assertEqual(r[0]["frame"][0] + r[0]["frame"][2], RIGHT[0] + RIGHT[2])
+        self.assertTrue(_inside(r[1]["frame"], LEFT), r[1])
+
+    def test_a_removed_monitor_brings_the_strip_back_onto_a_screen(self):
+        """모니터를 빼면 띠가 화면 밖에 남으면 안 된다 — 남은 화면 안으로 옮긴다."""
+        r = self.strips([{"panel": [2600, 400, 400, 600], "screens": [MAIN], "main": MAIN},
+                         {"panel": [-1500, 0, 400, 600], "screens": [MAIN], "main": MAIN}])
+        for o in r:
+            self.assertTrue(_inside(o["frame"], MAIN), o)
+
+    def test_top_and_bottom_are_kept_inside_the_screen(self):
+        r = self.strips([{"panel": [1100, 700, 340, 500], "screens": [MAIN], "main": MAIN},
+                         {"panel": [1100, -400, 340, 450], "screens": [MAIN], "main": MAIN}])
+        for o in r:
+            self.assertTrue(_inside(o["frame"], MAIN), o)
+
+    def test_every_strip_is_inside_one_screen(self):
+        import random
+        rnd = random.Random(20261210)
+        screens = [MAIN, LEFT, RIGHT]
+        cases = []
+        for _ in range(300):
+            k = rnd.randint(1, 3)
+            cases.append({"panel": [rnd.uniform(-4000, 5000), rnd.uniform(-1500, 2500), rnd.uniform(340, 2600), rnd.uniform(260, 1600)],
+                          "screens": screens[:k], "main": MAIN, "avoid": rnd.choice(["", "left", "right", "bottom"])})
+        cases += [{"panel": b, "screens": [MAIN], "main": MAIN} for b in (None, [], [1, 2], ["a", 1, 2, 3], [1, 2, None, 4])]
+        for c, o in zip(cases, self.strips(cases)):
+            self.assertTrue(any(_inside(o["frame"], s) for s in c["screens"]), (c, o))
+
+
+class EdgeStripOpening(_JS):
+    """실수로 펼쳐지지 않게: 누르기는 늘 · 올려 두기는 조건이 맞을 때만(올려 둔 시간은 창 쪽 시계 HOVER_OPEN_S)."""
+
+    def test_click_always_opens(self):
+        self.assertEqual(self.js("may_open", [["click", 0.1, 0, 0], ["click", 5, 0, 1]]), [True, True])
+
+    def test_hover_opens_only_when_nothing_is_being_dragged(self):
+        self.assertEqual(self.js("may_open", [["hover", 10, 0, 0], ["hover", 10, 0, 1], ["hover", 10, 0, 2]]), [True, False, False])
+
+    def test_hover_right_after_folding_does_not_reopen(self):
+        c = self.js("strip_consts")
+        self.assertGreaterEqual(c["quiet"], 0.5)
+        r = self.js("may_open", [["hover", 100.2, 100, 0], ["hover", 100 + c["quiet"], 100, 0]])
+        self.assertEqual(r, [False, True])
+
+    def test_hover_must_rest_a_moment(self):
+        """지나가다 스친 것은 안 펼친다 — 올려 둔 시간이 0.3초는 넘어야 한다."""
+        c = self.js("strip_consts")
+        self.assertGreaterEqual(c["hover"], 0.3)
+        self.assertLessEqual(c["hover"], 1.0, "너무 길면 다시 부르기가 느려진다")
+
+    def test_unknown_ways_do_not_open(self):
+        self.assertEqual(self.js("may_open", [["", 10, 0, 0], ["key", 10, 0, 0], [None, 10, 0, 0]]), [False, False, False])
+
+
+def _glow_doc(glow):
+    return json.dumps({"meta": {"sig": "aaaa000000000009", "glow": glow}, "trees": []}, ensure_ascii=False, sort_keys=True)
+
+
+class EdgeStripWaitColor(_JS):
+    """접힌 띠는 평소 회색, 답 기다림이 하나라도 있으면 파랑(원님 「띠 색만 파랑색으로 (dock 아이콘 색상)」)."""
+
+    def test_answer_waiting_anywhere_turns_it_blue(self):
+        r = self.js("waiting", [_glow_doc({"rows": {"IT-3": "w"}, "tabs": {}}),
+                                _glow_doc({"rows": {"IT-1": "a"}, "tabs": {"k2": {"w": 1}}}),
+                                _glow_doc({"rows": {"IT-1": "a", "IT-2": "b"}, "tabs": {"k2": {"a": 2, "w": 0}}}),
+                                _glow_doc(None), _glow_doc({}), json.dumps({"meta": {}}), "{깨진", ""])
+        self.assertEqual(r, [True, True, False, False, False, False, False, False])
+
+    def test_blue_is_the_icon_background(self):
+        import re
+        c = self.js("strip_consts")
+        with open(os.path.join(PLUGIN, "window", "issue_window_icon.svg"), encoding="utf-8") as fh:
+            svg = fh.read()
+        first_fill = re.search(r'<path[^>]*fill="(#[0-9A-Fa-f]{6})"', svg).group(1)
+        self.assertEqual(c["blue"].upper(), first_fill.upper())
+        self.assertEqual(c["blue"].upper(), "#0071E3")
+
+
+class MoveLog(_JS):
+    """치우기 횟수 기록(이 이슈가 끝났는지 재는 숫자) — 시각·종류·방식만 남긴다."""
+
+    def test_a_line_has_only_time_kind_and_way(self):
+        r = self.js("move_lines", [["2026-12-10 21:00:01", "hide", "strip"], ["2026-12-10 21:00:02", "hide", "dock"],
+                                   ["2026-12-10 21:00:03", "show", "hover"], ["2026-12-10 21:00:04", "show", "click"],
+                                   ["2026-12-10 21:00:05", "show", "dock"], ["2026-12-10 21:00:06", "show", "command"]])
+        for line in r:
+            self.assertEqual(sorted(json.loads(line)), ["at", "how", "kind"])
+        self.assertEqual([json.loads(l)["kind"] for l in r[:2]], ["hide", "hide"], "Dock 최소화와 띠로 접기는 같은 「치우기」")
+
+    def test_unknown_kind_or_way_is_not_written(self):
+        r = self.js("move_lines", [["2026-12-10 21:00:01", "close", "strip"], ["2026-12-10 21:00:01", "hide", "hover"],
+                                   ["2026-12-10 21:00:01", "show", "strip"], [None, "hide", "strip"]])
+        self.assertEqual(r, [None, None, None, None])
+
+    def test_small_file_is_left_alone(self):
+        text = "".join('{"at":"2026-12-10 21:00:%02d","kind":"hide","how":"strip"}\n' % i for i in range(10))
+        self.assertEqual(self.js("trim", {"text": text, "max": 65536}), text)
+
+    def test_big_file_keeps_the_newest_half_on_line_boundaries(self):
+        lines = ['{"at":"2026-12-%02d %02d:%02d:00","kind":"%s","how":"%s"}' % (1 + i // 1440, (i // 60) % 24, i % 60,
+                 "hide" if i % 2 else "show", "strip" if i % 2 else "hover") for i in range(2000)]
+        text = "\n".join(lines) + "\n"
+        self.assertGreater(len(text), 65536 // 2)
+        out = self.js("trim", {"text": text, "max": 65536 // 2})
+        self.assertLessEqual(len(out), 65536 // 4)
+        self.assertTrue(out.endswith(lines[-1] + "\n"), "가장 새 줄이 남는다")
+        for l in out.splitlines():
+            json.loads(l)                                   # 줄 중간에서 자르지 않는다
+        self.assertEqual(out.splitlines(), lines[len(lines) - len(out.splitlines()):])
+
+
+class FocusGiveBack(_JS):
+    """처음 뜰 때 원님이 쓰던 앱의 앞자리·글자 입력을 가져가던 결함(2026-12-10 실측)의 판단 — 돌려주는 것은 뜬 직후만."""
+
+    def test_only_right_after_start_and_only_to_another_app(self):
+        c = self.js("strip_consts")
+        r = self.js("give_back", [[0.1, 500, 900], [c["give"], 500, 900], [c["give"] + 0.5, 500, 900], [0.1, 900, 900],
+                                  [0.1, 0, 900], [0.1, -1, 900], [-1, 500, 900]])
+        self.assertEqual(r, [True, True, False, False, False, False, False])
 
 
 if __name__ == "__main__":

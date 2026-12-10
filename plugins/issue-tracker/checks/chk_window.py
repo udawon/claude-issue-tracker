@@ -11,6 +11,8 @@
   WindowCommand     /issue-tracker:window · 도구 issue_window · 터미널 window
   FeedPin           창의 탭 고정·풀기(feed.py --set-pin)
   WindowFilesAndDocs  창 파일이 플러그인 안에 있음 · 설명서에 「이슈 창」 절
+  MoveCount         창을 치운·다시 부른 횟수 기록을 날마다 센다(issue-tracker window --count · 2026-12-10 가장자리 띠 · 이 이슈가 끝났는지 재는 숫자)
+  WindowFilesAndDocs 에 덧붙임: 최소화 칸 그림(아이콘 시안 C) · 띠·초점 고침의 배선
 시험은 진짜 창을 띄우지 않는다: 띄우는 함수를 바꿔 끼우거나, ISSUE_TRACKER_WINDOW_DRY 로 띄울 명령만 적게 한다.
 """
 import json
@@ -609,6 +611,127 @@ class WindowFilesAndDocs(unittest.TestCase):
             for word in ("/issue-tracker:window", "ISSUE_TRACKER_WINDOW", "맥", "Code"):
                 self.assertIn(word, doc, word)
         self.assertIn("이슈 창", top)
+
+
+
+class MoveCount(unittest.TestCase):
+    """창 쪽(window/issue_window.js)이 <상태 폴더>/issue_window_moves.jsonl 에 남긴 줄을 날마다 센다.
+    「Dock 으로 최소화」와 「띠로 접기」는 같은 「치우기」로 센다(적용 전·후를 같은 잣대로 비교하려고)."""
+
+    def setUp(self):
+        self.tmp = support.tmpdir("it-moves-", self)
+        self.data = os.path.join(self.tmp, "data")
+        self.state = os.path.join(self.data, "window")
+        os.makedirs(self.state)
+        self.path = os.path.join(self.state, wl().MOVES_NAME)
+
+    def write(self, rows):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write((r if isinstance(r, str) else json.dumps(r)) + "\n")
+
+    def test_counts_by_day_with_the_way(self):
+        self.write([{"at": "2026-12-08 09:00:00", "kind": "hide", "how": "dock"},
+                    {"at": "2026-12-09 10:00:00", "kind": "hide", "how": "strip"},
+                    {"at": "2026-12-09 10:01:00", "kind": "show", "how": "hover"},
+                    {"at": "2026-12-09 11:00:00", "kind": "hide", "how": "dock"},
+                    {"at": "2026-12-09 11:05:00", "kind": "show", "how": "dock"},
+                    "{깨진 줄", {"at": "2026-12-09 12:00:00", "kind": "close", "how": "x"}, {"kind": "hide", "how": "strip"},
+                    {"at": "2026-12-10 08:00:00", "kind": "hide", "how": "strip"},
+                    {"at": "2026-12-10 08:00:09", "kind": "show", "how": "click"}])
+        days = wl().moves_by_day(self.state, days=2, today="2026-12-10")
+        self.assertEqual([d["date"] for d in days], ["2026-12-09", "2026-12-10"])
+        self.assertEqual((days[0]["hide"], days[0]["show"]), (2, 2), "Dock 최소화와 띠로 접기를 함께 센다")
+        self.assertEqual(days[0]["hide_how"], {"strip": 1, "dock": 1})
+        self.assertEqual(days[0]["show_how"], {"hover": 1, "dock": 1})
+        self.assertEqual((days[1]["hide"], days[1]["show"]), (1, 1))
+
+    def test_days_without_records_are_zero(self):
+        self.write([{"at": "2026-12-10 08:00:00", "kind": "hide", "how": "strip"}])
+        days = wl().moves_by_day(self.state, days=3, today="2026-12-10")
+        self.assertEqual([(d["date"], d["hide"], d["show"]) for d in days],
+                         [("2026-12-08", 0, 0), ("2026-12-09", 0, 0), ("2026-12-10", 1, 0)])
+
+    def test_missing_file_is_all_zero(self):
+        days = wl().moves_by_day(self.state, days=1, today="2026-12-10")
+        self.assertEqual([(d["date"], d["hide"], d["show"]) for d in days], [("2026-12-10", 0, 0)])
+
+    def test_terminal_count_prints_days_and_opens_no_window(self):
+        self.write([{"at": "2026-12-09 10:00:00", "kind": "hide", "how": "strip"},
+                    {"at": "2026-12-09 10:01:00", "kind": "show", "how": "hover"}])
+        dry = os.path.join(self.tmp, "dry.jsonl")
+        cwd = os.path.join(self.tmp, "proj")
+        os.makedirs(cwd)
+        p = subprocess.run([PY, CLI, "window", "--count", "--days", "400"], capture_output=True, text=True, encoding="utf-8",
+                           cwd=cwd, timeout=30, env=base_env(self.data, ISSUE_TRACKER_WINDOW_DRY=dry, ISSUE_TRACKER_TEST_PLATFORM="darwin"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("2026-12-09", p.stdout)
+        self.assertIn("치우기 1번", p.stdout)
+        self.assertIn("다시 부르기 1번", p.stdout)
+        self.assertEqual(read_lines(dry), [], "횟수만 본다 — 창을 띄우지 않는다")
+
+    def test_terminal_count_reads_another_state_folder(self):
+        """PMCC 켜는 대본으로 뜬 창은 PMCC 상태 폴더에 적는다 — --state 로 그 폴더를 센다."""
+        other = os.path.join(self.tmp, "pmcc-state")
+        os.makedirs(other)
+        with open(os.path.join(other, wl().MOVES_NAME), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"at": "2026-12-09 10:00:00", "kind": "hide", "how": "dock"}) + "\n")
+        p = subprocess.run([PY, CLI, "window", "--count", "--days", "400", "--state", other], capture_output=True, text=True,
+                           encoding="utf-8", cwd=self.tmp, timeout=30, env=base_env(self.data, ISSUE_TRACKER_TEST_PLATFORM="darwin"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("치우기 1번 (Dock 1)", p.stdout)
+
+    def test_huge_day_count_is_capped(self):
+        self.assertEqual(len(wl().moves_by_day(self.state, days=5000, today="2026-12-10")), 731)
+        self.assertEqual(len(wl().moves_by_day(self.state, days=-5, today="2026-12-10")), 1)
+
+    def test_terminal_count_without_records_says_so(self):
+        p = subprocess.run([PY, CLI, "window", "--count"], capture_output=True, text=True, encoding="utf-8",
+                           cwd=self.tmp, timeout=30, env=base_env(self.data, ISSUE_TRACKER_TEST_PLATFORM="darwin"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("치우기 0번", p.stdout)
+
+
+class WindowStripAndTile(unittest.TestCase):
+    """배선 확인(글 대조) — 실제 동작은 창을 띄워 재는 손 점검으로 본다(보고서 · 시험 창만 찍음)."""
+
+    def read(self, path, mode="r"):
+        if "b" in mode:
+            with open(path, "rb") as fh:
+                return fh.read()
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_minimized_tile_drawing_is_icon_c_without_shadow(self):
+        import re
+        import struct
+        png = self.read(os.path.join(PLUGIN, "window", "issue_window_icon.png"), "rb")
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(struct.unpack(">II", png[16:24]), (512, 512))
+        svg = self.read(os.path.join(PLUGIN, "window", "issue_window_icon.svg"))
+        self.assertNotIn("filter", svg, "맥 기본 SVG 그리기는 그림자 필터를 못 그린다(빼고 쓴다)")
+        for body in re.findall(r"<!--(.*?)-->", svg, re.S):
+            self.assertNotIn("--", body, "주석 안 붙임표 두 개는 파일을 통째로 못 읽게 한다")
+
+    def test_window_wiring(self):
+        """맥 창 다리(판단 덩어리 밖)는 화면 없이 못 돌린다 — 꼭 있어야 할 줄이 살아 있는지(주석으로 꺼지지 않았는지)만 본다.
+        변이 시험(2026-12-10)에서 「// panel.becomesKeyOnlyIfNeeded …」로 끈 것을 글자 포함 검사가 못 잡아 줄 머리 검사로 바꿨다."""
+        import re
+        js = self.read(JS)
+        live = [
+            r"^\s*panel\.becomesKeyOnlyIfNeeded = true;",                      # 처음 뜰 때 글자 입력을 안 가져감
+            r"^\s*panel\.miniwindowTitle = '이슈 추적기';",                      # 최소화 칸 이름
+            r"^\s*if \(tileImage\) panel\.miniwindowImage = tileImage;",         # 최소화 칸 그림
+            r"^\s*if \(miniBtn && !miniBtn\.isNil\(\)\) \{ miniBtn\.target = ctl; miniBtn\.action = 'collapse:';",   # 노란 단추 = 띠
+            r"^\s*noteMove\('hide', 'strip'\);",                                # 띠로 접기도 치우기로 셈
+            r"^\s*prefs\.frame = frameNow\(\); savePrefs\(\);\s+// 접기 전",    # 접을 때 창 크기(띠 크기 아님)
+            r"^\s*if \(EDGE\.collapsed\) \{ try \{ expand\('command'\);",      # 앞으로 꺼내기가 띠를 폄
+            r"^\s*\[0\.2, 1\.0\]\.forEach\(function \(s\) \{ rl\.addTimerForMode\(.*'giveBack:'",   # 앞 앱 돌려주기
+        ]
+        for pat in live:
+            self.assertRegex(js, re.compile(pat, re.M))
+        self.assertIn("'issue_window_icon.png'", js)
+        self.assertIn("'%s'" % wl().MOVES_NAME, js, "창과 세는 쪽이 같은 파일 이름")
 
 
 if __name__ == "__main__":

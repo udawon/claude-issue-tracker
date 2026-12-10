@@ -22,6 +22,8 @@
   issue-tracker export [--json 파일] [--js 파일] [--key 이름]   # 4판 창이 읽는 자료
   issue-tracker notice                            # 잊혀진·잊혀져가는 한 줄
   issue-tracker window                            # 맥 이슈 창을 띄움(이미 떠 있으면 앞으로 · 맥이 아니면 안내 한 줄)
+  issue-tracker window --count [--days N] [--state 폴더]   # 이슈 창을 치운·다시 부른 횟수를 날마다(기본 7일 · 창을 띄우지 않음 ·
+                                                  # --state = 다른 창 상태 폴더 · PMCC 켜는 대본 창은 PMCC 상태 폴더)
   issue-tracker adopt [<이름 또는 폴더>]            # 이름 없이: 고를 곳 목록 · 이름(같은 기록 자리 아래) 또는 폴더: 그 이슈를 지금 자리로
                                                   # (지금 자리가 비었을 때만 · 원본은 그대로)
   issue-tracker schedule --title "<무엇을 누구에게>" --when "YYYY-MM-DD HH:MM"|"<cron 식>" [--via <길>] [--issue <번호>]
@@ -150,7 +152,10 @@ def main(argv=None):
     og.add_argument("--undo", action="store_true")
     og.add_argument("--dismiss", action="store_true")
     sub.add_parser("notice")
-    sub.add_parser("window")
+    wn = sub.add_parser("window")
+    wn.add_argument("--count", action="store_true")
+    wn.add_argument("--days", type=int, default=7)
+    wn.add_argument("--state")
     ad = sub.add_parser("adopt")
     ad.add_argument("src", nargs="?")
     sc = sub.add_parser("schedule")
@@ -181,6 +186,9 @@ def main(argv=None):
         return 0
     if ns.cmd == "window":                # 기록을 바꾸지 않는다 — 창 켜기만(lib/window_launch)
         import window_launch as WL
+        if ns.count:                      # 치운 횟수만 본다 — 창을 띄우지 않는다
+            print(WL.moves_text(ns.state or WL.state_dir(ic.resolve_data_dir()), ns.days))
+            return 0
         code, text = WL.launch(ic.resolve_data_dir(), os.getcwd())
         print(text)
         return code
