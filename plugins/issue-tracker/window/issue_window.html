@@ -41,7 +41,7 @@
        나머지 가지는 「아래 N」으로 닫음. 작은 나무와 잊힘 없는 큰 나무의 목록은 그대로다(잊힌 이슈는 접지 않는다 · 11/30).
        같은 규칙의 파이썬 한 벌(bigtree)을 글 목록(issue_list 보기)이 쓴다 · 두 벌은 checks/chk_bigtree 가 같은 표로 맞대 본다.
     ⑨ 「지금 일하는 중」 표시(2026-12-10 · ISS-2026-12-03-tracker-active-glow · 원님 선택 「목록형은 시안 C, 방사형은 시안 A+C」).
-       자료 meta.glow(lib/glow · 자료 입구가 셈 · 창은 켤지 끌지 따지지 않고 그리기만). 작업 중(파랑 · 목록 점 둘레만 3.2초 숨쉬기 · 방사형은 멈춘 빛) ·
+       자료 meta.glow(lib/glow · 자료 입구가 셈 · 창은 켤지 끌지 따지지 않고 그리기만). 작업 중(파랑 · 목록 점 둘레가 새로 켜질 때만 3.2초 × 세 번 숨쉬고 멈춤 · 방사형은 멈춘 빛) ·
        뒤에서 작업 중(같은 파랑 흐리게) · 답 기다림(주황). 목록 = 코드명 줄(번호가 짧은 곳은 둘째 줄) 오른쪽 점 + 낱말 · 접힌 줄은
        「아래 작업 중 N」 · 방사형 = 점 둘레 고리 + 옅은 원 · 이름표 상태 낱말 · 다른 탭 · 모아 보기 돌아가기는 점 + 수 · 풍선에 뜻 한 줄.
        판단 ⟦빛 판단⟧ · 꾸밈 ⟦작업 중 표시 CSS⟧
@@ -547,10 +547,11 @@ li.hl > .rb{background-color:var(--acc-soft)}
 .pr .pm{flex:0 0 auto;font-size:11px;color:var(--text-2)}
 .pr.s-done .tt{color:var(--done-ink)}
 /* ⟦작업 중 표시 CSS⟧ 「지금 일하는 중」 표시(2026-12-10 · ISS-2026-12-03-tracker-active-glow · 원님 선택 「목록형은 시안 C, 방사형은 시안 A+C」).
-   색·크기는 시안(PMCC 저장소 design-system/pmcc/mockups/issue-tracker-glow/index.html) 그대로: a 작업 중 = 파랑 · 점 둘레 옅은 원만 3.2초 숨쉬기 ·
+   색·크기는 시안(PMCC 저장소 design-system/pmcc/mockups/issue-tracker-glow/index.html) 그대로: a 작업 중 = 파랑 · 점 둘레 옅은 원만 숨쉬기(새로 켜질 때 3.2초 × 세 번) ·
    b 뒤에서 작업 중 = 같은 파랑 한 단계 흐리게(옅은 원 없음 · 움직임 없음) · w 답 기다림 = 주황(멈춘 빛). 뜻은 멈춘 모양(점 · 낱말 · 고리)이 나르고
    움직임은 덧붙인 효과다 — 움직임 줄이기(위 html.rm · prefers-reduced-motion)면 멈추고 옅은 원은 가장 밝은 자리에 남는다.
-   숨쉬기 박자는 그릴 때마다 시계에 맞춘다(.win 의 --ph · 다시 그려도 박자가 튀지 않게). 판단은 ⟦빛 판단⟧ · 자료는 meta.glow(lib/glow) */
+   숨쉬기는 그 줄이 「작업 중」으로 새로 켜질 때 세 번(9.6초)뿐이고 그 뒤는 멈춘 점(옅은 원은 가장 밝은 자리)이다 — 언제 켜졌는지는 창이 기억하고
+   (⟦빛 판단⟧ gwSinceNext · gwBreathLeft) 다시 그릴 때는 남은 만큼만 이어 숨쉰다(.br · --gd). 판단은 ⟦빛 판단⟧ · 자료는 meta.glow(lib/glow) */
 :root,.th-light{--ga:#0071E3;--ga-h:rgba(0,113,227,.20);--ga-ink:#0060C0;--gb:#3D93E8;--gw:#D97B00;--gw-h:rgba(255,149,0,.20);--gw-ink:#A05A00}
 html[data-theme="dark"],.th-dark{--ga:#0A84FF;--ga-h:rgba(10,132,255,.32);--ga-ink:#64B0FF;--gb:#2F6DB5;--gw:#FF9F0A;--gw-h:rgba(255,159,10,.22);--gw-ink:#FF9F0A}
 .k-a{--gc:var(--ga);--gh:var(--ga-h);--gi:var(--ga-ink)}
@@ -567,13 +568,14 @@ html[data-theme="dark"],.th-dark{--ga:#0A84FF;--ga-h:rgba(10,132,255,.32);--ga-i
 .k-b .gd::after{display:none}
 .gwc.inh .gd{background:transparent;box-shadow:inset 0 0 0 1.5px var(--gc)}
 .gwc.inh .gd::after{display:none}
-@keyframes gwb{0%,100%{opacity:.25}50%{opacity:1}}
+@keyframes gwb{0%,100%{opacity:1}50%{opacity:.25}}   /* 밝게 시작해 밝게 끝난다 — 멈춘 모양(가장 밝음)과 이음매가 없게 */
 /* 숨쉬기는 목록 점만. 방사형 옅은 원은 멈춘 빛(2026-12-10 실측: 실제 창 60초 평균 CPU · 창 프로그램과 그 WebKit 프로그램 합 —
    목록 숨쉬기 보이는 줄 0·1·5개 0.03·0.03·0.05% · 방사형 숨쉬기 13.7%(그림 전체를 다시 그림) · 같은 방사형에 숨쉬기 없이 0.05~0.07%.
    시안 인계 메모 「부담이 보이면 방사형의 빛만 멈춘 빛으로」 그대로).
    ★목록 숨쉬기는 화면 합성(맥 WindowServer)이 대신 치른다 — 같은 60초 WindowServer 가 빛 없음 20.4·20.5% → 숨 쉬는 줄 5개 39.8·33.6%.
-   16단 계단(steps)이면 26.9~27.0% + 창 3~3.8% · 세 번만 숨 쉬고 멈추면 쉬는 동안 21.8%. 끝없는 숨쉬기는 확정 사항이라 그대로 두고 보고함 */
-.gwc.k-a:not(.inh) .gd::after{animation:gwb 3.2s ease-in-out infinite;animation-delay:calc(var(--ph,0ms) * -1)}
+   16단 계단(steps)이면 26.9~27.0% + 창 3~3.8% · 세 번만 숨 쉬고 멈추면 쉬는 동안 21.8%.
+   → 「세 번만 숨쉬고 멈춤」(2026-12-10 PM 기술 결정): 「작업 중」으로 새로 켜진 줄만 세 번(.br) · 다시 그리기로는 다시 시작하지 않는다 */
+.gwc.k-a.br:not(.inh) .gd::after{animation:gwb 3.2s ease-in-out 3;animation-delay:var(--gd,0ms)}
 /* 방사형 A + C: 점 둘레 옅은 원 + 고리(둘 다 멈춤) · 이름표의 상태 낱말을 빛 낱말로(잊힘 빨간 고리와 색으로만 갈리지 않게) */
 .rsvg .gx .gh{fill:var(--gh)}
 .rsvg .gx .gr{fill:none;stroke:var(--gc);stroke-width:1.5}
@@ -982,6 +984,15 @@ function gwTree(tr,rows){var c=null;tr.nodes.forEach(function(n){c=gwAdd(c,gwKin
 function gwOutside(M,idx,rows){var c=null;M.trees.forEach(function(t,i){if(i!==idx)c=gwSum(c,gwTree(t,rows));});return c;}
 function gwTab(T,key){var g=T&&T.meta&&T.meta.glow,t=g&&g.tabs&&g.tabs[key];if(!t||typeof t!=='object')return null;var c=null;
   ['a','b','w'].forEach(function(k){var v=t[k];if(typeof v==='number'&&isFinite(v)&&v>0){c=c||{};c[k]=Math.floor(v);}});return c;}
+/* 「작업 중」 숨쉬기(2026-12-10 PM 기술 결정 「세 번만 숨쉬고 멈춤」 · 실측: 끝없이 숨쉬면 맥 화면 합성이 +13~19% CPU).
+   gwSinceNext(지난 기억, 새 줄 표시, 지금 ms) → {이슈 번호: 「작업 중」이 된 시각} — 이미 「작업 중」이던 줄은 지난 시각 그대로 · 새로 「작업 중」이 된 줄
+   (없다가 · 다른 표시였다가)만 지금. 「작업 중」이 아닌 줄은 기억에서 빠져, 다시 「작업 중」이 되면 다시 세 번 숨쉰다.
+   gwBreathLeft(기억, 번호, 지금 ms) → 숨쉬기를 시작한 지 지난 ms(세 번 · 9.6초 안일 때만) · 아니면 null(멈춘 점). 창이 10초마다 다시 그려도
+   기억은 그대로라 숨쉬기가 다시 시작되지 않는다(시험 chk_glow WindowGlowLines 가 지킨다) */
+var GW_BREATHS=3,GW_PERIOD=3200;
+function gwSinceNext(prev,rows,now){var o={};if(!rows)return o;for(var id in rows){if(!Object.prototype.hasOwnProperty.call(rows,id)||rows[id]!=='a')continue;
+  o[id]=(prev&&typeof prev[id]==='number'&&isFinite(prev[id]))?prev[id]:now;}return o;}
+function gwBreathLeft(since,id,now){var t=since&&since[id];if(typeof t!=='number')return null;var e=Math.max(0,now-t);return e<GW_BREATHS*GW_PERIOD?e:null;}
 /* 점 + 수 한 쌍(파랑 = 작업 중 계열 합 · 주황 = 답 기다림) → [[종류, 수]] · 풍선 글 */
 function gwDots(c){if(!c)return [];var o=[],ab=(c.a||0)+(c.b||0);if(ab)o.push([c.a?'a':'b',ab]);if(c.w)o.push(['w',c.w]);return o;}
 function gwCountText(c){if(!c)return '';var o=[];['a','b','w'].forEach(function(k){if(c[k])o.push(GW_WORD[k]+' '+c[k]);});return o.join(' · ');}
@@ -989,7 +1000,7 @@ function gwCountText(c){if(!c)return '';var o=[];['a','b','w'].forEach(function(
 
 /* ───── 창 ───── */
 function Sticky(cfg){
-  this.cfg=cfg;this.T=cfg.data||EMPTY;this.M=model(this.T);this.G=gwRows(this.T);this.lv=cfg.lv||'da';
+  this.cfg=cfg;this.T=cfg.data||EMPTY;this.M=model(this.T);this.gwSince={};this.gwTake(this.T,Date.now());this.lv=cfg.lv||'da';
   this.view=cfg.view||'list';
   this.st=freshFold();
   this.rs=freshRadial();this.rs.mode=this.M.trees.length>1?'grid':'tree';
@@ -1012,7 +1023,6 @@ Sticky.prototype.mount=function(parent){parent.appendChild(this.root);this.rende
 Sticky.prototype.play=function(){if(!animOK())return;var r=this.root;r.classList.remove('play');void r.offsetWidth;r.classList.add('play');this.lastPlay=Date.now();clearTimeout(this._pt);this._pt=setTimeout(function(){r.classList.remove('play');},PLAY_MS);};
 Sticky.prototype.render=function(anim,fx){
   var self=this;this.hidePop();
-  this.root.style.setProperty('--ph',(Date.now()%3200)+'ms');   /* 「작업 중」 숨쉬기 박자를 시계에 맞춘다(다시 그려도 튀지 않게 · ⟦작업 중 표시 CSS⟧) */
   this.fl.textContent=footText(this.T);this.drawLegend();this.drawWarn();this.drawTabs();this.drawSched();this.strip.hidden=true;
   if(fx==='swap'&&this._userSwap){this._userSwap=false;this.flash('다음에도 '+(this.view==='list'?'목록':'방사형')+'으로 엽니다',null);}
   if(this.view==='list'){this.tool.hidden=true;this.tool.textContent='';this.body.className='wbody';this.lFit();}
@@ -1072,8 +1082,10 @@ Sticky.prototype.lState=function(n,compact){
 /* 줄에 그리는 질문 수: 「답 기다리는 질문 N」(작은 회색 · 파생 표시와 같은 아래 줄 · 없으면 null) */
 function qEl(n){var t=qText(n);return t?el('span','qn',t):null;}
 /* 「지금 일하는 중」 표시 한 칸(⟦작업 중 표시 CSS⟧ · 판단은 ⟦빛 판단⟧): 점 + 낱말. inh = 아래에 접혀 안 보이는 빛(속 빈 점 + 「아래 작업 중 N」) */
-function gwChip(k,inh,text){if(!k)return null;var c=el('span','gwc k-'+k+(inh?' inh':''));c.appendChild(el('span','gd'));c.appendChild(el('span','gwt',text||GW_WORD[k]));return c;}
-function gwChips(gl){var o=[],own=gl&&gl.own,bl=gl&&gl.below;if(own)o.push(gwChip(own,false));if(bl&&gwTop(bl))o.push(gwChip(gwTop(bl),true,gwBelowText(bl)));return o;}
+/* br = 숨쉬기를 시작한 지 지난 ms(⟦빛 판단⟧ gwBreathLeft · 세 번 안일 때만 숫자 · 아니면 null = 멈춘 점). 지난 만큼 앞당겨 이어 숨쉰다 */
+function gwChip(k,inh,text,br){if(!k)return null;var c=el('span','gwc k-'+k+(inh?' inh':''));c.appendChild(el('span','gd'));c.appendChild(el('span','gwt',text||GW_WORD[k]));
+  if(!inh&&k==='a'&&typeof br==='number'&&c.style){c.classList.add('br');c.style.setProperty('--gd',(-Math.round(br))+'ms');}return c;}
+function gwChips(gl,br){var o=[],own=gl&&gl.own,bl=gl&&gl.below;if(own)o.push(gwChip(own,false,null,br));if(bl&&gwTop(bl))o.push(gwChip(gwTop(bl),true,gwBelowText(bl)));return o;}
 function gwLab(gl){var s='';if(gl&&gl.own)s+=', '+GW_WORD[gl.own];if(gl&&gl.below&&gwTop(gl.below))s+=', '+gwBelowText(gl.below);return s;}
 function dfEl(n){if(!detText(n))return null;var f=codeText(n.detached_from),e=el('span','df');
   if(!f){e.appendChild(el('span','dfs','('+derivedText(f)+')'));return e;}
@@ -1095,7 +1107,7 @@ Sticky.prototype.lRow=function(ln,lines,i,tr,gl){
     var full=n.title||n.id,shown=v6?listTitle(full):full;
     /* 파생 표시는 제목 바로 아래 줄 — 340 폭에서 같은 줄에 두면 제목과 표시가 둘 다 잘렸다(2026-12-02 캡처) */
     var tt=el('span','tt',shown),dt=detText(n,true),df=dfEl(n),qn=qEl(n);
-    var lab=(n.code||'')+' '+full+(dt?' '+detText(n):'')+', '+stateText(n)+(qn?', '+qText(n):'')+gwLab(gl),gc=gwChips(gl);
+    var lab=(n.code||'')+' '+full+(dt?' '+detText(n):'')+', '+stateText(n)+(qn?', '+qText(n):'')+gwLab(gl),gc=gwChips(gl,gl&&gl.own==='a'?gwBreathLeft(this.gwSince,n.id,Date.now()):null);
     function gw(line){gc.forEach(function(c){line.appendChild(c);});}   /* 빛 칸은 코드명 줄(번호가 짧은 곳은 둘째 줄) 오른쪽 · 상태 앞 */
     if(gl&&gl.own)li.classList.add('gwl','gwl-'+gl.own);
     var cmp=null;if(k==='tfold'){cmp=el('span','cmp','아래 '+countsText(ln.counts));lab+=', 아래 이슈 접힘: '+countsText(ln.counts);}
@@ -1643,7 +1655,8 @@ Sticky.prototype.setData=function(T){
   var top0=this.body.scrollTop,wasPile=this.body.classList.contains('pile');   /* 목록 · 큰 나무 명단을 내려 보던 자리(keepTop) */
   var cur=(!moved&&this.rs.mode==='tree'&&this.M.trees[this.rs.idx])?this.M.trees[this.rs.idx].root.id:null;
   this._got=true;this._srcKey=nx.key;this.st=nx.st;this.rs=nx.rs;
-  this.T=T;this.M=M;this.G=gwRows(T);this.err=null;this.rs.levelFor=null;
+  this.T=T;this.M=M;this.err=null;this.rs.levelFor=null;
+  this.gwTake(T,Date.now());   /* 「작업 중」으로 새로 켜진 줄만 숨쉬기 시각을 새로(⟦빛 판단⟧) — 그대로인 줄은 다시 그려도 이어서 */
   if(first||!cur){this.rs.mode=this.M.trees.length>1?'grid':'tree';this.rs.idx=0;}
   else{var i=-1;this.M.trees.forEach(function(t,k){if(t.root.id===cur)i=k;});if(i>=0)this.rs.idx=i;else{this.rs.mode=this.M.trees.length>1?'grid':'tree';this.rs.idx=0;}}
   this.render(first,null);
@@ -1651,6 +1664,9 @@ Sticky.prototype.setData=function(T){
   /* 잊힘 움직임은 마우스가 창에 들어올 때만(확정 12 · 움직임 ㉰). 시안 v6 는 그릴 때도 한 번 움직였지만(시안 페이지용)
      원님은 ㉮ 「열 때 한 번」을 고르지 않으셨다 — 실제 창은 열 때 움직이지 않는다 */
 };
+/* 새 자료의 「지금 일하는 중」 표시를 받는다: 줄 표시(G) + 「작업 중」이 된 시각 기억(gwSince · 지난 기억을 넘겨 이어 간다 — 처음부터 새로 만들면
+   10초마다 다시 그릴 때 모든 줄이 다시 숨쉰다 · 시험 chk_glow WindowGlowLines 가 지킨다) */
+Sticky.prototype.gwTake=function(T,now){this.G=gwRows(T);this.gwSince=gwSinceNext(this.gwSince,this.G,now);};
 Sticky.prototype.setView=function(v,byUser){
   if(v!=='list'&&v!=='radial')return;if(v===this.view&&!byUser)return;
   this.view=v;this._userSwap=!!byUser;this.render(true,byUser?'swap':null);

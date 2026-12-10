@@ -850,5 +850,94 @@ class WindowGlowLines(unittest.TestCase):
         self.assertEqual(o, [{"w": 1}, {"a": 1}])
 
 
+# ─── 「세 번만 숨쉬고 멈춤」(2026-12-10 PM 기술 결정 · 끝없이 숨쉬면 맥 화면 합성 +13~19% CPU 실측) ────────────
+BREATH_DRIVER = r"""
+function T(rows){return {meta:{glow:{rows:rows||{},tabs:{}}},trees:[{root:'IT-1',code:'ISS-261210-site-ux',nodes:[
+  {id:'IT-1',code:'ISS-261210-site-ux',title:'메인 일',state:'진행',depth:0,parent:null,days:0},
+  {id:'IT-2',code:'ISS-261210-popup-flow',title:'흐름 그리기',state:'진행',depth:1,parent:'IT-1',days:0},
+  {id:'IT-3',code:'ISS-261210-mypage-tidy',title:'문구 다듬기',state:'진행',depth:1,parent:'IT-1',days:0}]}],finished_trees:[]};}
+var NOW=0;Date.now=function(){return NOW;};
+/* 창이 새 자료를 받을 때 하는 일(gwTake) → 줄을 그린다(lRow) → 줄마다 [빛 칸 class, --gd] */
+function draw(s,t,now){NOW=now;s.T=t;s.M=model(t);s.gwTake(t,now);var tr=s.M.trees[0],L=fullLines(tr),G=gwLines(L,tr,s.G);
+  return L.map(function(ln,i){var li=s.lRow(ln,L,i,tr,G[i]),c=find(li,'gwc');return c?[c.className,c.styleProps['--gd']||null]:null;});}
+function steps(seq){var s=Object.create(Sticky.prototype);s.lv='da';s.st={finOpen:false};s.gwSince={};
+  return seq.map(function(x){return draw(s,T(x[1]),x[0]);});}
+"""
+
+
+@unittest.skipUnless(os.path.exists(OSASCRIPT), "맥 기본 JavaScript(osascript)가 없는 기계")
+class BreatheThreeTimes(unittest.TestCase):
+    """「작업 중」으로 새로 켜진 줄만 세 번(3.2초 × 3 = 9.6초) 숨쉬고 멈춘다. 창이 10초마다 다시 그려도 다시 시작하지 않는다(그러면 사실상 늘 숨쉰다).
+    다른 표시였다가 다시 「작업 중」이 되면 다시 세 번. 실제 줄 그리기(lRow)를 작은 가짜 화면 요소로 그대로 돌린다."""
+
+    @classmethod
+    def setUpClass(cls):
+        import chk_name_rows as NR        # 같은 가짜 화면 요소(목록 줄 함수가 쓰는 것만) · 인라인 꾸밈(style)만 더한다
+        cls.tmp = support.tmpdir("it-glowbreath-")
+        src = support.read(HTML_FILE)
+        a = src.rfind("\n", 0, src.index("⟦배치 판단 시작⟧")) + 1
+        b = src.find("\n", src.index("⟦빛 판단 끝⟧"))
+        c, d = src.index("Sticky.prototype.lGutter"), src.index("/* ── 방사형 ── */")
+        e = src.index("Sticky.prototype.gwTake=")
+        f = src.find("\n", e)
+        dom = NR.FAKE_DOM.replace("this._t='';", "this._t='';this.styleProps={};var sp=this.styleProps;this.style={setProperty:function(k,v){sp[k]=String(v);}};", 1)
+        prelude = ("var FORG={'잊혀져가는':1,'잊혀진':1};var ORDER=['끝남','진행','보류','잊혀져가는','잊혀진','파일 없음'];"
+                   "var SCLS={'끝남':'done','진행':'run','보류':'hold','잊혀져가는':'fade','잊혀진':'gone','파일 없음':'ghost'};"
+                   "var CAP=3;function tw(t,s,w){return t.length*s*0.6;}\n")
+        cls.prog_head = prelude + dom + src[a:b] + "\n" + src[c:d] + "\n" + src[e:f] + "\n" + BREATH_DRIVER
+        cls.src = src
+
+    def js(self, expr):
+        prog = os.path.join(self.tmp, "b.js")
+        support.write(prog, self.prog_head + "\nJSON.stringify(" + expr + ");\n")
+        r = subprocess.run([OSASCRIPT, "-l", "JavaScript", prog], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_since_memory(self):
+        o = self.js("(function(){var a=gwSinceNext(null,{x:'a',y:'w'},1000),b=gwSinceNext(a,{x:'a',y:'a'},20000),"
+                    "c=gwSinceNext(b,{x:'w',y:'a'},30000),d=gwSinceNext(c,{x:'a',y:'a'},40000);"
+                    "return [a,b,c,d,gwBreathLeft(a,'x',1000),gwBreathLeft(a,'x',10599),gwBreathLeft(a,'x',10600),gwBreathLeft(d,'x',40000),"
+                    "gwBreathLeft(d,'y',40000),gwBreathLeft({},'x',0),gwBreathLeft(a,'x',500),gwSinceNext({x:NaN},{x:'a'},7)];})()")
+        a, b, c, d = o[:4]
+        self.assertEqual(a, {"x": 1000})
+        self.assertEqual(b, {"x": 1000, "y": 20000}, "그대로 「작업 중」인 줄은 지난 시각 그대로 · 새로 된 줄만 지금")
+        self.assertEqual(c, {"y": 20000}, "「작업 중」이 아니게 된 줄은 기억에서 빠진다")
+        self.assertEqual(d, {"x": 40000, "y": 20000}, "다시 「작업 중」이 되면 새 시각")
+        self.assertEqual(o[4:10], [0, 9599, None, 0, None, None], "세 번(9.6초) 안일 때만 지난 ms · 그 뒤와 모르는 줄은 멈춤")
+        self.assertEqual(o[10], 0, "시계가 거꾸로 가도 처음부터")
+        self.assertEqual(o[11], {"x": 7}, "깨진 기억은 새로")
+
+    def test_redrawing_never_restarts_and_relighting_does(self):
+        o = self.js("steps([[0,{'IT-2':'a'}],[4000,{'IT-2':'a','IT-3':'b'}],[20000,{'IT-2':'a','IT-3':'b'}],"
+                    "[30000,{'IT-2':'w'}],[31000,{'IT-2':'a'}],[45000,{'IT-2':'a'}]])")
+        row = lambda step: o[step][1]        # noqa: E731  IT-2 줄
+        self.assertEqual(row(0), ["gwc k-a br", "0ms"], "새로 켜짐 = 숨쉼(처음부터)")
+        self.assertEqual(row(1), ["gwc k-a br", "-4000ms"], "4초 뒤 다시 그림 = 남은 만큼 이어서(처음부터가 아님)")
+        self.assertEqual(row(2), ["gwc k-a", None], "20초 뒤 다시 그림(10초 주기) = 다시 시작하지 않는다(멈춘 점)")
+        self.assertEqual(o[2][2], ["gwc k-b", None], "뒤에서 작업 중은 숨쉬지 않는다")
+        self.assertEqual(row(3), ["gwc k-w", None])
+        self.assertEqual(row(4), ["gwc k-a br", "0ms"], "답 기다림에서 다시 「작업 중」 = 다시 세 번")
+        self.assertEqual(row(5), ["gwc k-a", None])
+
+    def test_the_window_keeps_the_memory_between_data(self):
+        """새 자료를 받는 길(setData)과 처음 만들 때가 같은 기억을 이어 쓴다 — 처음부터 새로 만들면 10초마다 모든 줄이 다시 숨쉰다."""
+        src = self.src
+        sd = src[src.index("Sticky.prototype.setData=function"):src.index("Sticky.prototype.setView=function")]
+        self.assertIn("this.gwTake(T,Date.now())", sd)
+        self.assertNotIn("this.gwSince={}", sd)
+        self.assertIn("this.gwSince=gwSinceNext(this.gwSince,", src[src.index("Sticky.prototype.gwTake="):])
+
+    def test_the_breath_runs_three_times_and_never_endlessly(self):
+        css = self.src[self.src.index("⟦작업 중 표시 CSS⟧"):self.src.index("</style>")]
+        import re
+        rules = re.findall(r"([^{}\n]+)\{[^{}]*animation:gwb[^}]*\}", css)
+        self.assertEqual(len(rules), 1, rules)
+        self.assertIn(".br", rules[0], "숨쉬기는 새로 켜진 줄(.br)에만")
+        self.assertNotIn("infinite", re.search(r"animation:gwb[^;}]*", css).group(0))
+        self.assertRegex(re.search(r"animation:gwb[^;}]*", css).group(0), r"\b3$")
+        self.assertIn("@keyframes gwb{0%,100%{opacity:1}", css, "밝게 시작해 밝게 끝난다(멈춘 모양과 이음매 없음)")
+
+
 if __name__ == "__main__":
     unittest.main()
