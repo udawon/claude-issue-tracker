@@ -104,7 +104,7 @@ class OnEvents(_Data):
     def test_a_tool_naming_an_issue_lights_it_and_the_turn_end_puts_it_out(self):
         say(self.data, 0)
         self.assertEqual(lit(self.data, 1), {}, "말만 하고 이슈 번호가 아직 없으면 아무 줄도 안 켠다")
-        tool(self.data, 3, "Read", {"file_path": "/x/issues/%s.md" % A1})
+        tool(self.data, 3, "Edit", {"file_path": "/x/issues/%s.md" % A1})
         self.assertEqual(lit(self.data, 4), {A1: "a"})
         tool(self.data, 20, "Bash", {"command": "ls -la"})            # 번호 없는 도구 = 그대로
         self.assertEqual(lit(self.data, 21), {A1: "a"})
@@ -129,7 +129,7 @@ class OnEvents(_Data):
     def test_a_background_agent_lights_its_issue_dimmer_and_keeps_it_after_the_turn(self):
         say(self.data, 0, "맡겨 주세요")
         launch(self.data, 2, desc="%s 흐름 조사 · 담당" % A1)
-        tool(self.data, 4, "Read", {"file_path": "/x/%s.md" % A2})
+        tool(self.data, 4, "Edit", {"file_path": "/x/%s.md" % A2})
         stop(self.data, 6, tasks=[{"id": "a1b2c3d4e5f60718", "type": "subagent", "status": "running", "description": "%s 흐름 조사" % A1}])
         self.assertEqual(lit(self.data, 7), {A1: "b"})
         tool(self.data, 300, "Grep", {"pattern": A3}, agent_id="a1b2c3d4e5f60718")   # 담당 안 도구: 담당만 살아 있음 · 본 대화 이슈는 안 바뀜
@@ -153,7 +153,7 @@ class OnEvents(_Data):
 
     def test_asking_with_the_question_tool_lights_waiting_and_the_answer_puts_it_out(self):
         say(self.data, 0)
-        tool(self.data, 2, "Read", {"file_path": "/x/%s.md" % A1})
+        tool(self.data, 2, "Edit", {"file_path": "/x/%s.md" % A1})
         rec(self.data, "PreToolUse", {"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "어느 쪽?"}]}}, 3)
         self.assertEqual(lit(self.data, 4), {A1: "w"}, "답 기다림이 작업 중보다 앞")
         tool(self.data, 30, "AskUserQuestion", {"questions": []}, {"answers": {"어느 쪽?": "가"}})
@@ -161,7 +161,7 @@ class OnEvents(_Data):
 
     def test_a_question_at_the_end_of_the_answer_lights_waiting_until_the_person_speaks(self):
         say(self.data, 0)
-        tool(self.data, 2, "Read", {"file_path": "/x/%s.md" % A1})
+        tool(self.data, 2, "Edit", {"file_path": "/x/%s.md" % A1})
         stop(self.data, 9, "%s 문구를 두 안으로 만들었습니다.\n\n가 안과 나 안 가운데 어느 쪽으로 갈까요?" % A2)
         self.assertEqual(lit(self.data, 10), {A2: "w"}, "답 속 첫 이슈 번호(없으면 지금 이슈)")
         rec(self.data, "UserPromptSubmit", {"prompt": notice("zz")}, 200, why="notice")
@@ -170,18 +170,55 @@ class OnEvents(_Data):
         say(self.data, 300, "가 안으로 가요")
         self.assertEqual(lit(self.data, 301), {}, "사람 새 말 = 끔")
 
+    def test_machine_prompts_other_than_notices_keep_waiting(self):
+        """예약 깨우기 · 사용 한도 재개 같은 기계 글은 사람 답이 아니다 — 답 기다림을 끄지 않는다(검증 변이: 지켜지지 않던 방어)."""
+        say(self.data, 0)
+        tool(self.data, 2, "Edit", {"file_path": "/x/%s.md" % A1})
+        stop(self.data, 9, "%s 가 안과 나 안 가운데 어느 쪽으로 갈까요?" % A2)
+        for t, why in ((100, "wakeup"), (200, "usage_reset"), (300, "source:loop_wakeup"), (400, "headless")):
+            rec(self.data, "UserPromptSubmit", {"prompt": "[점검] 지어낸 예약 글"}, t, why=why)
+            stop(self.data, t + 5, "점검했습니다.")
+            self.assertEqual(lit(self.data, t + 6), {A2: "w"}, why)
+        say(self.data, 500, "가 안으로요")
+        self.assertEqual(lit(self.data, 501), {})
+
     def test_waiting_falls_back_to_the_turn_issue(self):
         say(self.data, 0)
-        tool(self.data, 2, "Read", {"file_path": "/x/%s.md" % A3})
+        tool(self.data, 2, "Edit", {"file_path": "/x/%s.md" % A3})
         stop(self.data, 9, "다음 단계로 가려면 시험 결과를 알려 주세요.")
         self.assertEqual(lit(self.data, 10), {A3: "w"})
 
     def test_a_headless_run_works_in_the_background_colour_and_never_waits(self):
         say(self.data, 0, bg=True, why="headless")
-        tool(self.data, 2, "Read", {"file_path": "/x/%s.md" % A1}, bg=True)
+        tool(self.data, 2, "Edit", {"file_path": "/x/%s.md" % A1}, bg=True)
         self.assertEqual(lit(self.data, 3), {A1: "b"}, "사람이 안 보는 자동 작업(claude -p)의 본 대화는 「뒤에서 작업 중」")
         stop(self.data, 9, "어느 쪽으로 갈까요?", bg=True)
         self.assertEqual(lit(self.data, 10), {}, "자동 작업은 답을 기다리지 않는다(사람이 없다)")
+
+
+class ReadOnlyTools(_Data):
+    """읽기만 하는 도구는 지금 이슈를 옮기지 않는다(검증 A1: 「작업 중」 시간의 4~17% 가 그 차례에 다루지 않던 이슈 — 부모·이웃 이슈 파일을
+    읽기만 해도 빛이 옮겨 갔다 · 세션 시작 점검처럼 읽기만 한 차례에도 켜졌다). 살아 있다는 표시와 차례 열기는 그대로."""
+
+    def test_reading_never_lights_or_moves(self):
+        say(self.data, 0)
+        for t, (name, inp) in enumerate((("Read", {"file_path": "/x/%s.md" % A1}), ("Grep", {"pattern": A1, "path": "/x"}),
+                                         ("Glob", {"pattern": "/x/%s*" % A1}), ("WebFetch", {"url": "https://x/%s" % A1}))):
+            tool(self.data, 1 + t, name, inp)
+        self.assertEqual(lit(self.data, 6), {}, "읽기만 한 차례는 아무 줄도 안 켠다")
+        tool(self.data, 7, "Edit", {"file_path": "/x/%s.md" % A2, "old_string": "가", "new_string": "나"})
+        tool(self.data, 8, "Read", {"file_path": "/x/%s.md" % A1})
+        tool(self.data, 9, "Grep", {"pattern": A3})
+        self.assertEqual(lit(self.data, 10), {A2: "a"}, "고치던 이슈에서 다른 이슈를 읽어도 빛은 그대로")
+        tool(self.data, 11, "Bash", {"command": "git commit -m 'x' -- issues/%s.md" % A3})
+        self.assertEqual(lit(self.data, 12), {A3: "a"}, "읽기 도구가 아니면 예전처럼 옮긴다")
+
+    def test_reading_still_keeps_the_turn_alive(self):
+        say(self.data, 0)
+        tool(self.data, 1, "Edit", {"file_path": "/x/%s.md" % A1})
+        for t in range(100, 1300, 100):
+            tool(self.data, t, "Read", {"file_path": "/x/other.md"})
+        self.assertEqual(lit(self.data, 1250), {A1: "a"}, "읽기만 계속해도 일하는 중(10분 조용 규칙은 안 걸림)")
 
 
 # ─── 끄기 ────────────────────────────────────────────────────────
@@ -190,7 +227,7 @@ class OffEvents(_Data):
         super().setUp()
         say(self.data, 0)
         launch(self.data, 2, agent="aa11", desc="%s 조사" % A2)      # 띄우는 도구 입력에도 번호가 있다 → 본 대화도 잠깐 그 이슈(1단계 정답 규칙)
-        tool(self.data, 3, "Read", {"file_path": "/x/%s.md" % A1})   # 본 대화는 다른 이슈로
+        tool(self.data, 3, "Edit", {"file_path": "/x/%s.md" % A1})   # 본 대화는 다른 이슈로
 
     def test_launching_moves_the_main_talk_to_the_delegated_issue_for_that_moment(self):
         d = os.path.join(self.tmp, "d2")
@@ -221,7 +258,7 @@ class OffEvents(_Data):
         for st in ("completed", "killed", "failed"):
             with self.subTest(status=st):
                 launch(self.data, 10, agent="ag-" + st, desc="%s 조사" % A3)
-                tool(self.data, 10.5, "Read", {"file_path": "/x/%s.md" % A1})
+                tool(self.data, 10.5, "Edit", {"file_path": "/x/%s.md" % A1})
                 self.assertEqual(lit(self.data, 11).get(A3), "b")
                 rec(self.data, "UserPromptSubmit", {"prompt": notice("ag-" + st, st)}, 12, why="notice")
                 stop(self.data, 13)
@@ -257,13 +294,13 @@ class OffEvents(_Data):
         d = os.path.join(self.tmp, "d3")
         say(d, 0)
         launch(d, 1, agent="cc33", desc="%s 조사" % A2)
-        tool(d, 2, "Read", {"file_path": "/x/%s.md" % A1})               # 차례 끝(Stop)이 안 옴(사용자가 Esc 로 멈춤 · 알림도 안 옴)
+        tool(d, 2, "Edit", {"file_path": "/x/%s.md" % A1})               # 차례 끝(Stop)이 안 옴(사용자가 Esc 로 멈춤 · 알림도 안 옴)
         for t in range(100, 1300, 100):
             tool(d, t, "Bash", {"command": "true"}, agent_id="cc33")
         self.assertEqual(lit(d, 1250), {A2: "b"}, "뒤에서 도는 담당이 일해도 본 대화 「작업 중」은 10분 조용하면 꺼진다")
         e = os.path.join(self.tmp, "d4")
         say(e, 0)
-        tool(e, 1, "Read", {"file_path": "/x/%s.md" % A1})
+        tool(e, 1, "Edit", {"file_path": "/x/%s.md" % A1})
         for t in range(100, 1300, 100):                                     # 앞 담당(띄움 응답 전 · 모르는 담당): 본 대화가 기다리는 중
             tool(e, t, "Bash", {"command": "true"}, agent_id="fg-unknown")
         self.assertEqual(lit(e, 1250), {A1: "a"})
@@ -272,6 +309,18 @@ class OffEvents(_Data):
         stop(self.data, 5, "확인 부탁드립니다.")
         self.assertEqual(lit(self.data, 5 + 24 * 3600 - 1).get(A1), "w")
         self.assertNotIn(A1, lit(self.data, 5 + 24 * 3600 + 1))
+
+    def test_without_a_known_program_waiting_has_a_shorter_cap(self):
+        """claude 프로그램 번호를 못 찾은 세션은 강제 종료를 알아챌 길이 없다 — 답 기다림을 24시간이 아니라 2시간(WAIT_MAX_NOPID)에 끈다
+        (검증 U1 · 꺼지는 쪽)."""
+        d = os.path.join(self.tmp, "nopid")
+        say(d, 0, proc=(None, None))
+        tool(d, 1, "Edit", {"file_path": "/x/%s.md" % A1}, proc=(None, None))
+        stop(d, 5, "어느 쪽으로 갈까요?", proc=(None, None))
+        never = lambda pid, pst: self.fail("번호가 없으면 살아 있나를 묻지 않는다")   # noqa: E731
+        self.assertEqual(glow.view(d, env={}, now=T0 + 5 + glow.WAIT_MAX_NOPID - 1, alive=glow.alive_check(lambda p: None))["refs"], {A1: "w"})
+        self.assertEqual(glow.view(d, env={}, now=T0 + 5 + glow.WAIT_MAX_NOPID + 1, alive=glow.alive_check(lambda p: None))["refs"], {})
+        del never
 
     def test_idle_prompt_closes_the_turn_after_escape_but_keeps_waiting(self):
         rec(self.data, "Notification", {"notification_type": "idle_prompt", "message": "Claude is waiting for your input"}, 30)
@@ -316,13 +365,34 @@ class EscapeGuard(_Data):
         rec(self.data, "UserPromptSubmit", {"prompt": "%s 이어서" % A1, "transcript_path": self.tp}, 0)
         self.line("user", 0, "%s 이어서" % A1)
         launch(self.data, 2, agent="ee55", desc="%s 조사" % A2)
-        tool(self.data, 3, "Read", {"file_path": "/x/%s.md" % A1})
+        tool(self.data, 3, "Edit", {"file_path": "/x/%s.md" % A1})
         self.line("assistant", 3)
         self.line("user", 4, result=True)
         self.assertEqual(self.real_view(5), {A1: "a", A2: "b"}, "도구 결과 뒤 = 일하는 중")
         self.line("user", 6, "[Request interrupted by user for tool use]")
         self.assertEqual(self.real_view(7), {A2: "b"}, "Esc → 작업 중만 끔(뒤에서 도는 담당은 그대로)")
         self.assertNotIn(SID, support.read(os.path.join(self.data, glow.FILE)), "기록 파일 이름(= 세션 번호)은 안 남긴다")
+
+    def command_lines(self, at):
+        """화면 명령(/model) 이 대화 기록에 남기는 세 줄(격리 실측 꼴 · 글은 지어냄)."""
+        import datetime as dt
+        stamp = dt.datetime.fromtimestamp(T0 + at, dt.timezone.utc).isoformat().replace("+00:00", "Z")
+        with open(self.tp, "a", encoding="utf-8") as fh:
+            for row in ({"type": "user", "isMeta": True, "timestamp": stamp, "message": {"role": "user", "content": "<local-command-caveat>지어낸 안내</local-command-caveat>"}},
+                        {"type": "user", "timestamp": stamp, "message": {"role": "user", "content": "<command-name>/model</command-name>\n<command-message>model</command-message>"}},
+                        {"type": "user", "timestamp": stamp, "message": {"role": "user", "content": "<local-command-stdout>지어낸 결과</local-command-stdout>"}}):
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def test_a_screen_command_after_escape_does_not_light_it_again(self):
+        """Esc 뒤 /model 같은 화면 명령은 대화가 아니다 — 그 줄을 건너뛰고 멈춤 줄을 본다(검증 A2 ①: 약 58초 다시 켜짐)."""
+        rec(self.data, "UserPromptSubmit", {"prompt": "%s 이어서" % A1, "transcript_path": self.tp}, 0)
+        self.line("user", 0, "%s 이어서" % A1)
+        tool(self.data, 3, "Edit", {"file_path": "/x/%s.md" % A1})
+        self.line("user", 4, "[Request interrupted by user for tool use]")
+        self.command_lines(9)
+        self.assertEqual(self.real_view(10), {}, "Esc 뒤 화면 명령 줄이 있어도 꺼진 채")
+        self.line("assistant", 12, "지어낸 답")
+        self.assertEqual(self.real_view(13), {A1: "a"}, "대화 줄(답)이 그 뒤에 오면 멈춤이 아니다")
 
     def test_a_new_turn_after_an_old_escape_is_lit_again(self):
         self.line("user", -100, "[Request interrupted by user]")
@@ -350,6 +420,14 @@ class EscapeGuard(_Data):
 
 
 # ─── 확실할 때만 ───────────────────────────────────────────────────
+def _long_answer():
+    """끝 6천 자가 「결정이 필요한 …」 줄에서 시작하는 긴 답 — 머리표는 답 맨 첫 줄에서만 본다(끝 6천 자의 첫 줄이 아니다)."""
+    mid = "결정이 필요한 것은 위에서 이미 받았습니다.\n"
+    rest = ("정리 줄입니다.\n" * 1000)[:6000 - len(mid) - len("끝났습니다.")] + "끝났습니다."
+    return "정리했습니다.\n" + "가" * 100 + "\n" + mid + rest
+
+
+LONG_ANSWER = _long_answer()
 ASK_YES = [
     "가 안과 나 안 가운데 어느 쪽으로 갈까요?",
     "「올려」라고 하시면 진행하겠습니다.",
@@ -358,6 +436,21 @@ ASK_YES = [
     "창을 열어 보시고 결과를 알려 주세요.",
     "Which option should I use?",
     "Please confirm the release notes.",
+    # 2026-12-10 검증 뒤 새 규칙 — 글은 지어냄
+    "「넘겨」 주시면 바로 맡기겠습니다.",
+    "시안을 띄워 두었습니다. 괜찮으면 「좋아」, 바꿀 곳이 있으면 번호로 말씀해 주세요.",
+    "- 가. 지금 올리기\n- 나. 다음 주에 올리기\n제 추천은 가입니다.",
+    "- 가. 파랑으로 바꾸기 (추천)\n- 나. 그대로 두기",
+    "[ISS-261210-site-ux] 결정 필요\n색을 정해야 합니다.\n- 가: 파랑\n- 나: 초록\n- 다: 회색\n정리는 여기까지입니다.",
+    "**질문.** 결과 화면이 괜찮으신가요?** 괜찮으면 다음 단계로 넘어가겠습니다.",
+    "3번 질문의 답을 기다리고 있습니다.",
+    "보낼 글은 위에 있습니다.\n예: 「D12 보내」",
+    "작업 폴더를 지우려면 승인이 필요합니다.",
+    "이 방식으로 갈지 정해 주시고, 고칠 곳이 있으면 번호로 알려 주세요.",
+    "주소 검색 종료 건을 김 대리님께 알릴지 정해 주세요.",
+    "Should I also update the README to match? I recommend yes.",
+    "I'll wait for your go-ahead before deploying.",
+    "Let me know which approach you prefer.",
 ]
 ASK_NO = [
     "정리했습니다.",
@@ -369,6 +462,32 @@ ASK_NO = [
     "Done. No action needed.",
     "어느 쪽이 나을까요?\n\n아래는 정리입니다.\n- 가 안을 골랐습니다.\n- 색은 그대로 둡니다.\n- 시험은 통과했습니다.",
     "결과입니다.\n```\nprint('어느 쪽?')\n```",
+    # 2026-12-10 검증이 찾은 헛켜짐 꼴(검증 A3) · 새 규칙을 만들며 찾은 꼴 — 글은 지어냄
+    "작업이 끝날 때까지 그 탭은 만지지 말아 주십시오.",
+    "고칠 곳이 있으면 말씀해 주세요.",
+    "더 필요한 것이 있으면 말씀해 주세요.",
+    "참고해 주세요.",
+    "어색하면 말씀해 주세요.",
+    "Let me know if you have any questions.",
+    "Let me know if you'd like me to adjust anything.",
+    "Is there anything else you'd like me to help with?",
+    "Let me know how it goes.",
+    "Does that make sense?",
+    "Would you like any further changes?",
+    "파일 이름이 test?.py 로 바뀌었습니다.",
+    "링크: https://example.com/form?",
+    "고친 파일: `run?`",
+    "이슈 이름은 「무엇부터 할까요?」",
+    "「정리해」라고 하시면 다시 꺼내 볼 수 있습니다.",
+    "「그 창 닫았어」 말씀은 이슈에 연결했습니다.",
+    "지금 답이 필요한 질문은 없습니다.",
+    "다음 할 일은 김 대리님이 합쳐 주시면 화면을 확인하는 것입니다.",
+    "검증이 끝나면 고를 것과 함께 여쭙겠습니다.",
+    "그다음 휴대폰 확인을 부탁드리겠습니다.",
+    "결정 필요 없음 · 보고만\n정리했습니다.",
+    LONG_ANSWER,
+    "이 터미널에서 「설명서」를 골라 d를 누릅니다.",
+    "초안을 아래에 적었습니다.\n> 회의를 내일로 옮겨도 될까요?\n> 시간은 오후 3시입니다.",
 ]
 
 
@@ -389,7 +508,7 @@ class SureOnly(_Data):
         launch(self.data, 7, agent="cc33", desc="문구 조사")
         self.assertEqual(lit(self.data, 8), {}, "번호 없는 담당은 지금 이슈로 짐작하지 않는다")
         say(self.data, 10)
-        tool(self.data, 11, "Read", {"file_path": "/x/%s.md" % A1})           # 지금 이슈가 있어도
+        tool(self.data, 11, "Edit", {"file_path": "/x/%s.md" % A1})           # 지금 이슈가 있어도
         launch(self.data, 12, agent="dd44", desc="문구 다듬기 조사")
         stop(self.data, 13, tasks=[{"id": "dd44", "type": "subagent", "description": "문구 다듬기 조사"}])
         self.assertEqual(lit(self.data, 14), {}, "번호 없는 담당은 지금 이슈를 빌려 「뒤에서 작업 중」으로 켜지 않는다")
@@ -429,13 +548,13 @@ class Private(_Data):
 
     def test_repeated_tools_within_ten_seconds_do_not_rewrite_the_file(self):
         say(self.data, 0)
-        tool(self.data, 1, "Read", {"file_path": "/x/%s.md" % A1})
+        tool(self.data, 1, "Edit", {"file_path": "/x/%s.md" % A1})
         path = os.path.join(self.data, glow.FILE)
         before = support.read(path)
         for t in (2, 4, 6, 9):
-            self.assertFalse(tool(self.data, t, "Read", {"file_path": "/x/%s.md" % A1}), t)
+            self.assertFalse(tool(self.data, t, "Edit", {"file_path": "/x/%s.md" % A1}), t)
         self.assertEqual(support.read(path), before)
-        self.assertTrue(tool(self.data, 12, "Read", {"file_path": "/x/%s.md" % A1}), "10초가 지나면 「살아 있음」만 새로")
+        self.assertTrue(tool(self.data, 12, "Edit", {"file_path": "/x/%s.md" % A1}), "10초가 지나면 「살아 있음」만 새로")
 
     def test_a_broken_file_starts_over_and_lights_nothing(self):
         os.makedirs(self.data, exist_ok=True)
@@ -467,6 +586,71 @@ class HookWiring(_Data):
         pre = [g for g in spec["PreToolUse"] if g.get("matcher") == "AskUserQuestion"]
         self.assertEqual(len(pre), 1, "질문 도구 앞")
         self.assertEqual(pre[0]["hooks"][0].get("onFailure"), "continue")
+
+    def test_every_command_names_its_own_event(self):
+        """사건마다 훅에 그 사건 이름을 넘긴다 — 이름을 틀리게 넘기면 그 사건을 다른 사건으로 적는다(검증 변이: SessionEnd 인자)."""
+        spec = json.loads(support.read(os.path.join(PLUGIN, "hooks", "hooks.json")))["hooks"]
+        for ev, groups in spec.items():
+            for g in groups:
+                for h in g["hooks"]:
+                    self.assertEqual(h["command"], 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/hook.py" %s; exit 0' % ev, ev)
+
+    def test_the_hook_keeps_waiting_through_a_machine_prompt(self):
+        """훅이 사람 말이 아닌 글(예약 깨우기 · 사람이 안 친 출처)의 까닭을 기록에 넘긴다 — 안 넘기면 기계 글이 답 기다림을 끈다(검증 S4)."""
+        base = {"session_id": SID, "cwd": self.tmp}
+        steps = (("UserPromptSubmit", {"prompt": "%s 이어서 해 주세요" % A1}),
+                 ("PostToolUse", {"tool_name": "Edit", "tool_input": {"file_path": "/x/%s.md" % A1}, "tool_response": {}}),
+                 ("Stop", {"last_assistant_message": "가 안과 나 안 가운데 어느 쪽으로 갈까요?", "background_tasks": []}))
+        for ev, extra in steps:
+            r = run_hook(ev, dict(base, hook_event_name=ev, **extra), self.data)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        seen = lambda: glow.view(self.data, env={}, alive=lambda a, b: True)["refs"]   # noqa: E731
+        self.assertEqual(seen(), {A1: "w"})
+        r = run_hook("UserPromptSubmit", dict(base, hook_event_name="UserPromptSubmit", prompt="[점검] 지어낸 예약 글",
+                                              origin={"kind": "scheduled"}), self.data)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(seen(), {A1: "w"}, "기계 글은 답이 아니다")
+        r = run_hook("UserPromptSubmit", dict(base, hook_event_name="UserPromptSubmit", prompt="가 안으로요"), self.data)
+        self.assertEqual(seen(), {}, "사람 말은 답")
+
+    def test_a_broken_glow_record_never_stops_the_rest_of_the_hook(self):
+        """「지금 일하는 중」 기록이 터져도(잠금 자리가 폴더라 열 수 없음) 훅의 나머지 일(사람 말의 규칙 한 줄)은 그대로 나간다(검증 변이:
+        예외 삼키기를 좁혀도 초록이었다)."""
+        os.makedirs(os.path.join(self.data, glow.LOCK))
+        r = run_hook("UserPromptSubmit", {"session_id": SID, "cwd": self.tmp, "hook_event_name": "UserPromptSubmit",
+                                          "prompt": "%s 이어서 해 주세요" % A1}, self.data)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("additionalContext", r.stdout, "기록이 터져도 규칙 한 줄은 나간다")
+        self.assertIn("[이슈 추적기]", r.stdout)
+
+    @support.posix_only("잠금을 쥔 프로그램을 fcntl 로 띄운다(윈도우 잠금은 chk_windows 가짜 msvcrt 쪽)")
+    def test_a_held_lock_is_skipped_quickly_and_noted(self):
+        """남이 기록 잠금을 쥐고 있으면 기다림 상한(LOCK_WAIT) 뒤 이번 사건을 건너뛰고 끝난다 — 모든 도구 끝에 도는 훅이 시간 상한까지 멈추지
+        않게(검증 A4 · 크리티컬 K2). 건너뛴 사실은 glow-skip.log 한 줄."""
+        os.makedirs(self.data)
+        holder = subprocess.Popen([PY, "-c", "import fcntl,os,sys,time;fd=os.open(sys.argv[1],os.O_RDWR|os.O_CREAT,0o600);"
+                                   "fcntl.flock(fd,fcntl.LOCK_EX);print('held',flush=True);time.sleep(60)",
+                                   os.path.join(self.data, glow.LOCK)], stdout=subprocess.PIPE, text=True, encoding="utf-8")
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        for ev, p in (("PostToolUse", {"tool_name": "Edit", "tool_input": {"file_path": "/x/%s.md" % A1}, "tool_response": {}}),
+                      ("Stop", {"last_assistant_message": "어느 쪽으로 갈까요?", "background_tasks": []})):
+            t = time.monotonic()
+            r = run_hook(ev, dict(p, session_id=SID, cwd=self.tmp, hook_event_name=ev), self.data)
+            took = time.monotonic() - t
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.strip(), "")
+            self.assertLess(took, glow.LOCK_WAIT + 2.5, "%s 훅이 %.1f초 걸림" % (ev, took))
+        log = support.read(os.path.join(self.data, glow.SKIP_LOG))
+        self.assertEqual(len(log.splitlines()), 2, log)
+        self.assertIn("PostToolUse", log)
+        self.assertNotIn(SID, log)
+        holder.kill()
+        holder.wait()
+        r = run_hook("PostToolUse", {"session_id": SID, "cwd": self.tmp, "hook_event_name": "PostToolUse", "tool_name": "Edit",
+                                     "tool_input": {"file_path": "/x/%s.md" % A1}, "tool_response": {}}, self.data)
+        self.assertEqual(glow.view(self.data, env={}, alive=lambda a, b: True)["refs"], {A1: "a"}, "잠금이 풀리면 다시 적는다")
 
     def test_the_hook_says_nothing_and_never_decides(self):
         os.makedirs(self.data)
@@ -591,6 +775,49 @@ class FeedMeta(unittest.TestCase):
         node = [n for t in p["trees"] for n in t["nodes"] if n["id"] == ids[flow]][0]
         self.assertEqual(node["parent"], ids[tidy])
 
+    def test_finished_or_foreign_issues_are_not_counted_on_other_tabs(self):
+        """다른 탭 점 수 = 그 탭에서 줄로 켜질 이슈만. 끝난 이슈 · 그 탭 기록에 없는 번호는 세지 않는다(검증 A1 끝 줄)."""
+        data, root, ids = make_issues(self, self.names())
+        flow, tidy, sign = sorted(ids)[1], sorted(ids)[0], sorted(ids)[2]
+        r = subprocess.run([PY, CLI, "set", tidy, "--status", "끝남"], capture_output=True, text=True, encoding="utf-8",
+                           env=hook_env(data), cwd=root, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        other = os.path.join(self.tmp, "other")
+        os.makedirs(other)
+        import registry
+        okey = registry.folder_key(registry.project_root(other))
+        for i, ref in enumerate((flow, tidy, PM1)):          # 다른 폴더(탭)에서 세 이슈로 일함: 열림 · 끝남 · 이 기록에 없는 번호
+            glow.record(data, "UserPromptSubmit", {"session_id": "tab-%d" % i, "prompt": "%s 이어서" % ref}, env={}, at=T0,
+                        proc=lambda: (None, None), folder=lambda: (okey, "other"), bg=lambda: False)
+        follow_p = os.path.join(data, "follow.json")
+        registry.write_json(follow_p, {"v": 1, "current": {"key": registry.folder_key(registry.project_root(root)), "name": "app", "at": T0 + 2},
+                                       "recent": [{"key": registry.folder_key(registry.project_root(root)), "name": "app", "at": T0 + 2},
+                                                  {"key": okey, "name": "other", "at": T0 + 1}]})
+        import datetime as dt
+        p = feed(data, root, ISSUE_TRACKER_NOW=dt.datetime.fromtimestamp(T0 + 5, dt.timezone.utc).isoformat())
+        self.assertEqual(p["meta"]["glow"]["tabs"].get(okey), {"a": 1}, "열린 이슈 하나만 · 끝난 이슈와 다른 기록 번호는 안 셈")
+        del sign
+
+    def test_a_pm_tab_counts_only_issue_files_that_are_still_open(self):
+        """PM 이슈 파일 탭: issues/<번호>.md 가 살아 있는 폴더에 있고 끝남이 아닐 때만 센다(끝남 · 보관 폴더로 옮겨 없는 번호는 안 셈)."""
+        pm = support.pmcc_folder(os.path.join(self.tmp, "pm"), team=False)
+        support.write(os.path.join(pm, "issues", "ISS-2026-11-03-closed.md"),
+                      "---\nid: ISS-2026-11-03-closed\ntitle: 끝난 일\nstatus: done\ncreated: 2026-11-03\n---\n")
+        data, root, _ids = make_issues(self, self.names())
+        import registry
+        registry.save_connection(data, pm, {"kind": "pmcc_files", "cfg": {"root": pm}, "how": "asked"})
+        pkey = registry.folder_key(registry.project_root(pm))
+        for i, ref in enumerate(("ISS-2026-11-01-main", "ISS-2026-11-03-closed", "ISS-2026-11-04-gone")):
+            glow.record(data, "UserPromptSubmit", {"session_id": "pm-%d" % i, "prompt": "%s 이어서" % ref}, env={}, at=T0,
+                        proc=lambda: (None, None), folder=lambda: (pkey, "pm"), bg=lambda: False)
+        akey = registry.folder_key(registry.project_root(root))
+        registry.write_json(os.path.join(data, "follow.json"), {"v": 1, "current": {"key": akey, "name": "app", "at": T0 + 2},
+                                                                "recent": [{"key": akey, "name": "app", "at": T0 + 2},
+                                                                           {"key": pkey, "name": "pm", "at": T0 + 1}]})
+        import datetime as dt
+        p = feed(data, root, ISSUE_TRACKER_NOW=dt.datetime.fromtimestamp(T0 + 5, dt.timezone.utc).isoformat())
+        self.assertEqual(p["meta"]["glow"]["tabs"].get(pkey), {"a": 1}, "열린 파일 하나만")
+
     def test_tabs_count_by_the_folder_that_did_the_work(self):
         v = {"refs": {A1: "a", A2: "w", A3: "b"}, "keys": {"k1": {A1: "a", A2: "w"}, "k2": {A3: "b"}}}
         m = glow.attach(v, {"trees": []}, ["k1", "k2", "k3"])
@@ -666,7 +893,7 @@ class FailureCases(unittest.TestCase):
         pr = self.live_claude([("UserPromptSubmit", {"prompt": "이어서"}),
                                ("PostToolUse", {"tool_name": "Agent", "tool_input": {"description": "%s 조사" % A2},
                                                 "tool_response": {"isAsync": True, "status": "async_launched", "agentId": "kk1"}}),
-                               ("PostToolUse", {"tool_name": "Read", "tool_input": {"file_path": "/x/%s.md" % A1}, "tool_response": {}})])
+                               ("PostToolUse", {"tool_name": "Edit", "tool_input": {"file_path": "/x/%s.md" % A1}, "tool_response": {}})])
         self.assertEqual(self.lit_now(), {A1: "a", A2: "b"}, "프로그램이 살아 있는 동안 켜짐")
         pr.send_signal(signal.SIGKILL)
         pr.wait(timeout=10)
@@ -696,7 +923,7 @@ class FailureCases(unittest.TestCase):
         self.live_claude([("UserPromptSubmit", {"prompt": "%s 이어서" % A1}),
                           ("Stop", {"last_assistant_message": "%s 확인 부탁드립니다." % A2, "background_tasks": []}),
                           ("UserPromptSubmit", {"prompt": "<task-notification>\n<task-id>q</task-id>\n<status>completed</status>\n</task-notification>"}),
-                          ("PostToolUse", {"tool_name": "Read", "tool_input": {"file_path": "/x/%s.md" % A1}, "tool_response": {}})])
+                          ("PostToolUse", {"tool_name": "Edit", "tool_input": {"file_path": "/x/%s.md" % A1}, "tool_response": {}})])
         now = time.time()
         self.assertEqual(glow.view(self.data, env={}, now=now)["refs"], {A1: "a", A2: "w"})
         self.assertEqual(glow.view(self.data, env={}, now=now + 595)["refs"], {A1: "a", A2: "w"})
@@ -852,7 +1079,7 @@ class WindowGlowLines(unittest.TestCase):
 
 # ─── 「세 번만 숨쉬고 멈춤」(2026-12-10 PM 기술 결정 · 끝없이 숨쉬면 맥 화면 합성 +13~19% CPU 실측) ────────────
 BREATH_DRIVER = r"""
-function T(rows){return {meta:{glow:{rows:rows||{},tabs:{}}},trees:[{root:'IT-1',code:'ISS-261210-site-ux',nodes:[
+function T(rows,src){return {meta:{glow:{rows:rows||{},tabs:{}},source:src?{kind:'plugin_store',key:src}:undefined},trees:[{root:'IT-1',code:'ISS-261210-site-ux',nodes:[
   {id:'IT-1',code:'ISS-261210-site-ux',title:'메인 일',state:'진행',depth:0,parent:null,days:0},
   {id:'IT-2',code:'ISS-261210-popup-flow',title:'흐름 그리기',state:'진행',depth:1,parent:'IT-1',days:0},
   {id:'IT-3',code:'ISS-261210-mypage-tidy',title:'문구 다듬기',state:'진행',depth:1,parent:'IT-1',days:0}]}],finished_trees:[]};}
@@ -861,7 +1088,7 @@ var NOW=0;Date.now=function(){return NOW;};
 function draw(s,t,now){NOW=now;s.T=t;s.M=model(t);s.gwTake(t,now);var tr=s.M.trees[0],L=fullLines(tr),G=gwLines(L,tr,s.G);
   return L.map(function(ln,i){var li=s.lRow(ln,L,i,tr,G[i]),c=find(li,'gwc');return c?[c.className,c.styleProps['--gd']||null]:null;});}
 function steps(seq){var s=Object.create(Sticky.prototype);s.lv='da';s.st={finOpen:false};s.gwSince={};
-  return seq.map(function(x){return draw(s,T(x[1]),x[0]);});}
+  return seq.map(function(x){return draw(s,T(x[1],x[2]),x[0]);});}
 """
 
 
@@ -880,11 +1107,13 @@ class BreatheThreeTimes(unittest.TestCase):
         c, d = src.index("Sticky.prototype.lGutter"), src.index("/* ── 방사형 ── */")
         e = src.index("Sticky.prototype.gwTake=")
         f = src.find("\n", e)
+        g = src.rfind("\n", 0, src.index("⟦화면 판단 시작⟧")) + 1
+        h = src.find("\n", src.index("⟦화면 판단 끝⟧"))
         dom = NR.FAKE_DOM.replace("this._t='';", "this._t='';this.styleProps={};var sp=this.styleProps;this.style={setProperty:function(k,v){sp[k]=String(v);}};", 1)
         prelude = ("var FORG={'잊혀져가는':1,'잊혀진':1};var ORDER=['끝남','진행','보류','잊혀져가는','잊혀진','파일 없음'];"
                    "var SCLS={'끝남':'done','진행':'run','보류':'hold','잊혀져가는':'fade','잊혀진':'gone','파일 없음':'ghost'};"
                    "var CAP=3;function tw(t,s,w){return t.length*s*0.6;}\n")
-        cls.prog_head = prelude + dom + src[a:b] + "\n" + src[c:d] + "\n" + src[e:f] + "\n" + BREATH_DRIVER
+        cls.prog_head = prelude + dom + src[a:b] + "\n" + src[g:h] + "\n" + src[c:d] + "\n" + src[e:f] + "\n" + BREATH_DRIVER
         cls.src = src
 
     def js(self, expr):
@@ -895,18 +1124,24 @@ class BreatheThreeTimes(unittest.TestCase):
         return json.loads(r.stdout)
 
     def test_since_memory(self):
-        o = self.js("(function(){var a=gwSinceNext(null,{x:'a',y:'w'},1000),b=gwSinceNext(a,{x:'a',y:'a'},20000),"
-                    "c=gwSinceNext(b,{x:'w',y:'a'},30000),d=gwSinceNext(c,{x:'a',y:'a'},40000);"
-                    "return [a,b,c,d,gwBreathLeft(a,'x',1000),gwBreathLeft(a,'x',10599),gwBreathLeft(a,'x',10600),gwBreathLeft(d,'x',40000),"
-                    "gwBreathLeft(d,'y',40000),gwBreathLeft({},'x',0),gwBreathLeft(a,'x',500),gwSinceNext({x:NaN},{x:'a'},7)];})()")
-        a, b, c, d = o[:4]
-        self.assertEqual(a, {"x": 1000})
-        self.assertEqual(b, {"x": 1000, "y": 20000}, "그대로 「작업 중」인 줄은 지난 시각 그대로 · 새로 된 줄만 지금")
-        self.assertEqual(c, {"y": 20000}, "「작업 중」이 아니게 된 줄은 기억에서 빠진다")
-        self.assertEqual(d, {"x": 40000, "y": 20000}, "다시 「작업 중」이 되면 새 시각")
-        self.assertEqual(o[4:10], [0, 9599, None, 0, None, None], "세 번(9.6초) 안일 때만 지난 ms · 그 뒤와 모르는 줄은 멈춤")
-        self.assertEqual(o[10], 0, "시계가 거꾸로 가도 처음부터")
-        self.assertEqual(o[11], {"x": 7}, "깨진 기억은 새로")
+        o = self.js("(function(){var a=gwSinceNext(null,{x:'a',y:'w'},1000,'A'),b=gwSinceNext(a,{x:'a',y:'a'},20000,'A'),"
+                    "c=gwSinceNext(b,{x:'w',y:'a'},30000,'A'),d=gwSinceNext(c,{x:'a',y:'a'},40000,'A'),"
+                    "e=gwSinceNext(d,{z:'a'},45000,'B'),f=gwSinceNext(e,{x:'a',y:'a'},60000,'A'),"
+                    "g=gwSinceNext(f,{z:'a'},60000+86400001,'B');"
+                    "return [a,b,c,d,e,f,g,gwBreathLeft(a,'A|x',1000),gwBreathLeft(a,'A|x',10599),gwBreathLeft(a,'A|x',10600),"
+                    "gwBreathLeft(d,'A|x',40000),gwBreathLeft(d,'A|y',40000),gwBreathLeft({},'A|x',0),gwBreathLeft(a,'A|x',500),"
+                    "gwSinceNext({'A|x':NaN},{x:'a'},7,'A')];})()")
+        a, b, c, d, e, f, g = o[:7]
+        self.assertEqual(a, {"A|x": 1000})
+        self.assertEqual(b, {"A|x": 1000, "A|y": 20000}, "그대로 「작업 중」인 줄은 지난 시각 그대로 · 새로 된 줄만 지금")
+        self.assertEqual(c, {"A|y": 20000}, "보이는 곳에서 「작업 중」이 아니게 된 줄은 기억에서 빠진다")
+        self.assertEqual(d, {"A|x": 40000, "A|y": 20000}, "다시 「작업 중」이 되면 새 시각")
+        self.assertEqual(e, {"A|x": 40000, "A|y": 20000, "B|z": 45000}, "다른 탭(B)을 보는 동안 A 의 기억은 그대로")
+        self.assertEqual(f, {"A|x": 40000, "A|y": 20000, "B|z": 45000}, "A 로 돌아와도 새로 숨쉬지 않는다(검증 A5)")
+        self.assertEqual(g, {"B|z": 45000}, "하루 지난 다른 곳 기억만 지운다")
+        self.assertEqual(o[7:13], [0, 9599, None, 0, None, None], "세 번(9.6초) 안일 때만 지난 ms · 그 뒤와 모르는 줄은 멈춤")
+        self.assertIsNone(o[13], "시계가 뒤로 가면 멈춘 점(다시 그릴 때마다 처음부터 숨쉬지 않게 · 검증 A5)")
+        self.assertEqual(o[14], {"A|x": 7}, "깨진 기억은 새로")
 
     def test_redrawing_never_restarts_and_relighting_does(self):
         o = self.js("steps([[0,{'IT-2':'a'}],[4000,{'IT-2':'a','IT-3':'b'}],[20000,{'IT-2':'a','IT-3':'b'}],"
@@ -919,6 +1154,15 @@ class BreatheThreeTimes(unittest.TestCase):
         self.assertEqual(row(3), ["gwc k-w", None])
         self.assertEqual(row(4), ["gwc k-a br", "0ms"], "답 기다림에서 다시 「작업 중」 = 다시 세 번")
         self.assertEqual(row(5), ["gwc k-a", None])
+
+    def test_switching_tabs_and_coming_back_does_not_breathe_again(self):
+        o = self.js("steps([[0,{'IT-2':'a'},'aaaa'],[15000,{'IT-3':'a'},'bbbb'],[40000,{'IT-2':'a'},'aaaa'],[41000,{'IT-3':'a'},'bbbb'],"
+                    "[50000,{'IT-2':'w'},'aaaa'],[51000,{'IT-2':'a'},'aaaa']])")
+        self.assertEqual(o[0][1], ["gwc k-a br", "0ms"])
+        self.assertEqual(o[1][2], ["gwc k-a br", "0ms"], "다른 탭의 새 「작업 중」은 숨쉼")
+        self.assertEqual(o[2][1], ["gwc k-a", None], "원래 탭으로 돌아와도 다시 숨쉬지 않는다(검증 A5)")
+        self.assertEqual(o[3][2], ["gwc k-a", None])
+        self.assertEqual(o[5][1], ["gwc k-a br", "0ms"], "그 탭에서 답 기다림을 거쳐 다시 「작업 중」이면 다시 세 번")
 
     def test_the_window_keeps_the_memory_between_data(self):
         """새 자료를 받는 길(setData)과 처음 만들 때가 같은 기억을 이어 쓴다 — 처음부터 새로 만들면 10초마다 모든 줄이 다시 숨쉰다."""

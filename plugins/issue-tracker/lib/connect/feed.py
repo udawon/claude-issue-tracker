@@ -250,6 +250,47 @@ def _ledger_path(src):
     return pmcc_files.IT.ledger_path_for(src["cfg"]["root"])
 
 
+class _OpenRefs:
+    """탭 점 수에 셀 이슈 번호 거르기(검증 A1 끝 줄: 끝난 이슈가 줄에는 안 켜지는데 다른 탭 점 숫자에는 세어졌다). 그 탭 자료를 통째로 읽지 않고
+    번호 하나씩만 본다: 이 추적기 기록 = issues.json 의 이름 · 끝남/취소가 아니면 열림 / PM 이슈 파일 = issues/<번호>.md 가 살아 있는 폴더에 있고
+    status 가 끝남이 아니면 열림 / 그 밖(Mindshare · GitHub · md · 할 일 파일)은 글 속 번호와 맞출 길이 없어 세지 않는다(줄에도 안 켜지므로)."""
+
+    def __init__(self, data):
+        self.data, self._store = data, None
+
+    def store(self):
+        if self._store is None:
+            st = {}
+            try:
+                db = registry.read_json(os.path.join(self.data, "issues.json"), {})
+                for it in (db.get("issues") or {}).values():
+                    if isinstance(it, dict) and isinstance(it.get("code"), str):
+                        st[it["code"]] = it.get("st")
+            except Exception:  # noqa: BLE001 — 못 읽으면 아무것도 안 셈(켜지 않는 쪽)
+                st = {}
+            self._store = st
+        return self._store
+
+    def is_open(self, src, ref):
+        kind = (src or {}).get("kind") or "plugin_store"
+        if kind == "plugin_store":
+            st = self.store().get(ref)
+            return st is not None and st not in ("끝남", "취소")
+        if kind == "pmcc_files":
+            root = ((src or {}).get("cfg") or {}).get("root")
+            if not isinstance(root, str) or not isinstance(ref, str) or "/" in ref or "\\" in ref:
+                return False
+            try:
+                from connectors import pmcc_files
+                with open(os.path.join(root, "issues", ref + ".md"), encoding="utf-8", errors="replace") as fh:
+                    head = fh.read(8192)
+                meta = pmcc_files.IT.parse_frontmatter(head)[0]
+                return pmcc_files.IT.norm_status((meta or {}).get("status")) not in pmcc_files.IT.FINISHED
+            except Exception:  # noqa: BLE001 — 없음(보관 폴더로 옮김 = 끝남) · 못 읽음 = 세지 않음
+                return False
+        return False
+
+
 def glow_view(data: str, sel: dict, env):
     """→ (「지금 일하는 중」 표시 셈 · 그 지문). 훅이 적은 기록(lib/glow.view) + PMCC 연결 폴더의 결정 장부(보이는 폴더 · 탭).
     깨지면 (None, "x") — 표시만 빠지고 나무는 그대로(예약 칸과 같은 원칙)."""
@@ -259,7 +300,7 @@ def glow_view(data: str, sel: dict, env):
             sys.path.insert(0, lib)
         import glow                       # 늦은 import — 표시가 깨져도 이슈 나무는 그린다
         v = glow.view(data, env=env)
-        seen, folders = set(), None
+        seen, folders, srcs = set(), None, {}
         for key, src in [(sel["key"], sel["src"])] + [(r["key"], None) for r in sel["recent"] if isinstance(r, dict)]:
             if not key or key in seen:
                 continue
@@ -271,6 +312,10 @@ def glow_view(data: str, sel: dict, env):
             path = _ledger_path(src)
             if path:
                 glow.merge(v, key, glow.ledger_waits(path, env=env))
+            srcs[key] = src
+        refs = _OpenRefs(data)            # 탭 점 수 = 그 탭에서 줄로 켜질 이슈만(끝난 이슈 · 그 탭과 안 맞는 번호는 안 셈)
+        for key in list(v["keys"]):
+            v["keys"][key] = {r: k for r, k in v["keys"][key].items() if refs.is_open(srcs.get(key), r)}
         return v, glow.sig(v)
     except Exception:  # noqa: BLE001
         return None, "x"

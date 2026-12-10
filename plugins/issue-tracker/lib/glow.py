@@ -68,7 +68,13 @@ LOCK = ".glow.lock"
 QUIET = 600                  # 10분: 그 세션 · 담당에 사건이 없으면 끔(1단계 실측: 실제 작업 중 사건 간격 최대 311초 · 5분이면 한 번 끊김)
 AGENT_MAX = 6 * 3600         # 담당은 띄운 지 6시간이면 끔(1단계 추천)
 WAIT_MAX = 24 * 3600         # 답 기다림 상한 24시간(장부 결정 253건 해제 시간 · 12시간이면 밤 질문이 출근 전에 꺼짐 · PM 결정)
+WAIT_MAX_NOPID = 2 * 3600    # claude 프로그램 번호를 못 찾은 세션(살아 있나를 못 봄)의 답 기다림 상한 — 강제 종료돼도 24시간 주황이 남지 않게
+                             # (검증 U1 · 앱 Code 화면은 실행 파일 이름이 claude 라 보통 찾는다 · 못 찾을 때만 · 꺼지는 쪽)
 DROP = 48 * 3600             # 이틀 사건이 없는 세션 기록은 지운다(크기)
+LOCK_WAIT = 0.5              # 기록 잠금을 이만큼만 기다린다 — 남이 쥐고 있으면 이번 사건은 건너뛴다(모든 도구 끝에 도는 훅이 시간 상한까지 멈추지
+                             # 않게 · 검증 A4 · 건너뛴 사실은 glow-skip.log 한 줄)
+SKIP_LOG = "glow-skip.log"
+SKIP_LOG_MAX = 64 * 1024
 SEEN_STEP = 10               # 「살아 있음」 시각은 10초에 한 번만 새로 적는다(도구마다 파일을 쓰지 않게 · 조용해서 끄는 시각이 최대 10초 이를 수 있음 · 늦지는 않음)
 SCAN_MAX = 32 * 1024         # 이슈 번호는 도구 입력 · 글 앞 32KB 안에서만 찾는다
 OFF = ("0", "false", "off", "no")
@@ -77,6 +83,9 @@ RANK = {"w": 3, "a": 2, "b": 1}
 OWN_PREFIX = "mcp__plugin_issue-tracker_tracker__"
 AGENT_TOOLS = ("Agent", "Task")
 ASK_TOOL = "AskUserQuestion"
+# 읽기만 하는 도구는 지금 이슈를 옮기지 않는다(검증 A1: 「작업 중」 시간의 4~17% 가 그 차례에 다루지 않던 이슈 · 세션 시작 점검처럼 읽기만 한 차례).
+# 살아 있다는 표시와 차례 열기는 그대로 한다
+READ_ONLY_TOOLS = ("Read", "Grep", "Glob", "LS", "NotebookRead", "WebFetch", "WebSearch", "BashOutput", "TaskOutput", "ToolSearch")
 LEDGER_SKIP_KINDS = ("wait",)    # 원님 신호 기다림(풀지 않고 미룬 것)은 답을 기다리는 질문이 아니다
 CLI_NEW = re.compile(r"issue-tracker[\"']?\s+new\b")
 LIVE_SOURCES = ("startup", "resume")   # 새 claude 프로그램이 이 세션을 연 것(compact · clear 는 같은 프로그램)
@@ -109,44 +118,117 @@ def _dump(v):
 
 
 # ─── 묻는 꼴(답 기다림 ①) ─────────────────────────────────────
-# 2단계 실험(run-20261203-140138): 옛 글 모양 「?|까요|주십시오|주세요|정해 주|골라 주」 PMCC 정밀도 0.90 · 재현율 0.55.
-# 놓친 것은 「「X」라고 하시면 진행하겠습니다」 꼴(PMCC 헌법 §2 말투)과 「결정이 필요한 것이 … 정해야 합니다」 · 확인 부탁.
-# 잘못 켠 꼴은 「기다려 주십시오」 · 「이의 있으시면 말씀 주세요」 · 「답하지 않으셔도 됩니다」 · 「여쭙겠습니다」(예고).
-# 답 끝 세 줄(코드 · 표 구분 줄 뺌)만 본다 — 본문 중간의 물음은 이미 답한 것일 수 있다(정밀도 우선).
-_ASK = re.compile(
-    r"[?？]"
-    r"|까요"
-    r"|주십시오|주세요|주시겠|주실 수|주시면\s*(?:진행|바로|그대로|이어|반영|고치|올리)"
-    r"|(?:라고|이라고|고)\s*(?:하시면|말씀하시면|답하시면|해\s*주시면)"
-    r"|(?:정해|골라|선택해|결정해|확인해|알려|답해|돌려|눌러|열어|써)\s*(?:주|봐\s*주)"
-    r"|(?:결정|선택|확인|답|답변|승인|판단)(?:이|이\s*꼭)?\s*필요"
-    r"|(?:정하셔야|고르셔야|정해야|골라야|확인하셔야)\s*(?:합니다|해요)"
-    r"|(?:확인|검토|시험|테스트|선택|결정|답변|회신|승인)\s*부탁"
-    r"|\b(?:let me know|please (?:confirm|choose|pick|decide|reply|answer|check|review|test|try|approve)|which (?:one|option)|"
-    r"should i|shall i|do you want|would you like)\b", re.I)
-_NOT_ASK = re.compile(
-    r"이의(?:가)?\s*있으시면|필요\s*없으시면|필요하시면|원하시면|답하지\s*않으셔도|답\s*안\s*하셔도|안\s*하셔도\s*됩|"
-    r"기다려\s*주|잠시만|여쭙겠|여쭐게|말씀드리겠|알려\s*드리겠|보고드리겠|"
-    r"\bif you (?:want|need|prefer|like)\b|\bno need to\b|\bfeel free\b|\bno action needed\b", re.I)
-_SENT = re.compile(r"(?<=[.!?。？])\s+|(?<=다\.)|(?<=요\.)")
+# 주황은 사람이 다시 말할 때까지(최대 24시간) 남는다 → 헛켜짐이 놓침보다 무겁다. 애매하면 켜지 않는다.
+# 옛 규칙(물음표 · 「주세요」 · 「까요」 낱말이 끝 세 줄 어디에 있든 켬)은 검증(2026-12-10)에서 헛켜짐 약 30%:
+#   「~하지 말아 주세요」 · 「고칠 곳이 있으면 말씀해 주세요」 · 「참고해 주세요」 · 영어 맺음말(Let me know if …) · 주소·코드의 「?」.
+# 새 규칙은 다른 날짜 · 다른 폴더의 차례 끝 답(2,078개 중 130개를 손으로 매김 + 밖에서 85개 더 읽음)으로 만들고 얼린 뒤
+# 검증 표본(두 세션 60차례 · 넓은 표본 45)으로만 쟀다 — 숫자는 README 「작업 중 표시」 · 시험 SureOnly 가 꼴을 지킨다.
+# 한 문장씩 본다(문장 = 「. ? !」 · 「다. 요.」 · 「…시고,」 · 「…주시면,」 에서 자름). 판정 순서:
+#   ① 묻지 않는 꼴(_NOT)이면 끝 — 하지 말라는 부탁 · 참고 · 앞으로 묻겠다는 예고 · 열어 두는 맺음말 · 원하면 해 주겠다는 제안 · 「없다」
+#   ② 따옴표로 집은 짧은 말을 해 달라(_GO: 「올려」라고 해 주시면 · 괜찮으면 「넘겨」) — 조건문이어도 묻는 꼴
+#   ③ 고르기 표지(_REC: 추천은 가입니다 · (추천)) · 답이 필요(_NEED) · 영어 부탁(_EN_YES)
+#   ④ 조건문(_COND: 있으면 · 필요하면 · 어색하면 말씀해 · 끝나면)이면 끝
+#   ⑤ 문장 끝 물음(? · 까요 · 습니까 — 따옴표 · 주소 · 코드 안 물음표는 안 셈) · 고르기 · 답 부탁(_REQ_CHOICE)
+#   ⑥ 그 밖의 부탁(_REQ) — 다른 사람이 주어 · 받는 이(「김 대리님이 합쳐 주시면」)면 끝
+# 답의 첫 줄 「결정 필요」 머리표(_HEAD · PMCC 보고 성격 표기)도 묻는 꼴로 친다. 표 줄(|) · 인용 줄(>)은 남의 글이라 안 본다.
+_LINE_SKIP = re.compile(r"[-=*_|:#>~\s]+")
+_CODE = re.compile(r"`[^`\n]*`")
+_URL = re.compile(r"(?:https?|ftp|file)://\S+|\bwww\.\S+", re.I)
+_QUOTED = re.compile(r"「[^」\n]{0,120}」|『[^』\n]{0,120}』|\"[^\"\n]{0,120}\"|“[^”\n]{0,120}”")
+_SENT = re.compile(r"(?<=[.!?。？])[)\]」』\"”’'*_]*\s+|(?<=[다요]\.)(?=\S)|(?<=시고),\s*|(?<=주시면),\s*")
+_LIST = re.compile(r"^(?:[-*+•]\s+|\d{1,2}[.)]\s+|[가-하A-Za-z][.)]\s+)")
+_GO = re.compile(r"(?:「[^」\n]{1,30}」|“[^”\n]{1,30}”|\"[^\"\n]{1,30}\")\s*(?:,\s*(?:「[^」\n]{1,30}」|\"[^\"\n]{1,30}\")\s*)*"
+                 r"(?:라고|이라고|로|으로|처럼|를|을|이나|나)?\s*(?:만\s*)?"
+                 r"(?:해\s*주|하시|하세|답하|답해|답\s*주|말씀해|말씀\s*주|주시|주세|주십|주실|알려\s*주|골라\s*주|정해\s*주)"
+                 r"|(?:괜찮으시면|괜찮으면|좋으시면|좋으면|되면|맞으면)\s*「[^」\n]{1,30}」"
+                 r"|^예\s*[:)]\s*「[^」\n]{1,30}」\.?$")
+_REQ_CHOICE = re.compile(r"(?:정해|골라|선택해|결정해|알려|답해|답|말씀해|말씀|확인해|봐|짚어)\s*주(?:세요|십시오|시겠|시면|실|시고|셔야)")
+_REQ = re.compile(
+    r"주세요|주십시오|주시겠|주실\s*수|주실래|주실\s*(?:것|일|차례)|주시기\s*바랍|주시면|주시고|부탁(?:드립|드려|합니다|해요|드리겠)"
+    r"|(?:정하시|고르시|답하시|결정하시|선택하시)면"
+    r"|(?:정하셔야|고르셔야|정해\s*주셔야|골라\s*주셔야)"
+    r"|(?<!님\s)(?<!님의\s)(?<!님)(?:답|답변|결정|선택|회신)(?:을|를)?\s*기다리")   # 「○○님 답을 기다리고」는 누구 답인지 몰라 안 셈
+_NEED = re.compile(r"(?:결정|선택|답|답변|승인|판단|허락|허가)(?:이|이\s*꼭)?\s*필요(?!\s*없)")
+_OTHER = re.compile(r"\S님(?:이|께서|께|에게)\s|\S(?:에게|한테)\s")
+_REC = re.compile(r"[(\[](?:제|리드|PM)?\s*추천[)\]]"
+                  r"|(?:^|[\s(,])(?:제|리드|PM|저의)?\s*추천(?:은|안은|:)\s*[^.?!]{1,40}?(?:입니다|이에요|예요|이고|[.(,)]|$)"
+                  r"|(?:이라면|라면)\s*[^.]{0,40}(?:고르셨을|정하셨을|택하셨을)")
+_HEAD = re.compile(r"결정(?:이)?\s*필요(?!\s*(?:없|X|아님))(?!했)")
+_EN_YES = re.compile(
+    r"\b(?:please (?:confirm|choose|pick|decide|approve|reply|answer|select|let me know (?:which|whether|what|how))"
+    r"|let me know (?:which|whether|what|how (?:you'd|you would) like|how to proceed)|tell me (?:which|whether|what)"
+    r"|(?:i'll|i will|i'm) wait(?:ing)? (?:for|on) your|waiting (?:for|on) your"
+    r"|need your (?:go-ahead|decision|answer|ok|approval|confirmation|call))\b", re.I)
+_NOT = re.compile(
+    r"말아\s*주|마세요|마십시오|마시고|마시기|하지\s*마|않으셔도|안\s*하셔도|건드리지|만지지"
+    r"|참고(?:해|하여|하시|로|용|하세요|만)|양해|유의|주의해|기억해\s*주|이해해\s*주|기다려\s*주|잠시만|감안"
+    r"|여쭙겠|여쭐게|여쭐\s*예정|여쭤\s*보겠|말씀드리겠|알려\s*드리겠|보고드리겠|안내해\s*드리겠"
+    r"|궁금한\s*(?:점|것|부분|사항)|(?<!질)문의|더\s*필요한|추가로\s*필요|다른\s*(?:것|건|부분|요청)|더\s*도와|도와\s*드릴|언제든|편하게|부담\s*없이"
+    r"|필요할\s*때|필요하실\s*때|말씀만|다음\s*(?:수정|지시|요청|작업)"
+    r"|원하시면|원하신다면|필요하시면|필요하다면|싶으시면|싶으신\s*경우|수\s*있습니다|수\s*있어요|해도\s*됩니다|하셔도\s*됩니다"
+    r"|(?:질문|결정|답|여쭐\s*것|요청|차례)(?:은|이|도)?\s*(?:더\s*)?없"
+    r"|(?:되면|끝나면|나오면|오면|그다음|그\s*뒤|그\s*후|나중에)[^.?]*부탁드리겠|셔도\s*(?:괜찮|됩|돼)"
+    r"|\b(?:if you (?:have|want|need|prefer|like|'d like|would like)|if (?:anything|there's anything|you'd)|anything else|any other"
+    r"|any (?:further|more|additional)|feel free|no need to|no action needed|happy to help|make sense)\b", re.I)
+_COND = re.compile(r"있으면|없으면|있으시면|없으시면|(?:아시|계시)면|다면"
+                   r"|(?<!괜찮으)(?<!괜찮으시)(?<!좋으)(?<!맞으)(?<!되)면\s+(?:같이\s*|함께\s*)?(?:말씀|알려)"
+                   r"|있을\s*경우|(?:답하|오|나오|끝나|반영되|생기)면|\bif\b", re.I)
 
 
-def asks(text):
-    """마지막 답이 사람에게 고르기·확인·정보를 청하는 꼴인가(답 끝 세 줄만 · 고르기 말 · 예고 · 기다려 달라는 말은 뺌)."""
-    if not isinstance(text, str) or not text.strip():
-        return False
-    lines, fence = [], False
-    for raw in text[-6000:].splitlines():
+def _ask_lines(text):
+    out, fence = [], False
+    for raw in text.splitlines():
         line = raw.strip()
         if line.startswith("```"):
             fence = not fence
             continue
-        if fence or not line or re.fullmatch(r"[-=*_|:#>~\s]+", line):
+        if fence or not line or _LINE_SKIP.fullmatch(line):
             continue
-        lines.append(line)
-    for line in lines[-3:]:
-        for sent in _SENT.split(line):
-            if sent.strip() and _ASK.search(sent) and not _NOT_ASK.search(sent):
+        out.append(line)
+    return out
+
+
+def _ask_clean(line):
+    line = _URL.sub(" ", _CODE.sub(" ", line)).replace("**", "").replace("__", "")
+    return _LIST.sub("", line.strip())
+
+
+def _ends_in_question(sent):
+    bare = _QUOTED.sub(" ", sent).rstrip(" \t)]」』\"”’'*_~.!")
+    return bare.endswith(("?", "？")) or re.search(r"(?:까요|습니까)$", bare) is not None
+
+
+def _sentence_asks(sent):
+    bare = _QUOTED.sub(" ", sent)            # 따옴표 안 글(인용한 문구 · 사람이 한 말)은 묻지 않는 꼴 · 조건 판단에 안 쓴다
+    if _NOT.search(bare):
+        return False
+    if _GO.search(sent):
+        return True
+    if _EN_YES.search(bare) or _REC.search(bare) or _NEED.search(bare):
+        return True
+    if _COND.search(bare):
+        return False
+    if _ends_in_question(sent) or _REQ_CHOICE.search(bare):
+        return True
+    return _REQ.search(bare) is not None and not _OTHER.search(bare)
+
+
+def asks(text):
+    """마지막 답이 사람에게 고르기 · 확인 · 정보 · 「이 말을 해 달라」를 청하는 꼴인가(답 끝 세 줄 + 첫 줄 「결정 필요」 머리표).
+    애매하면 False — 주황은 사람이 다시 말할 때까지 남는다."""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    lines = _ask_lines(text[-6000:])
+    if not lines:
+        return False
+    top = _ask_lines(text[:2000])         # 머리표는 답 맨 첫 줄(긴 답이면 끝 6천 자의 첫 줄이 아니다)
+    head = _ask_clean(top[0])[:80] if top else ""
+    if _HEAD.search(head) and not _NOT.search(head):
+        return True
+    prose = [line for line in lines if not line.startswith(("|", ">"))]
+    for line in prose[-3:]:
+        for sent in _SENT.split(_ask_clean(line)):
+            if sent.strip() and _sentence_asks(sent.strip()):
                 return True
     return False
 
@@ -192,15 +274,41 @@ def _tx(data_dir):
         os.chmod(data_dir, 0o700)
     lk = os.open(os.path.join(data_dir, LOCK), os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        oscompat.lock(lk)
+        try:
+            oscompat.lock(lk, wait=LOCK_WAIT)
+        except OSError:
+            os.close(lk)
+            lk = None
+            raise Busy()
         d = load(data_dir) or empty()
         box = {"db": d, "write": False}
         yield box
         if box["write"]:
             _save(data_dir, box["db"])
     finally:
-        oscompat.unlock(lk)
-        os.close(lk)
+        if lk is not None:
+            oscompat.unlock(lk)
+            os.close(lk)
+
+
+class Busy(Exception):
+    """기록 잠금을 LOCK_WAIT 안에 못 잡음 — 이번 사건은 건너뛴다."""
+
+
+def note_skip(data_dir, event, at):
+    """건너뛴 사건을 glow-skip.log 에 한 줄(시각 · 사건 이름만 · 세션 번호 없음). 64KB 넘으면 처음부터. 못 적어도 그만."""
+    try:
+        path = os.path.join(data_dir, SKIP_LOG)
+        if os.path.exists(path) and os.path.getsize(path) > SKIP_LOG_MAX:
+            os.unlink(path)
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, ("%s %s 잠금을 %.1f초 안에 못 잡아 건너뜀\n" % (
+                dt.datetime.fromtimestamp(at).astimezone().isoformat(timespec="seconds"), event, LOCK_WAIT)).encode("utf-8"))
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, OverflowError):
+        pass
 
 
 def fp(db, text):
@@ -370,7 +478,7 @@ def apply(db, event, p, ctx):
             changed = True
         if not s.get("tp"):
             changed = _note_transcript(db, s, p) or changed
-        ref = first_ref(_dump(inp))
+        ref = None if name in READ_ONLY_TOOLS else first_ref(_dump(inp))
         if name == OWN_PREFIX + "issue_new" or (name in ("Bash", "PowerShell") and CLI_NEW.search(str(inp.get("command") or ""))):
             ref = first_ref(_dump(_resp(p))) or ref       # 새로 만든 이슈의 이름은 답에 있다
         if name == ASK_TOOL:              # 질문 도구에 답함
@@ -486,8 +594,12 @@ def record(data_dir, event, p, env=None, at=None, why="", proc=None, folder=None
             return False
     elif snap is None and event in ("SessionEnd", "SessionStart", "Notification", "PostToolUseFailure", "StopFailure"):
         return False                      # 기록이 없으면 끌 것도 없다(세션 시작마다 파일을 만들지 않게)
-    with _tx(data_dir) as box:
-        box["write"] = apply(box["db"], event, p, ctx)
+    try:
+        with _tx(data_dir) as box:
+            box["write"] = apply(box["db"], event, p, ctx)
+    except Busy:
+        note_skip(data_dir, event, ctx.at)
+        return False
     return box["write"]
 
 
@@ -546,6 +658,9 @@ def alive_check(start=None):
 
 
 INTERRUPT_MARK = "[Request interrupted by user"     # claude 2.1.332 가 Esc 뒤 대화 기록 끝에 남기는 사람 줄(도구 중 · 글쓰기 중 모두 · 격리 실측)
+# 화면 명령(/model · /cost 등)이 대화 기록에 남기는 사람 줄의 머리(격리 실측: /model 은 caveat · command-name · local-command-stdout 세 줄 · isMeta 포함)
+COMMAND_LINES = ("<local-command-caveat>", "<command-name>", "<command-message>", "<command-args>", "<local-command-stdout>",
+                 "<local-command-stderr>")
 TAIL = 64 * 1024
 
 
@@ -590,6 +705,8 @@ def interrupted(db, tp, since):
         c = msg.get("content")
         text = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text") \
             if isinstance(c, list) else ""
+        if row.get("type") == "user" and (row.get("isMeta") or text.lstrip().startswith(COMMAND_LINES)):
+            continue                      # 화면 명령 줄(/model 등 · 대화가 아님)은 건너뛰고 그 앞을 본다(검증 A2 ①: Esc 뒤 /model 로 58초 다시 켜짐)
         if row.get("type") == "user" and text.lstrip().startswith(INTERRUPT_MARK):
             t = _ts(row.get("timestamp"))
             return t is not None and since is not None and t >= since - 1
@@ -623,8 +740,9 @@ def view(data_dir, env=None, now=None, alive=None, stopped=None):
                     and t - a["seen"] < QUIET and t - a.get("at", 0) < AGENT_MAX:
                 lit.append((a["issue"], "b"))
         if not s.get("bg"):
+            cap = WAIT_MAX if s.get("pid") and s.get("pst") is not None else WAIT_MAX_NOPID
             for ref, w in s["waits"].items():
-                if isinstance(w, dict) and isinstance(w.get("at"), (int, float)) and t - w["at"] < WAIT_MAX:
+                if isinstance(w, dict) and isinstance(w.get("at"), (int, float)) and t - w["at"] < cap:
                     lit.append((ref, "w"))
         key = s.get("key") if isinstance(s.get("key"), str) else ""
         for ref, k in lit:

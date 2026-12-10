@@ -985,14 +985,21 @@ function gwOutside(M,idx,rows){var c=null;M.trees.forEach(function(t,i){if(i!==i
 function gwTab(T,key){var g=T&&T.meta&&T.meta.glow,t=g&&g.tabs&&g.tabs[key];if(!t||typeof t!=='object')return null;var c=null;
   ['a','b','w'].forEach(function(k){var v=t[k];if(typeof v==='number'&&isFinite(v)&&v>0){c=c||{};c[k]=Math.floor(v);}});return c;}
 /* 「작업 중」 숨쉬기(2026-12-10 PM 기술 결정 「세 번만 숨쉬고 멈춤」 · 실측: 끝없이 숨쉬면 맥 화면 합성이 +13~19% CPU).
-   gwSinceNext(지난 기억, 새 줄 표시, 지금 ms) → {이슈 번호: 「작업 중」이 된 시각} — 이미 「작업 중」이던 줄은 지난 시각 그대로 · 새로 「작업 중」이 된 줄
-   (없다가 · 다른 표시였다가)만 지금. 「작업 중」이 아닌 줄은 기억에서 빠져, 다시 「작업 중」이 되면 다시 세 번 숨쉰다.
-   gwBreathLeft(기억, 번호, 지금 ms) → 숨쉬기를 시작한 지 지난 ms(세 번 · 9.6초 안일 때만) · 아니면 null(멈춘 점). 창이 10초마다 다시 그려도
-   기억은 그대로라 숨쉬기가 다시 시작되지 않는다(시험 chk_glow WindowGlowLines 가 지킨다) */
-var GW_BREATHS=3,GW_PERIOD=3200;
-function gwSinceNext(prev,rows,now){var o={};if(!rows)return o;for(var id in rows){if(!Object.prototype.hasOwnProperty.call(rows,id)||rows[id]!=='a')continue;
-  o[id]=(prev&&typeof prev[id]==='number'&&isFinite(prev[id]))?prev[id]:now;}return o;}
-function gwBreathLeft(since,id,now){var t=since&&since[id];if(typeof t!=='number')return null;var e=Math.max(0,now-t);return e<GW_BREATHS*GW_PERIOD?e:null;}
+   기억의 열쇠 = 「보이는 곳(srcKey) | 이슈 번호」. 탭을 바꾸거나 자동으로 다른 폴더를 따라가도 다른 곳의 기억은 지우지 않는다(검증 A5: 다른 탭에
+   갔다 돌아오면 다시 세 번 숨쉬었다 · 하루 지난 것만 지움).
+   gwSinceNext(지난 기억, 새 줄 표시, 지금 ms, 보이는 곳) → {열쇠: 「작업 중」이 된 시각} — 보이는 곳에서 이미 「작업 중」이던 줄은 지난 시각 그대로 ·
+   새로 「작업 중」이 된 줄(없다가 · 다른 표시였다가)만 지금. 보이는 곳에서 「작업 중」이 아닌 줄은 기억에서 빠져 다시 「작업 중」이 되면 다시 세 번.
+   gwBreathLeft(기억, 열쇠, 지금 ms) → 숨쉬기를 시작한 지 지난 ms(세 번 · 9.6초 안일 때만) · 아니면 null(멈춘 점). 시계가 뒤로 갔으면(지금 < 시작)
+   멈춘 점(검증 A5: 다시 그릴 때마다 처음부터 숨쉬었다). 창이 10초마다 다시 그려도 기억은 그대로라 다시 시작되지 않는다(시험 chk_glow 가 지킨다) */
+var GW_BREATHS=3,GW_PERIOD=3200,GW_KEEP=86400000;
+function gwKey(src,id){return String(src||'')+'|'+id;}
+function gwSinceNext(prev,rows,now,src){var o={},pre=gwKey(src,''),own=Object.prototype.hasOwnProperty;
+  if(prev&&typeof prev==='object')for(var k in prev){if(!own.call(prev,k))continue;var t=prev[k];if(typeof t!=='number'||!isFinite(t))continue;
+    if(k.indexOf(pre)===0){if(rows&&own.call(rows,k.slice(pre.length))&&rows[k.slice(pre.length)]==='a')o[k]=t;}   /* 보이는 곳: 아직 「작업 중」만 */
+    else if(Math.abs(now-t)<GW_KEEP)o[k]=t;}                                                                      /* 다른 곳: 그대로(하루까지) */
+  if(rows)for(var id in rows){if(own.call(rows,id)&&rows[id]==='a'&&o[gwKey(src,id)]===undefined)o[gwKey(src,id)]=now;}
+  return o;}
+function gwBreathLeft(since,key,now){var t=since&&since[key];if(typeof t!=='number'||now<t)return null;var e=now-t;return e<GW_BREATHS*GW_PERIOD?e:null;}
 /* 점 + 수 한 쌍(파랑 = 작업 중 계열 합 · 주황 = 답 기다림) → [[종류, 수]] · 풍선 글 */
 function gwDots(c){if(!c)return [];var o=[],ab=(c.a||0)+(c.b||0);if(ab)o.push([c.a?'a':'b',ab]);if(c.w)o.push(['w',c.w]);return o;}
 function gwCountText(c){if(!c)return '';var o=[];['a','b','w'].forEach(function(k){if(c[k])o.push(GW_WORD[k]+' '+c[k]);});return o.join(' · ');}
@@ -1107,7 +1114,7 @@ Sticky.prototype.lRow=function(ln,lines,i,tr,gl){
     var full=n.title||n.id,shown=v6?listTitle(full):full;
     /* 파생 표시는 제목 바로 아래 줄 — 340 폭에서 같은 줄에 두면 제목과 표시가 둘 다 잘렸다(2026-12-02 캡처) */
     var tt=el('span','tt',shown),dt=detText(n,true),df=dfEl(n),qn=qEl(n);
-    var lab=(n.code||'')+' '+full+(dt?' '+detText(n):'')+', '+stateText(n)+(qn?', '+qText(n):'')+gwLab(gl),gc=gwChips(gl,gl&&gl.own==='a'?gwBreathLeft(this.gwSince,n.id,Date.now()):null);
+    var lab=(n.code||'')+' '+full+(dt?' '+detText(n):'')+', '+stateText(n)+(qn?', '+qText(n):'')+gwLab(gl),gc=gwChips(gl,gl&&gl.own==='a'?gwBreathLeft(this.gwSince,gwKey(this.gwSrc,n.id),Date.now()):null);
     function gw(line){gc.forEach(function(c){line.appendChild(c);});}   /* 빛 칸은 코드명 줄(번호가 짧은 곳은 둘째 줄) 오른쪽 · 상태 앞 */
     if(gl&&gl.own)li.classList.add('gwl','gwl-'+gl.own);
     var cmp=null;if(k==='tfold'){cmp=el('span','cmp','아래 '+countsText(ln.counts));lab+=', 아래 이슈 접힘: '+countsText(ln.counts);}
@@ -1666,7 +1673,7 @@ Sticky.prototype.setData=function(T){
 };
 /* 새 자료의 「지금 일하는 중」 표시를 받는다: 줄 표시(G) + 「작업 중」이 된 시각 기억(gwSince · 지난 기억을 넘겨 이어 간다 — 처음부터 새로 만들면
    10초마다 다시 그릴 때 모든 줄이 다시 숨쉰다 · 시험 chk_glow WindowGlowLines 가 지킨다) */
-Sticky.prototype.gwTake=function(T,now){this.G=gwRows(T);this.gwSince=gwSinceNext(this.gwSince,this.G,now);};
+Sticky.prototype.gwTake=function(T,now){this.G=gwRows(T);this.gwSrc=srcKey(T);this.gwSince=gwSinceNext(this.gwSince,this.G,now,this.gwSrc);};
 Sticky.prototype.setView=function(v,byUser){
   if(v!=='list'&&v!=='radial')return;if(v===this.view&&!byUser)return;
   this.view=v;this._userSwap=!!byUser;this.render(true,byUser?'swap':null);

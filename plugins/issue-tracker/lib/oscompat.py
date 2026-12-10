@@ -5,6 +5,7 @@
                   (LC_ALL=ko_KR.CP949): 고치기 전 훅은 한글 든 입력을 못 읽어 아무 말도 안 했고, 도구 서버는 첫 줄에서 죽었다.
   lock · unlock   기록 파일 잠금. 맥·리눅스는 fcntl.flock(그대로) · 윈도우는 msvcrt.locking 으로 첫 바이트 하나를 건다
                   (못 걸면 LOCK_WAIT 초까지 다시 · 넘으면 OSError → 그 쓰기는 하지 않는다). 둘 다 없으면 잠그지 않는다.
+                  lock(fd, wait=초) = 그 초만 기다리고 못 잡으면 OSError(맥·리눅스도 · 「지금 일하는 중」 기록 lib/glow 가 씀).
   replace         바꿔 쓰기. 윈도우는 다른 프로세스가 그 파일을 읽으려고 열어 둔 사이 os.replace 가 PermissionError 로 막힌다
                   → 잠깐 쉬고 다시(REPLACE_TRIES 번). 맥은 os.replace 그대로(다시 하지 않음).
   proc_start      그 번호 프로세스의 시작 시각(초) · 없으면 None. 윈도우만 여기서(kernel32 · 읽기 권한만) · 맥·리눅스는 부르는 쪽 것.
@@ -60,14 +61,26 @@ def utf8_stdio(streams=None):
             pass
 
 
-def lock(fd):
-    """fd(os.open 으로 연 잠금 파일)를 혼자 쓰게 건다."""
+def lock(fd, wait=None):
+    """fd(os.open 으로 연 잠금 파일)를 혼자 쓰게 건다. wait(초)를 주면 그만큼만 기다리고, 못 잡으면 OSError(맥·리눅스는
+    끝없이 기다리지 않는다 — 모든 도구 끝에 도는 훅이 남이 쥔 잠금에 시간 상한까지 멈추지 않게 · 2026-12-10 검증 A4).
+    wait 가 없으면 예전대로(맥·리눅스 끝없이 · 윈도우 LOCK_WAIT 초)."""
     if fcntl is not None:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        return
+        if wait is None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            return
+        deadline = time.monotonic() + max(0.0, float(wait))
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(LOCK_PAUSE)
     if msvcrt is None:
         return
-    deadline = time.monotonic() + LOCK_WAIT
+    deadline = time.monotonic() + (LOCK_WAIT if wait is None else max(0.0, float(wait)))
     while True:
         os.lseek(fd, 0, os.SEEK_SET)
         try:
