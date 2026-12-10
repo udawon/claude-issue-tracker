@@ -38,6 +38,12 @@
   EdgeStripWaitColor*  답 기다림(meta.glow 의 w)이 하나라도 있으면 파랑(아이콘 C 바탕색 그대로) · 없거나 깨지면 회색
   MoveLog*             치우기·다시 부르기 한 줄에는 시각·종류·방식만 · Dock 최소화와 띠로 접기는 같은 「치우기」 · 64KB 넘으면 새 쪽 절반
   FocusGiveBack*       처음 뜰 때 앞 앱을 가져갔으면 3초 안에만 돌려준다(그 뒤 원님이 창을 누른 것은 그대로)
+  EdgeStripFlow*       띠 상태 기계(makeEdge)를 가짜 시계·가짜 창 다리로 그대로 돌린다 — 접기 → 누르기·올려 두기·앞으로 꺼내기 →
+                       펴짐(창 보임) · 접은 직후 올려 둔 채면 1초가 지나는 순간 펴짐(반증 2026-12-10 크리티컬 K1 · 거절 뒤 다시
+                       안 걸려 영영 안 펴지던 것) · 끌고 온 채면 단추를 놓은 뒤 펴짐 · 떠나면 안 펴짐 · 모니터를 빼면 띠·창을 남은 화면으로
+  EdgeStripLive        진짜 창(osascript + 웹 보기)을 띄워 점검 신호로 접고 펴 본다 — 화면에 창이 잠깐 뜨므로 ISSUE_TRACKER_LIVE_WINDOW=1
+                       일 때만 돈다(평소 전체 시험은 진짜 창을 띄우지 않는다 · chk_window NoRealWindowsInTests 와 같은 원칙).
+                       맥 창 다리(덩어리 밖)의 결함은 이것으로만 잡힌다(반증 K2: expand 를 막아도 평소 시험 1213 이 통과했다)
 """
 from __future__ import annotations
 
@@ -45,6 +51,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 import unittest
 
 import support  # noqa: E402  임시 폴더는 여기서만(시험이 끝나면 지움)
@@ -261,6 +268,36 @@ SC.waiting = function (texts) { return JSON.stringify(texts.map(function (x) { r
 SC.move_lines = function (cases) { return JSON.stringify(cases.map(function (c) { return moveLine(c[0], c[1], c[2]); })); };
 SC.trim = function (a) { return JSON.stringify(trimMoves(a.text, a.max)); };
 SC.give_back = function (cases) { return JSON.stringify(cases.map(function (c) { return giveBackOk(c[0], c[1], c[2]); })); };
+SC.hover_wait = function (cases) { return JSON.stringify(cases.map(function (c) { return Math.round(stripHoverWait(c[0], c[1], c[2]) * 1000) / 1000; })); };
+// 띠 상태 기계를 가짜 시계·가짜 창 다리로 돌린다. 단계: [동작, 값] — 동작 = makeEdge 의 함수 이름 · wait(초 · 그 사이 걸린 시계를 부름) ·
+//   buttons · mini · closing · panel · screensSet · snap(지금 상태를 적음)
+SC.edge = function (a) {
+  var t = 0, timerAt = null, calls = [], buttons = 0, mini = false, closing = false;
+  var panel = (a.panel || [1100, 300, 340, 500]).slice(), screens = a.screens || [[0, 0, 1512, 944]], main = [0, 0, 1512, 944];
+  var io = {
+    now: function () { return t; }, buttons: function () { return buttons; }, panelFrame: function () { return panel.slice(); },
+    screens: function () { return screens; }, main: function () { return main; }, dock: function () { return a.dock || ''; },
+    placeStrip: function (f) { calls.push('placeStrip:' + f.join(',')); }, showStrip: function () { calls.push('showStrip'); },
+    hideStrip: function () { calls.push('hideStrip'); }, hidePanel: function () { calls.push('hidePanel'); },
+    showPanel: function (f) { calls.push('showPanel:' + (f ? f.join(',') : '')); if (f) panel = f.slice(); },
+    paint: function (w) { calls.push('paint:' + w); }, note: function (k, h) { calls.push('note:' + k + ':' + h); },
+    saveFrame: function () { calls.push('saveFrame:' + panel.join(',')); },
+    timer: function (s) { timerAt = t + s; calls.push('timer:' + (Math.round(s * 100) / 100)); },
+    cancelTimer: function () { timerAt = null; calls.push('cancel'); },
+    tlog: function () {}, closing: function () { return closing; }, minimized: function () { return mini; }
+  };
+  var e = makeEdge(io, {minWH: [340, 260], defWH: [340, 500]});
+  var snaps = [];
+  a.steps.forEach(function (s) {
+    var op = s[0], v = s[1];
+    if (op === 'wait') { var end = t + v; while (timerAt !== null && timerAt <= end + 1e-9) { t = timerAt; timerAt = null; calls.push('fire@' + (Math.round(t * 100) / 100)); e.hoverFire(); } t = end; }
+    else if (op === 'buttons') buttons = v; else if (op === 'mini') mini = v; else if (op === 'closing') closing = v;
+    else if (op === 'panel') panel = v.slice(); else if (op === 'screensSet') screens = v;
+    else if (op === 'snap') snaps.push({t: Math.round(t * 100) / 100, collapsed: e.E.collapsed, n: calls.length});
+    else calls.push('ret:' + op + ':' + e[op](v));
+  });
+  return JSON.stringify({calls: calls, snaps: snaps, collapsed: e.E.collapsed, panel: panel});
+};
 """
 
 
@@ -1335,6 +1372,220 @@ class FocusGiveBack(_JS):
         r = self.js("give_back", [[0.1, 500, 900], [c["give"], 500, 900], [c["give"] + 0.5, 500, 900], [0.1, 900, 900],
                                   [0.1, 0, 900], [0.1, -1, 900], [-1, 500, 900]])
         self.assertEqual(r, [True, True, False, False, False, False, False])
+
+
+
+class EdgeStripFlow(_JS):
+    """띠를 실제로 접고 펴는 흐름(반증 2026-12-10 K2 — 전에는 「줄이 글자 그대로 있나」만 봐서 펴기를 막아도 시험이 통과했다).
+    창 쪽의 판단은 makeEdge 한곳에 있고, 진짜 창은 그 판단이 부르는 다리(창 숨기기·보이기·띠 놓기)만 갖는다."""
+
+    def run_edge(self, steps, **kw):
+        a = {"steps": steps}
+        a.update(kw)
+        return self.js("edge", a)
+
+    def test_fold_hides_the_window_shows_the_strip_and_counts_once(self):
+        r = self.run_edge([["collapse", "yellow"], ["collapse", "yellow"]])
+        c = r["calls"]
+        self.assertTrue(r["collapsed"])
+        for want in ("hidePanel", "showStrip", "saveFrame:1100,300,340,500", "ret:collapse:true", "ret:collapse:false"):
+            self.assertIn(want, c)
+        self.assertEqual(c.count("note:hide:strip"), 1, "두 번 눌러도 치우기는 한 번")
+        self.assertLess(c.index("saveFrame:1100,300,340,500"), c.index("hidePanel"), "창 크기를 숨기기 전에 적는다(띠 크기 아님)")
+
+    def test_click_opens_and_the_window_is_shown(self):
+        r = self.run_edge([["collapse", "y"], ["wait", 0.05], ["click", None]])
+        self.assertFalse(r["collapsed"])
+        c = r["calls"]
+        for want in ("hideStrip", "showPanel:", "note:show:click", "ret:click:true"):
+            self.assertIn(want, c)
+
+    def test_resting_on_the_strip_opens_after_the_hover_time(self):
+        c = self.js("strip_consts")
+        r = self.run_edge([["collapse", "y"], ["wait", 2], ["hoverIn", None], ["wait", c["hover"] - 0.1], ["snap"],
+                           ["wait", 0.2], ["snap"]])
+        self.assertEqual([s["collapsed"] for s in r["snaps"]], [True, False])
+        self.assertIn("note:show:hover", r["calls"])
+        self.assertIn("showPanel:", r["calls"])
+
+    def test_resting_right_after_folding_opens_when_the_quiet_time_ends(self):
+        """반증 K1: 접고 0.5초 만에 올려 둔 채 기다리면 영영 안 펴졌다 — 이제 접은 지 1초가 지나는 순간 펴진다(떠났다 올 필요 없음)."""
+        c = self.js("strip_consts")
+        r = self.run_edge([["collapse", "y"], ["wait", 0.5], ["hoverIn", None], ["wait", c["quiet"] - 0.5 - 0.02], ["snap"],
+                           ["wait", 0.3], ["snap"]])
+        self.assertEqual([s["collapsed"] for s in r["snaps"]], [True, False], r["calls"])
+        self.assertIn("note:show:hover", r["calls"])
+        fires = [float(x[5:]) for x in r["calls"] if x.startswith("fire@")]
+        self.assertLessEqual(fires[-1], c["quiet"] + 0.1, "1초가 지나고 곧바로")
+
+    def test_leaving_before_the_hover_time_never_opens(self):
+        r = self.run_edge([["collapse", "y"], ["wait", 2], ["hoverIn", None], ["wait", 0.1], ["hoverOut", None], ["wait", 3]])
+        self.assertTrue(r["collapsed"])
+        self.assertNotIn("note:show:hover", r["calls"])
+
+    def test_dragging_something_to_the_edge_waits_until_the_button_is_released(self):
+        r = self.run_edge([["collapse", "y"], ["wait", 2], ["buttons", 1], ["hoverIn", None], ["wait", 2], ["snap"],
+                           ["buttons", 0], ["wait", 1], ["snap"]])
+        self.assertEqual([s["collapsed"] for s in r["snaps"]], [True, False])
+
+    def test_bring_to_front_opens_a_folded_strip_and_is_quiet_when_open(self):
+        r = self.run_edge([["collapse", "y"], ["show", None], ["show", None]])
+        self.assertFalse(r["collapsed"])
+        self.assertEqual(r["calls"].count("note:show:command"), 1)
+        self.assertIn("ret:show:true", r["calls"])
+        self.assertIn("ret:show:false", r["calls"])
+
+    def test_minimized_or_closing_window_does_not_fold(self):
+        r = self.run_edge([["mini", True], ["collapse", "y"], ["mini", False], ["closing", True], ["collapse", "y"]])
+        self.assertFalse(r["collapsed"])
+        self.assertNotIn("hidePanel", r["calls"])
+
+    def test_hovering_an_open_window_does_nothing(self):
+        r = self.run_edge([["hoverIn", None], ["wait", 3]])
+        self.assertFalse(any(x.startswith("timer:") for x in r["calls"]))
+        self.assertFalse(r["collapsed"])
+
+    def test_removing_a_monitor_moves_the_strip_and_then_the_window_back_on_screen(self):
+        r = self.run_edge([["collapse", "y"], ["screensSet", [MAIN]], ["screens", None], ["click", None]],
+                          panel=[2600, 400, 400, 600], screens=[MAIN, RIGHT])
+        places = [list(map(float, x.split(":")[1].split(","))) for x in r["calls"] if x.startswith("placeStrip:")]
+        self.assertEqual(len(places), 2)
+        self.assertTrue(_inside(places[0], RIGHT), places[0])
+        self.assertTrue(_inside(places[1], MAIN), places[1])
+        shown = [x for x in r["calls"] if x.startswith("showPanel:")]
+        self.assertEqual(len(shown), 1)
+        self.assertNotEqual(shown[0], "showPanel:", "보이지 않는 화면의 창은 옮겨서 보인다")
+        self.assertTrue(_inside(r["panel"], MAIN), r["panel"])
+
+    def test_window_already_on_screen_is_not_moved_when_opened(self):
+        r = self.run_edge([["collapse", "y"], ["click", None]])
+        self.assertIn("showPanel:", r["calls"])
+        self.assertEqual(r["panel"], [1100, 300, 340, 500])
+
+    def test_waiting_colour_is_painted_only_when_it_changes(self):
+        r = self.run_edge([["setWaiting", True], ["setWaiting", True], ["setWaiting", False], ["setWaiting", False]])
+        self.assertEqual([x for x in r["calls"] if x.startswith("paint:")], ["paint:true", "paint:false"])
+
+    def test_hover_wait_times(self):
+        c = self.js("strip_consts")
+        r = self.js("hover_wait", [[0.5, 0, 0], [c["quiet"] + 0.01, 0, 0], [5, 0, 1], [5, 0, 0]])
+        self.assertGreater(r[0], 0)
+        self.assertLessEqual(r[0], c["quiet"] - 0.5 + 0.1)
+        self.assertEqual(r[1], 0)
+        self.assertGreater(r[2], 0, "끌고 있는 동안은 기다렸다 다시 본다")
+        self.assertEqual(r[3], 0)
+
+
+@unittest.skipUnless(os.environ.get("ISSUE_TRACKER_LIVE_WINDOW") == "1" and os.path.exists(OSASCRIPT),
+                     "진짜 창을 화면에 잠깐 띄우는 시험 — ISSUE_TRACKER_LIVE_WINDOW=1 일 때만(평소 전체 시험은 진짜 창을 안 띄운다)")
+class EdgeStripLive(unittest.TestCase):
+    """진짜 창(osascript + 웹 보기)을 화면 오른쪽 아래에 띄워 점검 신호(kr.pmcc.issue-window.test)로 잰다. 마우스·키는 흉내 내지 않는다.
+    맥 창 다리(창 숨기기·보이기 · Dock 에서 꺼내기)의 결함은 이 시험만 잡는다."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = support.tmpdir("iw-live-")
+        cls.root = os.path.join(cls.tmp, "live-proj")
+        os.makedirs(cls.root)
+        cls.state_dir = os.path.join(cls.tmp, "state")
+        os.makedirs(cls.state_dir)
+        with open(os.path.join(cls.state_dir, "issue_window.json"), "w", encoding="utf-8") as fh:
+            json.dump({"view": "list", "frame": [1540, 40, 360, 320]}, fh)
+        cls.fixture = os.path.join(cls.tmp, "doc.json")
+        with open(cls.fixture, "w", encoding="utf-8") as fh:
+            fh.write(DOCS["a1"])
+        cls.out = os.path.join(cls.tmp, "test.log")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER", "PMCC_IW"))}
+        env.update({"PMCC_IW_TEST_OUT": cls.out, "PMCC_IW_INTERVAL": "1", "PMCC_IW_DATA_FILE": cls.fixture,
+                    "ISSUE_TRACKER_DATA": os.path.join(cls.tmp, "data")})
+        cls.p = subprocess.Popen([OSASCRIPT, "-l", "JavaScript", JS_FILE, "--root", cls.root, "--state", cls.state_dir, "--html", HTML_FILE,
+                                  "--tree", os.path.join(PLUGIN, "lib", "connect", "feed.py"), "--python", "/usr/bin/python3"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
+        cls.wait_for("ready", 20)
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.p.poll() is None:
+            cls.p.terminate()
+            try:
+                cls.p.wait(5)
+            except subprocess.TimeoutExpired:
+                cls.p.kill()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    @classmethod
+    def text(cls):
+        try:
+            with open(cls.out, encoding="utf-8") as fh:
+                return fh.read()
+        except OSError:
+            return ""
+
+    @classmethod
+    def wait_for(cls, needle, timeout=10, after=0):
+        end = time.time() + timeout
+        while time.time() < end:
+            if needle in cls.text()[after:]:
+                return True
+            time.sleep(0.05)
+        return False
+
+    @classmethod
+    def post(cls, name, obj):
+        subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e",
+                        "ObjC.import('Foundation');$.NSDistributedNotificationCenter.defaultCenter."
+                        "postNotificationNameObjectUserInfoDeliverImmediately(%s,$(%s),$.nil,true);" % (json.dumps(name), json.dumps(obj))],
+                       capture_output=True, timeout=20)
+
+    def cmd(self, c, wait=0.4):
+        self.post("kr.pmcc.issue-window.test", "%d:%s" % (self.p.pid, c))
+        time.sleep(wait)
+
+    def state(self):
+        n = len(self.text())
+        self.cmd("state", 0)
+        self.assertTrue(self.wait_for("\nstate ", 5, after=n - 1), "창이 상태를 답하지 않음")
+        line = [l for l in self.text()[n - 1:].splitlines() if l.startswith("state ")][-1]
+        return json.loads(line[6:])
+
+    def fold(self):
+        self.cmd("yellow", 0.6)
+        s = self.state()
+        self.assertEqual((s["collapsed"], s["panelVisible"], s["stripVisible"]), (True, False, True))
+
+    def opened(self):
+        s = self.state()
+        self.assertEqual((s["collapsed"], s["panelVisible"], s["stripVisible"]), (False, True, False), s)
+        return s
+
+    def test_1_click_opens(self):
+        self.fold()
+        self.cmd("strip-click", 0.6)
+        self.opened()
+
+    def test_2_resting_right_after_folding_opens(self):
+        """반증 K1: 접고 0.5초 만에(접은 지 1초 전) 올려 둔 채면 영영 안 펴졌다. 상태를 묻느라 시간을 쓰지 않고 곧바로 올린다."""
+        n = len(self.text())
+        self.cmd("yellow", 0.5)
+        self.assertIn("collapsed side=", self.text()[n:])
+        self.cmd("strip-hover", 1.6)
+        self.opened()
+
+    def test_3_bring_to_front_opens(self):
+        self.fold()
+        self.post("kr.pmcc.issue-window.show", self.root)
+        time.sleep(0.8)
+        self.opened()
+
+    def test_4_out_of_dock_by_command_does_not_take_typing(self):
+        """반증 2026-12-10 ③: Dock 에 내린 창을 명령으로 꺼내면 창이 글자 입력을 받는 상태가 됐다."""
+        self.cmd("minimize", 1.5)
+        self.assertTrue(self.state()["mini"])
+        self.post("kr.pmcc.issue-window.show", self.root)
+        time.sleep(1.8)
+        s = self.opened()
+        self.assertFalse(s["mini"])
+        self.assertFalse(s["panelKey"], "명령으로 꺼낸 창이 글자 입력을 가져감")
 
 
 if __name__ == "__main__":

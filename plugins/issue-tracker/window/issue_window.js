@@ -292,12 +292,79 @@ function stripFrame(panel, screens, main, avoid) {
   var y = Math.max(s[1], Math.min(top - h, s[1] + s[3] - h));
   return { frame: [right ? s[0] + s[2] - w : s[0], y, w, h], side: right ? 'right' : 'left' };
 }
-//   how 'click'|'hover' · nowS·collapsedAtS 초 · buttons 지금 눌린 마우스 단추(0 = 없음) → 펼쳐도 되나
+//   올려 둔 채 시계가 울렸을 때 → 지금 펴도 되면 0 · 아니면 몇 초 뒤 다시 볼지
+//   ★반증 2026-12-10 K1: 「접은 지 1초 전」이라 거절한 뒤 다시 걸지 않아, 접자마자 올려 둔 채 기다리면 영영 안 펴졌다 — 남은 만큼 다시 본다
+function stripHoverWait(nowS, collapsedAtS, buttons) {
+  if (buttons) return HOVER_OPEN_S;                   // 무언가를 끌고 화면 끝으로 온 것 — 단추를 놓을 때까지 기다렸다 다시 본다
+  var left = collapsedAtS + COLLAPSE_QUIET_S - nowS;
+  return left > 0 ? left + 0.05 : 0;
+}
+//   how 'click'|'hover' · nowS·collapsedAtS 초 · buttons 지금 눌린 마우스 단추(0 = 없음) → 지금 펼쳐도 되나
 function stripMayOpen(how, nowS, collapsedAtS, buttons) {
   if (how === 'click') return true;                   // 누른 것은 늘 뜻이 있다
   if (how !== 'hover') return false;
-  if (buttons) return false;                          // 무언가를 끌고 화면 끝으로 온 것 — 펼치지 않는다
-  return nowS - collapsedAtS >= COLLAPSE_QUIET_S;
+  return stripHoverWait(nowS, collapsedAtS, buttons) === 0;
+}
+//   띠 상태 기계 — 접기·펴기·올려 두기·누르기·앞으로 꺼내기·화면 바뀜·답 기다림 색. 맥 창은 io 다리로만 만진다:
+//   io.now() 초 · buttons() 눌린 마우스 단추 · panelFrame() [x,y,w,h] · screens() · main() · dock() Dock 이 붙은 옆
+//   io.placeStrip(frame) · showStrip() · hideStrip() · hidePanel() · showPanel(frame|null 옮길 자리) · paint(답 기다림인가)
+//   io.note(종류, 방식) 치우기 기록 · saveFrame() 창 크기·자리 저장 · timer(초) 올려 두기 시계(앞 시계는 지움) · cancelTimer()
+//   io.tlog(글) · closing() 닫는 중인가 · minimized() Dock 에 내려가 있나 · opt {minWH, defWH} 창 최소·처음 크기
+function makeEdge(io, opt) {
+  var E = { collapsed: false, collapsedAt: 0, waiting: false, hovering: false };
+  function place() { return stripFrame(io.panelFrame(), io.screens(), io.main(), io.dock()); }
+  function collapse(why) {
+    if (E.collapsed || io.closing() || io.minimized()) return false;
+    var r = place();
+    io.paint(E.waiting);
+    io.placeStrip(r.frame);
+    io.saveFrame();                                    // 숨기기 전 창 크기·자리를 적는다(띠 크기가 아니라)
+    io.hidePanel();
+    io.showStrip();
+    E.collapsed = true; E.collapsedAt = io.now(); E.hovering = false;
+    io.note('hide', 'strip');
+    io.tlog('collapsed side=' + r.side + ' strip=' + r.frame.join(',') + ' why=' + why);
+    return true;
+  }
+  function expand(how) {
+    if (!E.collapsed) return false;
+    io.cancelTimer();
+    io.hideStrip();
+    E.collapsed = false; E.hovering = false;
+    // 접어 둔 사이 모니터가 바뀌었으면 처음 켤 때와 같은 판단(placeFrame)으로 창을 보이는 화면에 놓는다
+    var cur = io.panelFrame(), p2 = placeFrame(cur, io.screens(), io.main(), opt.minWH, opt.defWH, 24);
+    io.showPanel(p2.frame.join(',') !== cur.join(',') ? p2.frame : null);
+    io.note('show', how);
+    io.tlog('expanded how=' + how);
+    return true;
+  }
+  function hoverIn() {
+    if (!E.collapsed) return false;
+    E.hovering = true;
+    io.timer(HOVER_OPEN_S);
+    io.tlog('strip hover-in');
+    return true;
+  }
+  function hoverOut() { E.hovering = false; io.cancelTimer(); io.tlog('strip hover-out'); return true; }
+  function hoverFire() {
+    if (!E.collapsed || !E.hovering) return false;
+    var wait = stripHoverWait(io.now(), E.collapsedAt, io.buttons());
+    if (wait <= 0) return expand('hover');
+    io.timer(wait);                                    // 거절하지 않고 남은 만큼 다시 건다(K1)
+    io.tlog('strip hover-wait ' + (Math.round(wait * 100) / 100));
+    return false;
+  }
+  function screens() {
+    if (!E.collapsed) return false;
+    var r = place();
+    io.placeStrip(r.frame);
+    io.tlog('strip re-placed ' + r.frame.join(','));
+    return true;
+  }
+  function setWaiting(w) { w = !!w; if (w === E.waiting) return false; E.waiting = w; io.paint(w); return true; }
+  return { E: E, collapse: collapse, expand: expand, hoverIn: hoverIn, hoverOut: hoverOut, hoverFire: hoverFire,
+           click: function () { return expand('click'); }, show: function () { return expand('command'); },
+           screens: screens, setWaiting: setWaiting };
 }
 //   자료 글(입구가 낸 JSON) → 답 기다림이 하나라도 있나(meta.glow 줄의 w · 다른 탭 수의 w) · 없거나 깨지면 false
 function waitingIn(text) {
@@ -411,8 +478,8 @@ function run(argv) {
   if (APPEAR === 'light') panel.appearance = $.NSAppearance.appearanceNamed($.NSAppearanceNameAqua);
 
   var web = null, seg = null, lastDataMtime = 0, task = null;
-  var strip = null, stripView = null, hoverTimer = null, miniBtn = null;
-  var EDGE = { collapsed: false, collapsedAt: 0, waiting: false, pendingShow: '', gaveBack: false };
+  var strip = null, stripView = null, hoverTimer = null, miniBtn = null, edge = null;
+  var FOCUS = { pendingShow: '', gaveBack: false };       // Dock 에서 누가 꺼냈나(명령이면 'command') · 처음 앞 앱을 돌려줬나
   var liveResizing = false, saveTimer = null;   // 원님이 창 가장자리를 끄는 중인가 · 크기·자리 저장을 미뤄 둔 시계
   var decoy = null;                 // 점검 전용(다른 창이 앞일 때 누르기)
   // 연달아 실패하면 차례를 건너뛴다(2·4… ) — 같은 실패를 10초마다 되풀이하지 않게. ★다만 고친 뒤 1분 안에는 반영돼야 하므로
@@ -422,7 +489,7 @@ function run(argv) {
   function evalJS(js) { if (web) web.evaluateJavaScriptCompletionHandler($(js), function (r, e) {}); }
   function pushData(text) {
     evalJS('PMCC.setData(' + jsLiteral(text) + ')');
-    try { var w = waitingIn(text); if (w !== EDGE.waiting) { EDGE.waiting = w; paintStrip(); } } catch (e) { log('답 기다림 셈 오류: ' + e); }
+    try { if (edge) edge.setWaiting(waitingIn(text)); } catch (e) { log('답 기다림 셈 오류: ' + e); }
     var ev = env('PMCC_IW_EVAL');
     if (ev) { var code = readText(ev); if (code) evalJS(code); }
   }
@@ -527,7 +594,7 @@ function run(argv) {
   var FIXTURE_MODE = !!env('PMCC_IW_DATA_FILE');        // 과거 자료를 보이는 점검 때는 입구를 보지 않는다
   function feedExists() { return FIXTURE_MODE || fileExists(TREE); }
   function closeWindow() {
-    if (EDGE.collapsed) { if (strip) strip.orderOut($.nil); EDGE.collapsed = false; panel.close; return; }
+    if (edge && edge.E.collapsed) { if (strip) strip.orderOut($.nil); edge.E.collapsed = false; panel.close; return; }
     panel.performClose($.nil);
   }
   function closeGone() { tlog('close gone'); closeWindow(); }
@@ -632,7 +699,7 @@ function run(argv) {
     }
   }
 
-  // ── 가장자리 띠 ── (판단은 ⟦창 판단⟧ 의 stripFrame · stripMayOpen · waitingIn — 여기서는 맥 창 다리만)
+  // ── 가장자리 띠 ── 판단(접기·펴기·올려 두기·꺼내기·화면 바뀜)은 ⟦창 판단⟧ 의 makeEdge 한곳 — 여기서는 맥 창 손발(io)만 꽂는다
   function nowS() { return $.NSDate.date.timeIntervalSince1970; }
   function screensArr() { var a = [], all = $.NSScreen.screens; for (var i = 0; i < all.count; i++) a.push(visArr(all.objectAtIndex(i))); return a; }
   function dockSide() {                                  // Dock 이 붙은 옆(left|right · 아래면 '') — 맥 설정을 읽기만 한다
@@ -645,11 +712,11 @@ function run(argv) {
     } catch (e) { return ''; }
   }
   function hexColor(hex, a) { return $.NSColor.colorWithSRGBRedGreenBlueAlpha(parseInt(hex.slice(1, 3), 16) / 255, parseInt(hex.slice(3, 5), 16) / 255, parseInt(hex.slice(5, 7), 16) / 255, a); }
-  function paintStrip() {
-    if (!strip) return;
-    strip.backgroundColor = EDGE.waiting ? hexColor(STRIP_BLUE, 1) : $.NSColor.colorWithSRGBRedGreenBlueAlpha(0.55, 0.57, 0.60, 0.85);
-    strip.toolTip = EDGE.waiting ? '답을 기다리는 이슈가 있습니다 · 올려 두거나 누르면 펼칩니다' : '이슈 창 · 올려 두거나 누르면 펼칩니다';
-    tlog('strip color=' + (EDGE.waiting ? 'blue' : 'grey'));
+  function paintStrip(waiting) {
+    makeStrip();
+    strip.backgroundColor = waiting ? hexColor(STRIP_BLUE, 1) : $.NSColor.colorWithSRGBRedGreenBlueAlpha(0.55, 0.57, 0.60, 0.85);
+    strip.toolTip = waiting ? '답을 기다리는 이슈가 있습니다 · 올려 두거나 누르면 펼칩니다' : '이슈 창 · 올려 두거나 누르면 펼칩니다';
+    tlog('strip color=' + (waiting ? 'blue' : 'grey'));
   }
   function makeStrip() {
     if (strip) return;
@@ -668,58 +735,18 @@ function run(argv) {
     stripView.addTrackingArea($.NSTrackingArea.alloc.initWithRectOptionsOwnerUserInfo(stripView.bounds, 0x01 | 0x80 | 0x200, stripView, $.nil));
     strip.contentView = stripView;
   }
-  function placeStrip() {
-    var r = stripFrame(frameNow(), screensArr(), visArr($.NSScreen.mainScreen), dockSide());
-    strip.setFrameDisplay($.NSMakeRect(r.frame[0], r.frame[1], r.frame[2], r.frame[3]), true);
-    return r;
-  }
-  function collapse(why) {
-    if (EDGE.collapsed || core.S.closing || panel.miniaturized) return;
-    makeStrip(); paintStrip();
-    var r = placeStrip();
-    if (saveTimer) { saveTimer.invalidate; saveTimer = null; }
-    prefs.frame = frameNow(); savePrefs();               // 접기 전 창 크기·자리를 적어 둔다(띠 크기가 아니라)
-    panel.orderOut($.nil);
-    strip.orderFrontRegardless;
-    EDGE.collapsed = true; EDGE.collapsedAt = nowS();
-    noteMove('hide', 'strip');
-    tlog('collapsed side=' + r.side + ' strip=' + r.frame.join(',') + ' why=' + why);
-  }
-  function expand(how) {
-    if (!EDGE.collapsed) return false;
-    if (hoverTimer) { hoverTimer.invalidate; hoverTimer = null; }
-    strip.orderOut($.nil);
-    EDGE.collapsed = false;
-    // 접어 둔 사이 모니터가 바뀌었으면 처음 켤 때와 같은 판단(placeFrame)으로 창을 보이는 화면에 놓는다
-    var p2 = placeFrame(frameNow(), screensArr(), visArr($.NSScreen.mainScreen), [W0, H_MIN], [W0, H0], 24);
-    if (p2.frame.join(',') !== frameNow().join(',')) {
-      panel.setFrameDisplay($.NSMakeRect(p2.frame[0], p2.frame[1], p2.frame[2], p2.frame[3]), false);
-      log('펼칠 때 창 자리를 다시 맞춤(' + p2.how + ')');
-    }
-    panel.level = $.NSFloatingWindowLevel;
-    panel.orderFrontRegardless;
-    fitMax();
-    noteMove('show', how);
-    tlog('expanded how=' + how + ' frame=' + frameNow().join(','));
-    return true;
-  }
-  function stripEntered() {
-    if (hoverTimer) hoverTimer.invalidate;
-    hoverTimer = $.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(HOVER_OPEN_S, ctl, 'stripHover:', $.nil, false);
-    $.NSRunLoop.currentRunLoop.addTimerForMode(hoverTimer, $.NSRunLoopCommonModes);
-    tlog('strip hover-in');
-  }
-  function stripExited() { if (hoverTimer) { hoverTimer.invalidate; hoverTimer = null; } tlog('strip hover-out'); }
-  function stripHoverFire() {
-    hoverTimer = null;
-    if (!EDGE.collapsed) return;
-    if (stripMayOpen('hover', nowS(), EDGE.collapsedAt, Number($.NSEvent.pressedMouseButtons))) expand('hover');
-    else tlog('strip hover-refused');
-  }
-  function stripClick() { if (EDGE.collapsed && stripMayOpen('click', nowS(), EDGE.collapsedAt, 0)) expand('click'); }
+  function stopHoverTimer() { if (hoverTimer) { hoverTimer.invalidate; hoverTimer = null; } }
   function screensChanged() {
     try { fitMax(); } catch (e) {}
-    if (EDGE.collapsed && strip) { var r = placeStrip(); tlog('strip re-placed ' + r.frame.join(',')); }
+    if (edge) edge.screens();
+  }
+  // Dock 에서 명령(앞으로 꺼내기)으로 꺼낸 창은 글자 입력을 받는 상태가 된다(반증 2026-12-10 ③) — 띠 펴기처럼 입력을 쓰던 앱에 둔다.
+  // 창을 한 번 내렸다 다시 올리면 입력 자리를 내놓는다(눌러야 입력 받기 · becomesKeyOnlyIfNeeded). 원님이 창을 누르면 그때 받는다
+  function dropKeyAfterCommand() {
+    if (!panel.isKeyWindow) return;
+    panel.orderOut($.nil);
+    panel.orderFrontRegardless;
+    tlog('dropped key after command ' + (panel.isKeyWindow ? 'still-key' : 'ok'));
   }
 
   // ── 치우기 기록 ── 시각·종류·방식 한 줄 · 파일 600 · 64KB 넘으면 새 쪽 절반(판단은 moveLine · trimMoves)
@@ -749,11 +776,11 @@ function run(argv) {
 
   // ── 처음 뜰 때 가져간 앞 앱 돌려주기(판단은 giveBackOk) ──
   function giveBackFront(why) {
-    if (EDGE.gaveBack || !PREV_FRONT || PREV_FRONT.isNil()) return;
+    if (FOCUS.gaveBack || !PREV_FRONT || PREV_FRONT.isNil()) return;
     var front = $.NSWorkspace.sharedWorkspace.frontmostApplication;
     if (!front || front.isNil() || front.processIdentifier !== MY_PID) return;     // 앞 앱을 안 가져갔으면 할 일 없음
     if (!giveBackOk(nowS() - STARTED_AT, PREV_FRONT.processIdentifier, MY_PID) || PREV_FRONT.terminated) return;
-    EDGE.gaveBack = true;
+    FOCUS.gaveBack = true;
     PREV_FRONT.activateWithOptions(0);
     log('처음 뜰 때 가져간 앞 앱을 돌려줌(' + why + ')');
     tlog('gave-back ' + why);
@@ -769,17 +796,17 @@ function run(argv) {
                $.NSMakePoint(STRIP_W / 2, STRIP_H / 2), 0, $.NSProcessInfo.processInfo.systemUptime, strip.windowNumber, $.nil, 0, 1, 1.0);
       strip.sendEvent(ev);
     }
-    else if (c === 'strip-hover') stripEntered();
-    else if (c === 'strip-leave') stripExited();
+    else if (c === 'strip-hover') edge.hoverIn();
+    else if (c === 'strip-leave') edge.hoverOut();
     else if (c === 'minimize') panel.miniaturize($.nil);
     else if (c === 'perform-minimize') panel.performMiniaturize($.nil);
     else if (c === 'deminiaturize') panel.deminiaturize($.nil);
     else if (c === 'screens') screensChanged();
     else if (c === 'state') {
       var f = $.NSWorkspace.sharedWorkspace.frontmostApplication, sf = strip ? strip.frame : null;
-      tlog('state ' + JSON.stringify({ collapsed: EDGE.collapsed, panelVisible: !!panel.visible, mini: !!panel.miniaturized,
+      tlog('state ' + JSON.stringify({ collapsed: edge.E.collapsed, panelVisible: !!panel.visible, mini: !!panel.miniaturized,
         stripVisible: strip ? !!strip.visible : false, strip: sf ? [Math.round(sf.origin.x), Math.round(sf.origin.y), Math.round(sf.size.width), Math.round(sf.size.height)] : null,
-        waiting: EDGE.waiting, panelKey: !!panel.isKeyWindow, front: (f && !f.isNil()) ? ObjC.unwrap(f.localizedName) : '-', frontPid: (f && !f.isNil()) ? f.processIdentifier : -1,
+        waiting: edge.E.waiting, panelKey: !!panel.isKeyWindow, front: (f && !f.isNil()) ? ObjC.unwrap(f.localizedName) : '-', frontPid: (f && !f.isNil()) ? f.processIdentifier : -1,
         tileTitle: ObjC.unwrap(panel.miniwindowTitle), tileImage: !!tileImage, frame: frameNow(), saved: prefs.frame || null }));
     }
   }
@@ -808,18 +835,20 @@ function run(argv) {
       'segChanged:': { types: ['void', ['id']], implementation: function (s) { setView(Number(s.selectedSegment) === 1 ? 'radial' : 'list', true); } },
       'showMe:': { types: ['void', ['id']], implementation: function (n) {
         var obj = n.object; if (!obj.isNil() && ObjC.unwrap(obj) !== ROOT) return;
-        if (EDGE.collapsed) { try { expand('command'); } catch (e) { log('띠 펴기 오류: ' + e); } tlog('show'); return; }   // 접혀 있으면 펴는 것이 곧 앞으로 꺼내기
-        if (panel.miniaturized) { EDGE.pendingShow = 'command'; panel.deminiaturize($.nil); }
+        try { if (edge && edge.show()) { tlog('show'); return; } } catch (e) { log('띠 펴기 오류: ' + e); }   // 접혀 있으면 펴는 것이 곧 앞으로 꺼내기
+        if (panel.miniaturized) { FOCUS.pendingShow = 'command'; panel.deminiaturize($.nil); }
         panel.orderFrontRegardless; tlog('show'); } },
       'quit:': { types: ['void', ['id']], implementation: function (t) { closeWindow(); } },
       // ── 가장자리 띠 · 최소화 칸 · 첫 실행 초점 ──
-      'collapse:': { types: ['void', ['id']], implementation: function (s) { try { collapse('yellow'); } catch (e) { log('띠로 접기 오류: ' + e); } } },
-      'stripHover:': { types: ['void', ['id']], implementation: function (t) { try { stripHoverFire(); } catch (e) { log('띠 펴기 오류: ' + e); } } },
+      'collapse:': { types: ['void', ['id']], implementation: function (s) { try { edge.collapse('yellow'); } catch (e) { log('띠로 접기 오류: ' + e); } } },
+      'stripHover:': { types: ['void', ['id']], implementation: function (t) { hoverTimer = null; try { edge.hoverFire(); } catch (e) { log('띠 펴기 오류: ' + e); } } },
       'screensChanged:': { types: ['void', ['id']], implementation: function (n) { try { screensChanged(); } catch (e) { log('화면 바뀜 처리 오류: ' + e); } } },
       'windowWillMiniaturize:': { types: ['void', ['id']], implementation: function (n) { applyTile(); } },
       'windowDidMiniaturize:': { types: ['void', ['id']], implementation: function (n) { noteMove('hide', 'dock'); tlog('miniaturized'); } },
       'windowDidDeminiaturize:': { types: ['void', ['id']], implementation: function (n) {
-        noteMove('show', EDGE.pendingShow || 'dock'); EDGE.pendingShow = ''; tlog('deminiaturized'); } },
+        noteMove('show', FOCUS.pendingShow || 'dock');
+        if (FOCUS.pendingShow === 'command') dropKeyAfterCommand();
+        FOCUS.pendingShow = ''; tlog('deminiaturized'); } },
       'becameActive:': { types: ['void', ['id']], implementation: function (n) {
         $.NSRunLoop.currentRunLoop.addTimerForMode($.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(0.05, ctl, 'giveBack:', $.nil, false), $.NSRunLoopCommonModes); } },
       'giveBack:': { types: ['void', ['id']], implementation: function (t) { try { giveBackFront('start'); } catch (e) { log('앞 앱 돌려주기 오류: ' + e); } } },
@@ -849,9 +878,9 @@ function run(argv) {
     superclass: 'NSView',
     methods: {
       'acceptsFirstMouse:': { types: ['bool', ['id']], implementation: function (ev) { return true; } },
-      'mouseDown:': { types: ['void', ['id']], implementation: function (ev) { try { stripClick(); } catch (e) { log('띠 누르기 오류: ' + e); } } },
-      'mouseEntered:': { types: ['void', ['id']], implementation: function (ev) { try { stripEntered(); } catch (e) { log('띠 올리기 오류: ' + e); } } },
-      'mouseExited:': { types: ['void', ['id']], implementation: function (ev) { try { stripExited(); } catch (e) {} } }
+      'mouseDown:': { types: ['void', ['id']], implementation: function (ev) { try { edge.click(); } catch (e) { log('띠 누르기 오류: ' + e); } } },
+      'mouseEntered:': { types: ['void', ['id']], implementation: function (ev) { try { edge.hoverIn(); } catch (e) { log('띠 올리기 오류: ' + e); } } },
+      'mouseExited:': { types: ['void', ['id']], implementation: function (ev) { try { edge.hoverOut(); } catch (e) {} } }
     }
   });
 
@@ -892,6 +921,29 @@ function run(argv) {
   } catch (e) { seg = null; log('제목 막대 토글을 못 붙임: ' + e); }
 
   panel.delegate = ctl;
+  var edge = makeEdge({
+    now: nowS, buttons: function () { return Number($.NSEvent.pressedMouseButtons) || 0; }, panelFrame: frameNow, screens: screensArr,
+    main: function () { return visArr($.NSScreen.mainScreen); }, dock: dockSide,
+    placeStrip: function (f) { makeStrip(); strip.setFrameDisplay($.NSMakeRect(f[0], f[1], f[2], f[3]), true); },
+    showStrip: function () { makeStrip(); strip.orderFrontRegardless; },
+    hideStrip: function () { if (strip) strip.orderOut($.nil); },
+    hidePanel: function () { panel.orderOut($.nil); },
+    showPanel: function (f) {
+      if (f) { panel.setFrameDisplay($.NSMakeRect(f[0], f[1], f[2], f[3]), false); log('펼칠 때 창 자리를 다시 맞춤 ' + f.join(',')); }
+      panel.level = $.NSFloatingWindowLevel;
+      panel.orderFrontRegardless;
+      fitMax();
+    },
+    paint: paintStrip, note: noteMove,
+    saveFrame: function () { if (saveTimer) { saveTimer.invalidate; saveTimer = null; } prefs.frame = frameNow(); savePrefs(); },
+    timer: function (s) {
+      stopHoverTimer();
+      hoverTimer = $.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(s, ctl, 'stripHover:', $.nil, false);
+      $.NSRunLoop.currentRunLoop.addTimerForMode(hoverTimer, $.NSRunLoopCommonModes);
+    },
+    cancelTimer: stopHoverTimer, tlog: tlog,
+    closing: function () { return core.S.closing; }, minimized: function () { return !!panel.miniaturized; }
+  }, { minWH: [W0, H_MIN], defWH: [W0, H0] });
   // 노란 단추 = 화면 옆 끝 띠로 접기(Dock 으로 내리지 않음 · 원님 DEC-20261210-287 1). 제목 막대 두 번 누르기 등 다른 길의 Dock 최소화는 그대로
   try {
     miniBtn = panel.standardWindowButton($.NSWindowMiniaturizeButton);

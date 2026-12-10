@@ -165,7 +165,7 @@ class Launching(unittest.TestCase):
     def launch(self, **kw):
         kw.setdefault("_list", lambda: [])
         kw.setdefault("_spawn", self.spawn_ok)
-        kw.setdefault("_show", lambda: self.shown.append(1))
+        kw.setdefault("_show_to", lambda target=None: self.shown.append(target))
         kw.setdefault("_lock", self.lock)
         kw.setdefault("platform", "darwin")
         kw.setdefault("env", {})
@@ -196,9 +196,44 @@ class Launching(unittest.TestCase):
 
     @support.posix_only("맥 창 띄우기의 잠금(fcntl)·osascript 까지 간다 · 윈도우 창은 아직 없다(2단계)")
     def test_already_up_from_the_command_brings_it_forward(self):
-        code, text = self.launch(auto=False, _list=lambda: [777])
-        self.assertEqual((code, self.spawned, self.shown), (0, [], [1]))
+        code, text = self.launch(auto=False, _list=lambda: [777], _words=lambda pid: None)
+        self.assertEqual((code, self.spawned, self.shown), (0, [], [None]), "폴더를 못 읽는 창이면 대상 없이(옛 동작)")
         self.assertIn("앞으로 꺼냈", text)
+
+    @support.posix_only("맥 창 띄우기의 잠금(fcntl)·osascript 까지 간다 · 윈도우 창은 아직 없다(2단계)")
+    def test_bring_to_front_reaches_only_the_window_of_this_folder(self):
+        """반증 2026-12-10: 「앞으로 꺼내기」가 대상 폴더 없이 나가 떠 있는 모든 창(PMCC 창 포함)의 접힌 띠가 함께 펴졌다.
+        이 폴더의 창이 떠 있으면 그 창만(창은 알림 글이 자기 폴더와 같을 때만 반응한다 · 옛 판 창도 같은 규칙)."""
+        other = os.path.join(self.tmp, "pmcc")
+        words = {801: self.words_of(JS, FEED, root=self.root), 802: self.words_of(JS, FEED, root=other)}
+        code, text = self.launch(auto=False, _list=lambda: [801, 802], _words=words.get)
+        self.assertEqual((code, self.spawned), (0, []))
+        self.assertEqual(self.shown, [self.root])
+        import unicodedata
+        self.shown[:] = []
+        nfd = {801: self.words_of(JS, FEED, root=unicodedata.normalize("NFD", self.root + "/")), 802: words[802]}
+        self.launch(auto=False, _list=lambda: [801, 802], _words=nfd.get)
+        self.assertEqual(self.shown, [unicodedata.normalize("NFD", self.root)], "분해형·끝 빗금이어도 같은 폴더 · 알림 글은 그 창의 글자 그대로")
+
+    @support.posix_only("맥 창 띄우기의 잠금(fcntl)·osascript 까지 간다 · 윈도우 창은 아직 없다(2단계)")
+    def test_old_style_show_hook_without_arguments_still_works(self):
+        """시험 고리 _show 는 인자 없이 부르는 옛 꼴 그대로(PMCC 저장소 시험 · chk_tab_close 가 쓴다) — 대상마다 한 번."""
+        calls = []
+        words = {801: self.words_of(JS, FEED, root=self.root)}
+        code, text = wl().launch(self.data, self.root, _list=lambda: [801], _words=words.get, _show=lambda: calls.append(1),
+                                 _lock=self.lock, platform="darwin", env={})
+        self.assertEqual((code, calls), (0, [1]))
+
+    @support.posix_only("맥 창 띄우기의 잠금(fcntl)·osascript 까지 간다 · 윈도우 창은 아직 없다(2단계)")
+    def test_bring_to_front_from_another_folder_still_reaches_the_open_windows(self):
+        """창은 사용자마다 하나라서, 이 폴더의 창이 없으면 떠 있는 창을 꺼낸다(옛 동작) — 창마다 제 폴더 글로 보내 그 창만 반응한다."""
+        a, b = os.path.join(self.tmp, "a"), os.path.join(self.tmp, "b")
+        words = {801: self.words_of(JS, FEED, root=a), 802: self.words_of(JS, FEED, root=b)}
+        self.launch(auto=False, _list=lambda: [801, 802], _words=words.get)
+        self.assertEqual(sorted(self.shown), sorted([a, b]))
+        self.shown[:] = []
+        self.launch(auto=False, _list=lambda: [801, 803], _words={801: words[801], 803: None}.get)
+        self.assertEqual(self.shown, [None], "폴더를 못 읽는 창이 섞이면 대상 없이(옛 동작)")
 
     def test_not_a_mac_says_one_line_and_does_not_fail(self):
         code, text = self.launch(platform="linux")
@@ -238,8 +273,8 @@ class Launching(unittest.TestCase):
         self.assertEqual(lines[0]["kind"], "window")
         self.assertIn(JS, lines[0]["argv"])
 
-    def words_of(self, js, tree, state="/s"):
-        return ["/usr/bin/osascript", "-l", "JavaScript", js, "--root", "/w", "--state", state, "--html",
+    def words_of(self, js, tree, state="/s", root="/w"):
+        return ["/usr/bin/osascript", "-l", "JavaScript", js, "--root", root, "--state", state, "--html",
                 os.path.join(os.path.dirname(js), "issue_window.html"), "--tree", tree, "--python", "/usr/bin/python3"]
 
     @support.posix_only("맥 창 띄우기의 잠금(fcntl)·osascript 까지 간다 · 윈도우 창은 아직 없다(2단계)")
@@ -685,6 +720,16 @@ class MoveCount(unittest.TestCase):
         self.assertEqual(len(wl().moves_by_day(self.state, days=5000, today="2026-12-10")), 731)
         self.assertEqual(len(wl().moves_by_day(self.state, days=-5, today="2026-12-10")), 1)
 
+    def test_days_or_state_without_count_says_so_and_opens_nothing(self):
+        """반증 2026-12-10: `window --days 3` 처럼 --count 없이 쓰면 말없이 창 띄우기로 갔다."""
+        dry = os.path.join(self.tmp, "dry2.jsonl")
+        for extra in (["--days", "3"], ["--state", self.state]):
+            p = subprocess.run([PY, CLI, "window"] + extra, capture_output=True, text=True, encoding="utf-8", cwd=self.tmp, timeout=30,
+                               env=base_env(self.data, ISSUE_TRACKER_WINDOW_DRY=dry, ISSUE_TRACKER_TEST_PLATFORM="darwin"))
+            self.assertEqual(p.returncode, 2, (extra, p.stdout, p.stderr))
+            self.assertIn("--count", p.stdout + p.stderr)
+        self.assertEqual(read_lines(dry), [], "창을 띄우지 않는다")
+
     def test_terminal_count_without_records_says_so(self):
         p = subprocess.run([PY, CLI, "window", "--count"], capture_output=True, text=True, encoding="utf-8",
                            cwd=self.tmp, timeout=30, env=base_env(self.data, ISSUE_TRACKER_TEST_PLATFORM="darwin"))
@@ -723,9 +768,10 @@ class WindowStripAndTile(unittest.TestCase):
             r"^\s*panel\.miniwindowTitle = '이슈 추적기';",                      # 최소화 칸 이름
             r"^\s*if \(tileImage\) panel\.miniwindowImage = tileImage;",         # 최소화 칸 그림
             r"^\s*if \(miniBtn && !miniBtn\.isNil\(\)\) \{ miniBtn\.target = ctl; miniBtn\.action = 'collapse:';",   # 노란 단추 = 띠
-            r"^\s*noteMove\('hide', 'strip'\);",                                # 띠로 접기도 치우기로 셈
-            r"^\s*prefs\.frame = frameNow\(\); savePrefs\(\);\s+// 접기 전",    # 접을 때 창 크기(띠 크기 아님)
-            r"^\s*if \(EDGE\.collapsed\) \{ try \{ expand\('command'\);",      # 앞으로 꺼내기가 띠를 폄
+            r"^\s*var edge = makeEdge\(\{",                                       # 띠 판단(makeEdge)에 진짜 창 다리를 꽂는다
+            r"^\s*try \{ if \(edge && edge\.show\(\)\)",                          # 앞으로 꺼내기가 띠를 폄
+            r"^\s*'collapse:': \{ types: \['void', \['id'\]\], implementation: function \(s\) \{ try \{ edge\.collapse\(",
+            r"^\s*if \(FOCUS\.pendingShow === 'command'\) dropKeyAfterCommand\(\);",   # Dock 에서 명령으로 꺼낸 창이 입력을 안 가져감
             r"^\s*\[0\.2, 1\.0\]\.forEach\(function \(s\) \{ rl\.addTimerForMode\(.*'giveBack:'",   # 앞 앱 돌려주기
         ]
         for pat in live:

@@ -21,6 +21,9 @@
   ps 를 못 돌리면 이 창의 번호 파일(<상태 폴더>/issue_window.pid)로만 본다.
   「떠 있나」와 띄우기는 사용자마다 하나인 잠금 파일(임시 폴더) 안에서 한다 — 두 세션을 거의 같이 열어도 하나만 뜬다.
 떠 있으면: 세션 시작(①)은 아무것도 안 한다(초점을 빼앗지 않게) · 명령(②③)은 앞으로 꺼낸다(PMCC 창과 같은 알림 이름).
+  ★앞으로 꺼내기 알림에는 대상 폴더를 싣는다(show_targets · 반증 2026-12-10: 대상 없이 나가 떠 있는 모든 창의 접힌 띠가 함께 펴졌다).
+  이 폴더(--root)의 창이 떠 있으면 그 창만 · 없으면 떠 있는 창마다 제 폴더 글로(창은 사용자마다 하나라 옛 동작 그대로 꺼낸다) ·
+  폴더를 못 읽는 창이 섞이면 대상 없이(옛 동작). 창은 알림 글이 자기 --root 와 같을 때만 반응한다(옛 판 창도 같은 규칙이라 판이 섞여도 됨).
 명령(②③)은 그 폴더의 「탭 끔」 표시를 지운다(reopen_here · 2026-12-03 ISS-2026-12-03-tracker-tab-hide · 원님 「해당 프로젝트에서 다시
   윈도우를 열면 탭에 다시 나타날수있는거 아니야?」). 사람이 그 폴더에서 다시 말을 걸면 입력 훅 신호로도 돌아오지만, 명령 글
   (/issue-tracker:window)은 입력 훅에서 기계 글(<command- 머리)로 걸러질 수 있어 이 길을 따로 둔다. 세션 시작(①)과 PMCC 켜는 대본(④ ·
@@ -300,11 +303,47 @@ def running_all(state, _list=None, _alive=None, _words=None):
 
 
 # ─── 띄우기 ──────────────────────────────────────────────────────
-def post_show():
-    """떠 있는 창에 「앞으로 나와라」(맥의 분산 알림 · 같은 사용자 안에서만 오간다 · 대상 폴더 없이 = 어느 창이든)."""
+def post_show(target=None):
+    """떠 있는 창에 「앞으로 나와라」(맥의 분산 알림 · 같은 사용자 안에서만 오간다). target = 대상 창의 --root 글(그 창만 반응) ·
+    None 이면 대상 없이(어느 창이든 · 폴더를 못 읽는 창이 섞였을 때의 옛 동작)."""
+    obj = "$(%s)" % json.dumps(target, ensure_ascii=False) if target else "$.nil"
     js = ("ObjC.import('Foundation');$.NSDistributedNotificationCenter.defaultCenter"
-          ".postNotificationNameObjectUserInfoDeliverImmediately(%s, $.nil, $.nil, true);" % json.dumps(SHOW_NOTE))
+          ".postNotificationNameObjectUserInfoDeliverImmediately(%s, %s, $.nil, true);" % (json.dumps(SHOW_NOTE), obj))
     subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", js], capture_output=True, timeout=10)
+
+
+def root_of(words):
+    """창 명령줄 낱말 → 그 창의 --root 글(창이 비교하는 글자 그대로 · 끝 빗금 뺌). 못 읽으면 None."""
+    if not words or not is_window(words=words):
+        return None
+    for i, w in enumerate(words[:-1]):
+        if w == "--root":
+            r = str(words[i + 1]).rstrip("/")
+            return r or "/"
+    return None
+
+
+def _same_folder(a, b):
+    import unicodedata
+    def norm(p):
+        p = unicodedata.normalize("NFC", str(p)).rstrip("/") or "/"
+        try:
+            return os.path.realpath(p)
+        except (OSError, ValueError):
+            return p
+    return norm(a) == norm(b)
+
+
+def show_targets(live, root, _words=None):
+    """→ 앞으로 꺼내기 알림에 실을 대상 글들(post_show 에 하나씩). 위 머리 설명 「앞으로 꺼내기」."""
+    words_of = _words or proc_words_of
+    roots = [root_of(words_of(pid)) for pid in live]
+    mine = sorted({r for r in roots if r and _same_folder(r, root)})
+    if mine:
+        return mine
+    if any(r is None for r in roots):
+        return [None]
+    return sorted(set(roots))
 
 
 def post_check_gone():
@@ -376,7 +415,7 @@ def reopen_here(data_dir, root):
 
 
 def launch(data_dir, root, auto=False, wait=10.0, env=None, platform=None, py=None, tree=None, state=None, _list=None,
-           _spawn=None, _show=None, _lock=None, _js=None, _words=None, _check=None):
+           _spawn=None, _show=None, _lock=None, _js=None, _words=None, _check=None, _show_to=None):
     """→ (종료 코드, 사람에게 보일 한 줄). auto=True 는 세션 시작(떠 있으면 아무것도 안 함) · False 는 명령(떠 있으면 앞으로).
     tree·state: 다른 자료 입구·상태 폴더(PMCC 켜는 대본용 · 둘 다 줘야 함). 그 상태 폴더의 권한은 건드리지 않는다."""
     env = os.environ if env is None else env
@@ -418,7 +457,13 @@ def launch(data_dir, root, auto=False, wait=10.0, env=None, platform=None, py=No
             if auto:
                 return 0, TEXT_UP
             try:
-                (_show or post_show)()
+                for target in show_targets(live, root, _words=_words):
+                    if _show_to is not None:      # 시험: 대상 글을 받는 길
+                        _show_to(target)
+                    elif _show is not None:       # 시험(옛 꼴 · 인자 없음 — PMCC 시험·chk_tab_close 가 쓴다 · 바꾸면 그쪽이 깨진다)
+                        _show()
+                    else:
+                        post_show(target)
             except (OSError, subprocess.SubprocessError):
                 return 0, TEXT_UP
             return 0, TEXT_FRONT
