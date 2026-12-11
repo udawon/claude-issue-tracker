@@ -51,6 +51,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 import unittest
 
@@ -298,6 +299,34 @@ SC.edge = function (a) {
   });
   return JSON.stringify({calls: calls, snaps: snaps, collapsed: e.E.collapsed, panel: panel});
 };
+// 명령으로 Dock 에서 꺼낸 창의 입력 자리 지키기(makeKeyGuard)를 가짜 시계·가짜 창으로 돌린다. 단계: [동작, 값]
+//   show(명령으로 꺼냄) · deminiaturized(Dock 에서 펴졌다는 알림) · key(맥이 입력 자리를 붙이고 알림) · keySilent(알림 없이 붙음) ·
+//   click(사람이 창을 눌러 입력 자리를 가짐) · pressing(마우스 단추) · mini(아직 Dock 에 있음) · sticky(내려놓아도 안 내려감) ·
+//   wait(초 · 그 사이 걸린 시계를 차례로 부름) · snap(지금 상태를 적음)
+SC.key_guard = function (a) {
+  var t = 0, timers = [], key = false, pressing = false, mini = false, sticky = false, drops = 0, logs = [];
+  var io = {
+    now: function () { return t; }, isKey: function () { return key; }, pressing: function () { return pressing; },
+    minimized: function () { return mini; },
+    drop: function () { drops++; if (!sticky) key = false; return key; },
+    later: function (s) { timers.push(t + s); timers.sort(function (x, y) { return x - y; }); },
+    tlog: function (m) { logs.push(m); }
+  };
+  var g = makeKeyGuard(io), snaps = [];
+  a.steps.forEach(function (s) {
+    var op = s[0], v = s[1];
+    if (op === 'wait') { var end = t + v; while (timers.length && timers[0] <= end + 1e-9) { t = timers.shift(); g.check('timer'); } t = end; }
+    else if (op === 'show') g.commandShow();
+    else if (op === 'deminiaturized') g.deminiaturized();
+    else if (op === 'key') { key = true; g.becameKey(false); }
+    else if (op === 'keySilent') key = true;
+    else if (op === 'click') { key = true; g.becameKey(true); }
+    else if (op === 'pressing') pressing = v; else if (op === 'mini') mini = v; else if (op === 'sticky') sticky = v;
+    else if (op === 'snap') snaps.push({t: Math.round(t * 100) / 100, key: key, drops: drops});
+  });
+  return JSON.stringify({key: key, drops: drops, snaps: snaps, logs: logs});
+};
+SC.key_consts = function () { return JSON.stringify({guard: KEY_GUARD_S, again: KEY_RECHECK_S, retry: KEY_RETRY_S, max: KEY_DROP_MAX}); };
 """
 
 
@@ -1374,6 +1403,77 @@ class FocusGiveBack(_JS):
         self.assertEqual(r, [True, True, False, False, False, False, False])
 
 
+class CommandShowKeyGuard(_JS):
+    """명령(앞으로 꺼내기)으로 Dock 에서 꺼낸 창이 글자 입력을 가져가던 결함(반증 2026-12-10 ③).
+    6aa2e34 는 Dock 에서 펴졌다는 알림 때 한 번만 보고, 그때 입력 자리가 없으면 그냥 지나갔다.
+    화면이 열린 상태의 진짜 창 시험(2026-12-11)에서 꺼낸 창이 입력 자리를 가진 채 남았다 — 맥이 그 알림 뒤에 입력 자리를 붙일 수 있다.
+    판단(makeKeyGuard)은 꺼낸 뒤 KEY_GUARD_S 동안 입력 자리가 붙을 때마다·정해 둔 차례마다 다시 보고 내려놓는다.
+    진짜 창 다리(창을 내렸다 다시 올림)는 EdgeStripLive 4번만 잰다."""
+
+    def run_guard(self, steps):
+        return self.js("key_guard", {"steps": steps})
+
+    def test_key_given_after_the_deminiaturize_note_is_dropped(self):
+        """6aa2e34 가 놓친 차례: 펴졌다는 알림 때는 입력 자리가 없고, 그 뒤에 맥이 붙인다."""
+        r = self.run_guard([["show"], ["mini", True], ["wait", 0.4], ["mini", False], ["deminiaturized"], ["wait", 0.1],
+                            ["key"], ["wait", 0.05], ["snap"], ["wait", 3]])
+        self.assertEqual(r["snaps"][0]["key"], False, r)
+        self.assertEqual((r["key"], r["drops"]), (False, 1), r)
+
+    def test_key_given_without_a_note_is_dropped_by_the_next_look(self):
+        c = self.js("key_consts")
+        r = self.run_guard([["show"], ["deminiaturized"], ["wait", 0.05], ["keySilent"], ["wait", max(c["again"])], ["snap"], ["wait", 3]])
+        self.assertEqual(r["snaps"][0]["key"], False, r)
+        self.assertEqual((r["key"], r["drops"]), (False, 1), r)
+
+    def test_key_already_there_at_the_note_is_dropped_at_once(self):
+        r = self.run_guard([["show"], ["keySilent"], ["wait", 0.05], ["deminiaturized"], ["snap"], ["wait", 3]])
+        self.assertEqual(r["snaps"][0], {"t": 0.05, "key": False, "drops": 1}, r)
+        self.assertTrue(any(l.startswith("dropped key after command deminiaturized ok") for l in r["logs"]), r["logs"])
+
+    def test_not_while_still_in_the_dock(self):
+        """Dock 에서 펴지는 중(아직 최소화)에는 창을 내렸다 올리지 않고 다음에 다시 본다."""
+        r = self.run_guard([["show"], ["mini", True], ["key"], ["wait", 0.5], ["snap"], ["mini", False], ["wait", 3]])
+        self.assertEqual(r["snaps"][0]["drops"], 0, r)
+        self.assertEqual((r["key"], r["drops"]), (False, 1), r)
+
+    def test_a_click_by_the_person_keeps_typing(self):
+        """사람이 창을 눌러 입력 자리를 가지면 지키기를 끝낸다(창 안 Esc · Enter 가 그때부터 창으로 간다)."""
+        r = self.run_guard([["show"], ["wait", 0.5], ["deminiaturized"], ["wait", 0.3], ["click"], ["wait", 3]])
+        self.assertEqual((r["key"], r["drops"]), (True, 0), r)
+
+    def test_after_the_guard_time_the_window_may_take_typing(self):
+        c = self.js("key_consts")
+        r = self.run_guard([["show"], ["deminiaturized"], ["wait", c["guard"] + 0.5], ["key"], ["wait", 3]])
+        self.assertEqual((r["key"], r["drops"]), (True, 0), r)
+
+    def test_no_command_no_guard(self):
+        """Dock 칸을 사람이 눌러 꺼낸 것 · 노란 단추로 접고 편 것 · 창을 누른 것은 지키지 않는다(명령으로 꺼낸 것만)."""
+        r = self.run_guard([["deminiaturized"], ["key"], ["wait", 3], ["keySilent"], ["wait", 3]])
+        self.assertEqual((r["key"], r["drops"]), (True, 0), r)
+
+    def test_not_while_a_mouse_button_is_held_then_after(self):
+        r = self.run_guard([["show"], ["deminiaturized"], ["pressing", True], ["keySilent"], ["wait", 0.7], ["snap"],
+                            ["pressing", False], ["wait", 3]])
+        self.assertEqual(r["snaps"][0]["drops"], 0, r)
+        self.assertEqual((r["key"], r["drops"]), (False, 1), r)
+
+    def test_a_key_that_will_not_go_is_tried_a_few_times_only(self):
+        c = self.js("key_consts")
+        r = self.run_guard([["show"], ["sticky", True], ["keySilent"], ["deminiaturized"], ["wait", 3]])
+        self.assertEqual(r["drops"], c["max"], r)
+        self.assertTrue(any("still-key" in l for l in r["logs"]), r["logs"])
+
+    def test_numbers_fit_the_live_check(self):
+        """진짜 창 시험 4번은 꺼내라는 알림 뒤 1.8초에 잰다 — 다시 보는 차례가 그 안에 다 들어가야 한다."""
+        c = self.js("key_consts")
+        self.assertTrue(0 < c["guard"] <= 2.5, c)
+        self.assertTrue(all(0 < s < c["guard"] for s in c["again"]), c)
+        self.assertLess(max(c["again"]), 1.8, c)
+        self.assertTrue(0 < c["retry"] < 1, c)
+        self.assertGreaterEqual(c["max"], 2, c)
+
+
 
 class EdgeStripFlow(_JS):
     """띠를 실제로 접고 펴는 흐름(반증 2026-12-10 K2 — 전에는 「줄이 글자 그대로 있나」만 봐서 펴기를 막아도 시험이 통과했다).
@@ -1503,6 +1603,16 @@ class EdgeStripLive(unittest.TestCase):
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
         cls.wait_for("ready", 20)
 
+    failed = False
+
+    def run(self, result=None):
+        """이 시험이 실패했는지 적어 둔다 — 실패하면 tearDownClass 가 기록을 지우지 않고 남긴다(2026-12-11: 기록이 지워져 실패 원인을 못 가렸다)."""
+        bad = len(result.failures) + len(result.errors) if result is not None else 0
+        out = super().run(result)
+        if result is not None and len(result.failures) + len(result.errors) > bad:
+            type(self).failed = True
+        return out
+
     @classmethod
     def tearDownClass(cls):
         if cls.p.poll() is None:
@@ -1511,7 +1621,29 @@ class EdgeStripLive(unittest.TestCase):
                 cls.p.wait(5)
             except subprocess.TimeoutExpired:
                 cls.p.kill()
-        shutil.rmtree(cls.tmp, ignore_errors=True)
+        if cls.failed or os.environ.get("ISSUE_TRACKER_KEEP_TMP") == "1":
+            cls.keep_log()
+        else:
+            shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    @classmethod
+    def keep_log(cls):
+        """시험 기록(test.log · state/issue_window.log)을 남기고 자리를 알린다. 상태 줄의 앞 앱 이름은 「시험 창」·「다른 앱」으로만 바꿔 둔다
+        (사용자가 쓰던 앱 이름을 기록에 남기지 않는다 · 다른 창의 내용은 처음부터 안 적힌다)."""
+        lines = []
+        for line in cls.text().splitlines():
+            if line.startswith("state "):
+                try:
+                    s = json.loads(line[6:])
+                    s["front"] = "시험 창" if s.get("frontPid") == cls.p.pid else "다른 앱"
+                    line = "state " + json.dumps(s, ensure_ascii=False)
+                except ValueError:
+                    line = "state (읽지 못함)"
+            lines.append(line)
+        with open(cls.out, "w", encoding="utf-8") as fh:
+            fh.write("".join(l + "\n" for l in lines))
+        support.keep(cls.tmp)
+        sys.stderr.write("\n[EdgeStripLive] 시험 기록을 남김: %s (test.log · state/issue_window.log)\n" % cls.tmp)
 
     @classmethod
     def text(cls):
@@ -1585,7 +1717,8 @@ class EdgeStripLive(unittest.TestCase):
         time.sleep(1.8)
         s = self.opened()
         self.assertFalse(s["mini"])
-        self.assertFalse(s["panelKey"], "명령으로 꺼낸 창이 글자 입력을 가져감")
+        keylog = [l for l in self.text().splitlines() if "key" in l and not l.startswith("state ")]
+        self.assertFalse(s["panelKey"], "명령으로 꺼낸 창이 글자 입력을 가져감 · 입력 자리 기록: %s" % keylog[-8:])
 
 
 if __name__ == "__main__":

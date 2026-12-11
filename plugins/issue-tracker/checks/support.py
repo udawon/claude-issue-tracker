@@ -41,6 +41,12 @@ def tmpdir(prefix, case=None):
     return d
 
 
+def keep(d):
+    """tmpdir() 로 만든 폴더 d 를 프로세스 끝에 지우지 않는다(실패한 진짜 창 시험의 기록을 볼 때 · chk_window_body.EdgeStripLive)."""
+    if d in _MADE:
+        _MADE.remove(d)
+
+
 @atexit.register
 def _sweep():
     if _keep():

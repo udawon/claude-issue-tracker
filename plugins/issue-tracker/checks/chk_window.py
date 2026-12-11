@@ -771,7 +771,12 @@ class WindowStripAndTile(unittest.TestCase):
             r"^\s*var edge = makeEdge\(\{",                                       # 띠 판단(makeEdge)에 진짜 창 다리를 꽂는다
             r"^\s*try \{ if \(edge && edge\.show\(\)\)",                          # 앞으로 꺼내기가 띠를 폄
             r"^\s*'collapse:': \{ types: \['void', \['id'\]\], implementation: function \(s\) \{ try \{ edge\.collapse\(",
-            r"^\s*if \(FOCUS\.pendingShow === 'command'\) dropKeyAfterCommand\(\);",   # Dock 에서 명령으로 꺼낸 창이 입력을 안 가져감
+            # Dock 에서 명령으로 꺼낸 창이 입력을 안 가져감(판단 makeKeyGuard · 진짜 창 다리는 EdgeStripLive 4번이 잰다)
+            r"^\s*var keyGuard = makeKeyGuard\(\{",
+            r"^\s*try \{ keyGuard\.commandShow\(\); \} catch",
+            r"^\s*if \(byCommand\) keyGuard\.deminiaturized\(\);",
+            r"^\s*'windowDidBecomeKey:': \{ types: \['void', \['id'\]\], implementation: function \(n\) \{ try \{ keyGuard\.becameKey\(",
+            r"^\s*'keyCheck:': \{ types: \['void', \['id'\]\], implementation: function \(t\) \{ try \{ keyGuard\.check\(",
             r"^\s*\[0\.2, 1\.0\]\.forEach\(function \(s\) \{ rl\.addTimerForMode\(.*'giveBack:'",   # 앞 앱 돌려주기
         ]
         for pat in live:

@@ -27,6 +27,8 @@
 //     실수로 펼쳐지지 않게: 마우스 단추를 누른 채(무엇을 끌고) 온 것 · 접은 직후 1초는 올려 두기로 안 펼침.
 //     접는 동안 창 크기·자리는 창 것 그대로 둔다(띠는 따로 띄운 창 · 띠 크기를 창 크기로 저장하지 않음).
 //     /issue-tracker:window 의 「앞으로 꺼내기」(알림 kr.pmcc.issue-window.show)는 접힌 띠도 편다.
+//     Dock 에 내려간 창을 이 명령으로 꺼내면 맥이 창에 글자 입력 자리를 붙이는데, 꺼낸 뒤 2초 동안 다시 보며 내려놓는다
+//     (판단 makeKeyGuard · 사람이 창을 눌러 가진 입력 자리는 그대로 · 2026-12-11 진짜 창 시험 화면 열린 상태에서 결함 확인)
 //   · 최소화 칸: 노란 단추가 아닌 길(제목 막대 두 번 누르기 등)로 Dock 에 내려가도 어두운 창 그림 대신 아이콘 C 그림
 //     (window/issue_window_icon.png)과 이름 「이슈 추적기」로 보인다(NSWindow 의 최소화 칸 그림·이름 · Dock 앱 아이콘은 그대로 없음)
 //   · 처음 뜰 때 초점: 원님이 쓰던 앱의 앞자리·글자 입력을 가져가지 않는다(2026-12-10 실측 결함 — 띄운 터미널이 앞이면 앞 앱이,
@@ -271,6 +273,10 @@ var COLLAPSE_QUIET_S = 1.0;               // 접은 직후 이만큼은 올려 �
 var STRIP_BLUE = '#0071E3';               // 답 기다림 띠 = 아이콘 C 바탕색(window/issue_window_icon.svg 첫 바탕과 같아야 함 · 시험이 맞대 봄)
 var MOVES_MAX = 65536;                    // 치우기 기록이 이보다 커지면 새 쪽 절반만 남긴다
 var GIVE_BACK_S = 3;                      // 처음 뜬 뒤 이 안에 앞 앱을 가져갔으면 돌려준다(그 뒤는 원님이 창을 누른 것)
+var KEY_GUARD_S = 2.0;                    // 명령으로 Dock 에서 꺼낸(또는 펴진) 뒤 이 안에 창이 입력 자리를 가지면 내려놓는다(사람이 눌러 가진 것은 빼고)
+var KEY_RECHECK_S = [0.1, 0.3, 0.6, 1.0, 1.4];   // 그 사이 입력 자리를 다시 보는 차례(맥이 알림 없이 붙이는 경우의 받침)
+var KEY_RETRY_S = 0.3;                    // 마우스 단추를 누르는 중이거나 아직 Dock 에 있으면 이만큼 뒤에 다시 본다
+var KEY_DROP_MAX = 3;                     // 내려놓아도 다시 붙으면 이만큼만 해 본다(창이 깜빡이며 끝없이 돌지 않게)
 var MOVE_HOW = { hide: ['strip', 'dock'], show: ['hover', 'click', 'dock', 'command'] };
 
 //   panel [x,y,w,h] 창 바깥 틀 · screens [[x,y,w,h]…] 보이는 영역들 · main 처음 화면 · avoid 'left'|'right'|그 밖(Dock 이 붙은 옆)
@@ -395,6 +401,41 @@ function trimMoves(text, max) {
 //   처음 뜬 뒤 elapsedS 초 · 뜨기 전 앞 앱 번호 prevPid · 이 창 번호 myPid → 앞 앱을 돌려줘도 되나
 function giveBackOk(elapsedS, prevPid, myPid) {
   return elapsedS >= 0 && elapsedS <= GIVE_BACK_S && prevPid > 0 && prevPid !== myPid;
+}
+// 명령(앞으로 꺼내기)으로 Dock 에서 꺼낸 창의 입력 자리(반증 2026-12-10 ③ · 진짜 창 시험 2026-12-11 화면 열린 상태 실패).
+//   예전에는 Dock 에서 펴졌다는 알림 때 한 번만 보고, 그때 입력 자리가 없으면 그냥 지나갔다 — 맥이 그 알림 뒤에 입력 자리를 붙이면 못 막았다.
+//   그래서 꺼낸 뒤 KEY_GUARD_S 동안 ① 입력 자리가 붙었다는 알림마다(다음 차례에) ② KEY_RECHECK_S 차례마다 다시 보고 내려놓는다.
+//   사람이 창을 눌러 입력 자리를 가진 것이면 지키기를 끝낸다(창 안 Esc · Enter 가 그때부터 창으로 간다).
+//   io: now() · isKey() · pressing()(마우스 단추를 누르는 중) · minimized()(아직 Dock) · drop()(내려놓기 → 그 뒤에도 가졌나) ·
+//       later(s)(s 초 뒤 check('timer') 를 부를 시계) · tlog
+function makeKeyGuard(io) {
+  var G = { since: -1, dropped: 0 };
+  function on() { return G.since >= 0 && io.now() - G.since <= KEY_GUARD_S; }
+  function arm() { G.since = io.now(); KEY_RECHECK_S.forEach(function (s) { io.later(s); }); }
+  function commandShow() { G.dropped = 0; arm(); }
+  function deminiaturized() {              // 다 펴진 뒤부터 다시 잰다(펴지는 데 걸리는 시간은 맥 설정마다 다르다)
+    if (G.since < 0) return false;
+    arm();
+    return check('deminiaturized');
+  }
+  function check(why) {
+    if (!on() || !io.isKey()) return false;
+    if (io.pressing() || io.minimized()) { io.later(KEY_RETRY_S); return false; }
+    if (G.dropped >= KEY_DROP_MAX) return false;
+    G.dropped++;
+    var still = io.drop();
+    io.tlog('dropped key after command ' + why + ' ' + (still ? 'still-key' : 'ok'));
+    if (still && G.dropped >= KEY_DROP_MAX) io.tlog('key guard gave up');
+    return true;
+  }
+  function becameKey(byClick) {
+    if (!on()) return false;
+    if (byClick) { G.since = -1; io.tlog('key by click'); return false; }
+    io.tlog('became key after command');
+    io.later(0);                           // 입력 자리 알림 안에서 창을 내리지 않고 다음 차례에
+    return true;
+  }
+  return { G: G, on: on, commandShow: commandShow, deminiaturized: deminiaturized, check: check, becameKey: becameKey };
 }
 // ⟦창 판단 끝⟧
 
@@ -740,13 +781,14 @@ function run(argv) {
     try { fitMax(); } catch (e) {}
     if (edge) edge.screens();
   }
-  // Dock 에서 명령(앞으로 꺼내기)으로 꺼낸 창은 글자 입력을 받는 상태가 된다(반증 2026-12-10 ③) — 띠 펴기처럼 입력을 쓰던 앱에 둔다.
-  // 창을 한 번 내렸다 다시 올리면 입력 자리를 내놓는다(눌러야 입력 받기 · becomesKeyOnlyIfNeeded). 원님이 창을 누르면 그때 받는다
-  function dropKeyAfterCommand() {
-    if (!panel.isKeyWindow) return;
-    panel.orderOut($.nil);
-    panel.orderFrontRegardless;
-    tlog('dropped key after command ' + (panel.isKeyWindow ? 'still-key' : 'ok'));
+  // Dock 에서 명령(앞으로 꺼내기)으로 꺼낸 창은 글자 입력을 받는 상태가 된다(반증 2026-12-10 ③) — 판단은 ⟦창 판단⟧ 의 makeKeyGuard,
+  // 여기서는 맥 창 다리만(아래 keyGuard). 지금 처리 중인 사건이 이 창을 누른 것인가 — 원님이 눌러 입력 자리를 가진 경우는 지키기를 끝낸다
+  function clickedPanel() {
+    var ev = app.currentEvent;
+    if (!ev || ev.isNil()) return false;
+    var t = Number(ev.type);
+    if (t !== 1 && t !== 3 && t !== 25) return false;      // 왼쪽 · 오른쪽 · 그 밖 단추 누름
+    return Number(ev.windowNumber) === Number(panel.windowNumber) && $.NSProcessInfo.processInfo.systemUptime - Number(ev.timestamp) < 1;
   }
 
   // ── 치우기 기록 ── 시각·종류·방식 한 줄 · 파일 600 · 64KB 넘으면 새 쪽 절반(판단은 moveLine · trimMoves)
@@ -836,7 +878,11 @@ function run(argv) {
       'showMe:': { types: ['void', ['id']], implementation: function (n) {
         var obj = n.object; if (!obj.isNil() && ObjC.unwrap(obj) !== ROOT) return;
         try { if (edge && edge.show()) { tlog('show'); return; } } catch (e) { log('띠 펴기 오류: ' + e); }   // 접혀 있으면 펴는 것이 곧 앞으로 꺼내기
-        if (panel.miniaturized) { FOCUS.pendingShow = 'command'; panel.deminiaturize($.nil); }
+        if (panel.miniaturized) {
+          FOCUS.pendingShow = 'command';
+          try { keyGuard.commandShow(); } catch (e) { log('입력 자리 지키기 오류: ' + e); }
+          panel.deminiaturize($.nil);
+        }
         panel.orderFrontRegardless; tlog('show'); } },
       'quit:': { types: ['void', ['id']], implementation: function (t) { closeWindow(); } },
       // ── 가장자리 띠 · 최소화 칸 · 첫 실행 초점 ──
@@ -847,8 +893,13 @@ function run(argv) {
       'windowDidMiniaturize:': { types: ['void', ['id']], implementation: function (n) { noteMove('hide', 'dock'); tlog('miniaturized'); } },
       'windowDidDeminiaturize:': { types: ['void', ['id']], implementation: function (n) {
         noteMove('show', FOCUS.pendingShow || 'dock');
-        if (FOCUS.pendingShow === 'command') dropKeyAfterCommand();
-        FOCUS.pendingShow = ''; tlog('deminiaturized'); } },
+        var byCommand = FOCUS.pendingShow === 'command';
+        FOCUS.pendingShow = ''; tlog('deminiaturized key=' + !!panel.isKeyWindow);
+        try {
+          if (byCommand) keyGuard.deminiaturized();
+        } catch (e) { log('입력 자리 내려놓기 오류: ' + e); } } },
+      'windowDidBecomeKey:': { types: ['void', ['id']], implementation: function (n) { try { keyGuard.becameKey(clickedPanel()); } catch (e) { log('입력 자리 확인 오류: ' + e); } } },
+      'keyCheck:': { types: ['void', ['id']], implementation: function (t) { try { keyGuard.check('timer'); } catch (e) { log('입력 자리 내려놓기 오류: ' + e); } } },
       'becameActive:': { types: ['void', ['id']], implementation: function (n) {
         $.NSRunLoop.currentRunLoop.addTimerForMode($.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(0.05, ctl, 'giveBack:', $.nil, false), $.NSRunLoopCommonModes); } },
       'giveBack:': { types: ['void', ['id']], implementation: function (t) { try { giveBackFront('start'); } catch (e) { log('앞 앱 돌려주기 오류: ' + e); } } },
@@ -944,6 +995,18 @@ function run(argv) {
     cancelTimer: stopHoverTimer, tlog: tlog,
     closing: function () { return core.S.closing; }, minimized: function () { return !!panel.miniaturized; }
   }, { minWH: [W0, H_MIN], defWH: [W0, H0] });
+  // 명령으로 Dock 에서 꺼낸 창의 입력 자리 — 판단은 ⟦창 판단⟧ 의 makeKeyGuard. 창을 한 번 내렸다 다시 올리면 입력 자리를 내놓는다
+  // (becomesKeyOnlyIfNeeded 라 다시 올려도 안 가져감 · 원님이 창을 누르면 그때 받는다)
+  var keyGuard = makeKeyGuard({
+    now: nowS, isKey: function () { return !!panel.isKeyWindow; },
+    pressing: function () { return (Number($.NSEvent.pressedMouseButtons) || 0) !== 0; },
+    minimized: function () { return !!panel.miniaturized; },
+    drop: function () { panel.orderOut($.nil); panel.orderFrontRegardless; return !!panel.isKeyWindow; },
+    later: function (s) {
+      $.NSRunLoop.currentRunLoop.addTimerForMode($.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(s, ctl, 'keyCheck:', $.nil, false), $.NSRunLoopCommonModes);
+    },
+    tlog: tlog
+  });
   // 노란 단추 = 화면 옆 끝 띠로 접기(Dock 으로 내리지 않음 · 원님 DEC-20261210-287 1). 제목 막대 두 번 누르기 등 다른 길의 Dock 최소화는 그대로
   try {
     miniBtn = panel.standardWindowButton($.NSWindowMiniaturizeButton);
