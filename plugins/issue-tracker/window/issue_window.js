@@ -35,7 +35,7 @@
 //     (판단 makeKeyGuard · 사람이 창을 눌러 가진 입력 자리는 그대로 · 2026-12-11 진짜 창 시험 화면 열린 상태에서 결함 확인)
 //   · 메뉴 막대 「이슈」(2026-12-14 사용자 결정 「나」 — 노란 단추는 띠로 접고 메뉴 막대에도 「이슈」를 늘 둔다): 누르면 접혀 있거나 숨어 있으면
 //     펴서 앞으로(앞으로 꺼내기와 같은 길 · 입력 자리 안 가져감) · 펴져 있으면 띠로 접기. 0.11.2 부터 글자 대신 아이콘 C 「떠 있는 창」을 흑백
-//     템플릿으로 다시 그린 그림(⟦메뉴 막대 그림⟧ · 코드로 그림) · 답 기다림이면 아이콘이 파랑(가안 · 띠 파랑 · 색 그림)이 되고 옆에 수 N(자료 입구가 센
+//     템플릿으로 다시 그린 그림(⟦메뉴 막대 그림⟧ · 코드로 그림) · 답 기다림이면 아이콘이 파랑(가안 · 띠 파랑 · 색 그림 · 0.11.3 부터 흰 테두리 1pt)이 되고 옆에 수 N(자료 입구가 센
 //     meta.glow.waits · 창은 세지 않는다 · 수 없는 옛 자료면 파란 점 달린 아이콘) · 읽어 주기 이름·풍선 글 「이슈 추적기」(답 기다림이면 「이슈 추적기 · 답 기다림 N건」). 창이 여럿이어도 한 맥에 하나(창끼리 분산 알림으로 「여기 있음」 · 가장 작은 창 번호가 둠 · 누르면 모든
 //     창이 함께 펴지고 접힘). 끄기 ISSUE_TRACKER_MENUBAR=0. 치우기 기록 방식 menubar
 //   · 최소화 칸: 노란 단추가 아닌 길(제목 막대 두 번 누르기 등)로 Dock 에 내려가도 어두운 창 그림 대신 아이콘 C 그림
@@ -291,7 +291,8 @@ var MOVE_HOW = { hide: ['strip', 'dock', 'menubar'], show: ['hover', 'click', 'd
 // 메뉴 막대 「이슈」(2026-12-14 사용자 결정 「나」): 창마다 MENU_HERE_S 초마다 「여기 있음」을 알리고, MENU_TTL_S 안에 들은 창 번호와 제 번호
 // 가운데 가장 작은 번호의 창만 「이슈」를 둔다(한 맥에 하나) · 처음 뜬 창은 MENU_SETTLE_S 초 다른 창의 답을 듣고 정한다
 var MENU_HERE_S = 5, MENU_TTL_S = 16, MENU_SETTLE_S = 1.0;
-var MENU_ICON_PT = 18;                     // 메뉴 막대 아이콘 크기(pt · 메뉴 막대 높이 22~24pt 안 · 1배·2배 화소 두 벌로 그림)
+var MENU_ICON_PT = 18;
+var MENU_HALO = [[-1, 0], [1, 0], [0, -1], [0, 1], [-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]];   // 답 기다림 파란 그림의 흰 테두리 1pt(흰 모양을 밀어 까는 여덟 방향)                     // 메뉴 막대 아이콘 크기(pt · 메뉴 막대 높이 22~24pt 안 · 1배·2배 화소 두 벌로 그림)
 // 띠 둘레 줄(바깥부터 [두께 pt, 색]) — 바깥 어두운 줄은 밝은 바탕에서, 안쪽 흰 줄은 어둡거나 파란 바탕에서 띠 테두리를 보이게 한다.
 // 어떤 바탕이든 둘 중 하나는 바탕과 3:1 이상(시험 EdgeStripRings 가 바탕 전부를 훑는다). 가운데는 비워 채움색(파랑·회색)이 그대로 보인다
 var STRIP_RINGS = [[1, '#1D1D1F'], [2, '#FFFFFF']];
@@ -587,27 +588,50 @@ function stripRingImage(w, h) {
 // 이 덩어리를 잘라 화면 없이 그려 픽셀을 읽는다. 그리기 차례는 ⟦창 판단⟧ 의 menuIconOps. 파일이 아니라 코드로 그린다 — 판이 오르면 설치 폴더가
 // 바뀌고 옛 폴더가 지워져도(떠 있는 창은 옛 판 그대로 남음) 그림을 잃지 않게. 1배·2배 화소 두 벌을 직접 그려 어느 화면에서도 번지지 않게 한다.
 // 평소(blue 아님)는 템플릿 그림 — 밝은·어두운 메뉴 막대와 눌림 색은 맥이 맞춘다(그림의 투명도만 쓴다). 답 기다림(blue)은 같은 모양을 띠 파랑
-// (STRIP_BLUE #0071E3)으로 칠한 색 그림(템플릿 아님 · 맥이 칠하지 않고 그대로 그림 · 밝은 막대 대비 4.13 · 어두운 막대 3.42 · 눌린 모양은 맥이 안 맞춤)
+// (STRIP_BLUE #0071E3)으로 칠한 색 그림(템플릿 아님 · 맥이 칠하지 않고 그대로 그림 · 눌린 모양은 맥이 안 맞춤)이고, 그 둘레에 흰 테두리 1pt 를 두른다
+// (0.11.3 · 사용자 결정 「4번으로 할게」): 반투명 메뉴 막대가 남색·파란 바탕화면을 비치면 파랑만으로는 막대와 대비 1.18:1 로 묻혔다(2026-12-14 실측).
+// 흰 모양을 MENU_HALO 여덟 방향으로 1pt 밀어 깔고 그 위에 파란 모양을 얹는다 — 모양마다 따로 그린 한 벌(빈칸은 그 벌 안에서만 뚫림)을 겹친다
 function menuIconImage(dot, blue) {
   var P = MENU_ICON_PT, img = $.NSImage.alloc.initWithSize($.NSMakeSize(P, P));
-  [1, 2].forEach(function (scale) {
-    var rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(
+  function newRep(scale) {
+    var r = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(
       null, P * scale, P * scale, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0);
-    rep.size = $.NSMakeSize(P, P);                                 // 그리는 좌표는 pt · 화소는 배율만큼
+    r.size = $.NSMakeSize(P, P);                                   // 그리는 좌표는 pt · 화소는 배율만큼
+    return r;
+  }
+  function layer(scale, ink) {                                     // 모양 한 벌을 한 색으로
+    var r = newRep(scale);
     $.NSGraphicsContext.saveGraphicsState;
-    var ctx = $.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep);
+    var ctx = $.NSGraphicsContext.graphicsContextWithBitmapImageRep(r);
     $.NSGraphicsContext.setCurrentContext(ctx);
-    var ink = blue ? $.NSColor.colorWithSRGBRedGreenBlueAlpha(parseInt(STRIP_BLUE.slice(1, 3), 16) / 255, parseInt(STRIP_BLUE.slice(3, 5), 16) / 255,
-                                                               parseInt(STRIP_BLUE.slice(5, 7), 16) / 255, 1) : $.NSColor.blackColor;
     menuIconOps(dot).forEach(function (op) {
-      var r = $.NSMakeRect(op[2][0], op[2][1], op[2][2], op[2][3]);
-      var path = op[1] === 'oval' ? $.NSBezierPath.bezierPathWithOvalInRect(r) : $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius(r, op[3], op[3]);
+      var rc = $.NSMakeRect(op[2][0], op[2][1], op[2][2], op[2][3]);
+      var path = op[1] === 'oval' ? $.NSBezierPath.bezierPathWithOvalInRect(rc) : $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius(rc, op[3], op[3]);
       ctx.compositingOperation = op[0] === 'clear' ? $.NSCompositingOperationClear : $.NSCompositingOperationSourceOver;
       ink.set;
       path.fill;
     });
     ctx.compositingOperation = $.NSCompositingOperationSourceOver;
     $.NSGraphicsContext.restoreGraphicsState;
+    return r;
+  }
+  function put(src, x, y) {                                        // 겹쳐 그리기(NSImageRep.drawInRect: 는 덮어쓰기라 쓰지 않는다)
+    src.drawInRectFromRectOperationFractionRespectFlippedHints($.NSMakeRect(x, y, P, P), $.NSZeroRect, $.NSCompositingOperationSourceOver, 1, true, $.nil);
+  }
+  var blueInk = $.NSColor.colorWithSRGBRedGreenBlueAlpha(parseInt(STRIP_BLUE.slice(1, 3), 16) / 255, parseInt(STRIP_BLUE.slice(3, 5), 16) / 255,
+                                                         parseInt(STRIP_BLUE.slice(5, 7), 16) / 255, 1);
+  [1, 2].forEach(function (scale) {
+    var rep;
+    if (!blue) rep = layer(scale, $.NSColor.blackColor);
+    else {
+      var halo = layer(scale, $.NSColor.whiteColor), glyph = layer(scale, blueInk);
+      rep = newRep(scale);
+      $.NSGraphicsContext.saveGraphicsState;
+      $.NSGraphicsContext.setCurrentContext($.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep));
+      MENU_HALO.forEach(function (o) { put(halo, o[0], o[1]); });   // 흰 테두리 먼저
+      put(glyph, 0, 0);                                             // 그 위에 파란 모양
+      $.NSGraphicsContext.restoreGraphicsState;
+    }
     img.addRepresentation(rep);
   });
   img.template = !blue;

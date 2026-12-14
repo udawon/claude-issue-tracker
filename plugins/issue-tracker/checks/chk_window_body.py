@@ -43,6 +43,7 @@
                        누르면 펴기·접기 · 한 맥에 하나(가장 작은 창 번호) · 알림 글 읽기
   MenuIconDrawing      메뉴 막대 아이콘을 실제 맥 그리기로 그려 픽셀을 읽는다(템플릿 · 1배·2배 화소 · 아이콘 C 모양 · 창·메뉴 막대 항목 안 만듦) ·
                        답 기다림 그림은 같은 모양의 파란 색 그림(템플릿 아님 · 가안 · 사용자 결정 「가 안으로 가자」)
+                       · 그 둘레 흰 테두리 1pt(0.11.3 · 사용자 결정 「4번으로 할게」 · 평소 그림에는 없음)
   EdgeStripOpening*    누르면 늘 펼침 · 올려 두기는 마우스 단추를 누른 채(끌고 온 것)면 안 펼침 · 접은 직후 잠깐은 안 펼침
   EdgeStripWaitColor*  답 기다림(meta.glow 의 w)이 하나라도 있으면 파랑(아이콘 C 바탕색 그대로) · 없거나 깨지면 회색
   MoveLog*             치우기·다시 부르기 한 줄에는 시각·종류·방식만 · Dock 최소화와 띠로 접기는 같은 「치우기」 · 64KB 넘으면 새 쪽 절반
@@ -1641,23 +1642,37 @@ class MenuIconDrawing(unittest.TestCase):
 
     def test_waiting_icon_is_a_blue_colour_picture_not_a_template(self):
         """가안: 답 기다림 그림은 템플릿이 아니다(맥이 칠하지 않고 색 그대로) · 같은 모양을 #0071E3 로 칠함 · 1배·2배 두 벌 · 평소 그림은 템플릿 흑백."""
-        pts = [[8, 2.5], [3.5, 10.8], [16, 10], [15, 3]]
+        pts = [[8, 2.5], [16, 10], [15, 3]]
         for d in (False, True):
             g = self.sample(d, pts, blue=True)
             self.assertFalse(g["template"], "파란 그림이 템플릿이면 맥이 흑백으로 칠해 버린다")
             self.assertEqual(sorted(g["pixels"]), [18, 36])
             for scale in g["alpha"]:
-                head_a, inside_a, plate_a = g["alpha"][scale][:3]
+                head_a, plate_a = g["alpha"][scale][:2]
                 self.assertGreater(head_a, 0.9)
-                self.assertLess(inside_a, 0.1, "모양은 흑백 그림과 같다(창 안 빈칸)")
                 self.assertGreater(plate_a, 0.9)
-                for px in (g["rgb"][scale][0], g["rgb"][scale][2]):
+                for px in g["rgb"][scale][:2]:
                     self.assertTrue(all(abs(a - b) <= 3 for a, b in zip(px, (0x00, 0x71, 0xE3))), (d, scale, px))
             if d:
-                self.assertGreater(g["alpha"]["2"][3], 0.9, "점 아이콘도 파랑")
+                self.assertGreater(g["alpha"]["2"][2], 0.9, "점 아이콘도 파랑")
+                self.assertTrue(all(abs(a - b) <= 3 for a, b in zip(g["rgb"]["2"][2], (0x00, 0x71, 0xE3))), g["rgb"]["2"][2])
+            self.assertTrue(self.sample(d, pts, blue=False)["template"])
+
+    def test_waiting_icon_has_a_white_border(self):
+        """0.11.3(사용자 결정 「4번으로 할게」): 파란 그림 둘레에 흰 테두리 1pt — 반투명 메뉴 막대가 남색·파란 바탕화면을 비치면 파랑만으로는
+        막대와 대비 1.18:1 로 묻혔다(2026-12-14 원님 화면 실측). 그림 바로 바깥 화소가 흰색 · 평소(흑백) 그림에는 테두리가 없다 · 점 아이콘도 같다.
+        흰색을 파랑 위에 덮으면(순서 뒤집힘) 그림 안쪽이 하얘진다 — 위 시험이 안쪽 파랑을 지킨다."""
+        # 점(pt · 위에서 잼): 창 왼쪽 바로 바깥 · 창 위 바로 바깥 · 창과 판 사이 틈 · 판 아래 바로 바깥(판 끝 17)
+        pts = [[0.5, 8], [8, 0.5], [14.5, 10], [10, 17.5]]
+        for d in (False, True):
+            g = self.sample(d, pts, blue=True)
             plain = self.sample(d, pts, blue=False)
-            self.assertTrue(plain["template"])
-            self.assertEqual(plain["alpha"], g["alpha"], "파랑과 흑백은 모양(투명도)이 같다")
+            for scale in g["alpha"]:
+                for i, (a, px) in enumerate(zip(g["alpha"][scale], g["rgb"][scale])):
+                    self.assertGreater(a, 0.9, ("테두리 화소가 비었음", d, scale, pts[i], a))
+                    self.assertTrue(all(v >= 245 for v in px), ("테두리 화소가 흰색이 아님", d, scale, pts[i], px))
+                for i, a in enumerate(plain["alpha"][scale]):
+                    self.assertLess(a, 0.1, ("평소 그림에 테두리가 생김", d, scale, pts[i], a))
 
     def test_pixels_look_like_the_floating_window(self):
         # 점(pt · 위에서 잼): 창 머리 띠 · 창 안 빈칸(줄 사이) · 밀린 판(오른쪽 아래 L) · 창과 판 사이 틈 · 점 자리
