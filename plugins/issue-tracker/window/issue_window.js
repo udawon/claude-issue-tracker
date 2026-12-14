@@ -483,19 +483,23 @@ function menuLook(n, waiting) {
 //   (window/issue_window_icon.svg)을 흑백 템플릿으로 다시 그린 것: 한 칸 밀린 판(떠 있음) · 창과 판 사이 틈 · 머리 띠가 두꺼운 창 · 창 안 3단 나무(점 + 막대).
 //   파랑 바탕은 뺀다(메뉴 막대 그림에는 바탕이 없다 · 색은 맥이 메뉴 막대에 맞춰 칠한다). 점 달린 그림은 같은 차례 뒤에 오른쪽 위 점(둘레 틈 + 점)만 더한다.
 //   경계는 정수 pt(1배 화면에서도 틈·판이 번지지 않게) · 창 테두리 1.5pt(2배 화면 3화소)
+//   메뉴 막대 아이콘의 창(머리 띠 있는 네모) 자리 [x, y, 폭, 높이, 모서리 반지름](pt · 맥 좌표) — menuIconOps 와 답 기다림 그림의 흰 창 안쪽이
+//   함께 쓴다(자리를 한 곳에서만 정한다)
+function menuIconWindow() { return [1, MENU_ICON_PT - 1 - 13, 13, 13, 3]; }
 function menuIconOps(dot) {
-  var P = MENU_ICON_PT;
+  var P = MENU_ICON_PT, W = menuIconWindow();
   function R(x, yd, w, h) { return [x, P - yd - h, w, h]; }     // 위에서 잰 y(yd)로 적고 맥 좌표로 바꾼다
   var o = [
     ['fill', 'rrect', R(3, 4, 14, 13), 2.5],                     // 한 칸 밀린 판 = 떠 있음
     ['clear', 'rrect', R(0, 0, 15, 15), 3.5],                    // 창 둘레 1pt 틈
-    ['fill', 'rrect', R(1, 1, 13, 13), 3],                       // 창
+    ['fill', 'rrect', W.slice(0, 4), W[4]],                      // 창(menuIconWindow · 위에서 잰 1~14)
     ['clear', 'rrect', R(2.5, 4, 10, 8.5), 1.5],                 // 창 안(머리 띠 1~4 아래)
     ['fill', 'oval', R(3.1, 5, 1.8, 1.8), 0], ['fill', 'rrect', R(5.5, 5.25, 5.8, 1.3), 0.65],
     ['fill', 'oval', R(4.7, 7.35, 1.8, 1.8), 0], ['fill', 'rrect', R(7.1, 7.6, 4.2, 1.3), 0.65],
     ['fill', 'oval', R(6.3, 9.7, 1.8, 1.8), 0], ['fill', 'rrect', R(8.7, 9.95, 2.6, 1.3), 0.65]
   ];
-  if (dot) o.push(['clear', 'oval', R(11, -1, 8, 8), 0], ['fill', 'oval', R(12.5, 0.5, 5, 5), 0]);
+  // 점: 둘레 틈 + 점 · 답 기다림 그림의 흰 테두리 1pt 까지 18pt 틀 안에 들게 오른쪽 위에서 1pt 띄운다(0.11.3 첫 판은 0.5pt 잘림)
+  if (dot) o.push(['clear', 'oval', R(10.5, -0.5, 8, 8), 0], ['fill', 'oval', R(12, 1, 5, 5), 0]);
   return o;
 }
 //   메뉴 막대 「이슈」를 눌렀을 때 — 창이 띠로 접혀 있거나 · Dock 에 있거나 · 숨어 있으면 'show'(펴서 앞으로) · 펴져 보이면 'fold'(띠로 접기)
@@ -590,7 +594,9 @@ function stripRingImage(w, h) {
 // 평소(blue 아님)는 템플릿 그림 — 밝은·어두운 메뉴 막대와 눌림 색은 맥이 맞춘다(그림의 투명도만 쓴다). 답 기다림(blue)은 같은 모양을 띠 파랑
 // (STRIP_BLUE #0071E3)으로 칠한 색 그림(템플릿 아님 · 맥이 칠하지 않고 그대로 그림 · 눌린 모양은 맥이 안 맞춤)이고, 그 둘레에 흰 테두리 1pt 를 두른다
 // (0.11.3 · 사용자 결정 「4번으로 할게」): 반투명 메뉴 막대가 남색·파란 바탕화면을 비치면 파랑만으로는 막대와 대비 1.18:1 로 묻혔다(2026-12-14 실측).
-// 흰 모양을 MENU_HALO 여덟 방향으로 1pt 밀어 깔고 그 위에 파란 모양을 얹는다 — 모양마다 따로 그린 한 벌(빈칸은 그 벌 안에서만 뚫림)을 겹친다
+// 흰 모양을 MENU_HALO 여덟 방향으로 1pt 밀어 깔고 그 위에 파란 모양을 얹는다 — 모양마다 따로 그린 한 벌(빈칸은 그 벌 안에서만 뚫림)을 겹친다.
+// 그 사이에 창(menuIconWindow) 안쪽을 흰색으로 채운다 — 창 안 빈칸은 테두리 1pt 로 다 덮이지 않아 둘째·셋째 줄 점 사이로 막대가 비쳤다
+// (어두운 막대에서 검은 쐐기 · 0.11.3 첫 판). Dock 그림 C 처럼 흰 창 안에 파란 나무가 된다
 function menuIconImage(dot, blue) {
   var P = MENU_ICON_PT, img = $.NSImage.alloc.initWithSize($.NSMakeSize(P, P));
   function newRep(scale) {
@@ -629,6 +635,9 @@ function menuIconImage(dot, blue) {
       $.NSGraphicsContext.saveGraphicsState;
       $.NSGraphicsContext.setCurrentContext($.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep));
       MENU_HALO.forEach(function (o) { put(halo, o[0], o[1]); });   // 흰 테두리 먼저
+      var W = menuIconWindow();                                     // 창 안쪽을 흰색으로(빈틈 없이)
+      $.NSColor.whiteColor.set;
+      $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius($.NSMakeRect(W[0], W[1], W[2], W[3]), W[4], W[4]).fill;
       put(glyph, 0, 0);                                             // 그 위에 파란 모양
       $.NSGraphicsContext.restoreGraphicsState;
     }

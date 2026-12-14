@@ -275,6 +275,7 @@ SC.menu = function (a) {
   return JSON.stringify({
     looks: (a.looks || []).map(function (c) { return menuLook(c[0], c[1]); }),
     icon: {pt: MENU_ICON_PT, plain: menuIconOps(false), dot: menuIconOps(true)},
+    window: menuIconWindow(),
     actions: (a.actions || []).map(function (s) { return menuAction(s); }),
     owners: (a.owners || []).map(function (c) { return menuOwner(c[0], c[1], c[2]); }),
     notes: (a.notes || []).map(function (s) { return parseMenuNote(s); }),
@@ -1658,6 +1659,21 @@ class MenuIconDrawing(unittest.TestCase):
                 self.assertTrue(all(abs(a - b) <= 3 for a, b in zip(g["rgb"]["2"][2], (0x00, 0x71, 0xE3))), g["rgb"]["2"][2])
             self.assertTrue(self.sample(d, pts, blue=False)["template"])
 
+    def test_waiting_icon_window_inside_has_no_hole(self):
+        """창 안쪽 빈칸은 흰 테두리 1pt 로 다 덮이지 않아, 둘째·셋째 줄 점 사이 왼쪽에 막대 바탕이 비쳤다(0.11.3 첫 판 · 어두운 막대에서 검은 쐐기).
+        답 기다림 그림은 창 안쪽을 흰색으로 채운다(Dock 그림 C 처럼 흰 창 안에 파란 나무) · 평소 흑백 그림은 그대로 비어 있다 · 점 아이콘도 같다."""
+        pts = [[4.2, 10.6], [3.5, 11.5]]       # 그 빈틈 · 창 안 왼쪽 아래(1배·2배 화소가 모양 경계에 안 걸리는 자리)
+        for d in (False, True):
+            g = self.sample(d, pts, blue=True)
+            plain = self.sample(d, pts, blue=False)
+            for scale in g["alpha"]:
+                for i, (a, px) in enumerate(zip(g["alpha"][scale], g["rgb"][scale])):
+                    self.assertGreater(a, 0.9, ("창 안에 빈틈", d, scale, pts[i], a))
+                    white = all(v >= 245 for v in px)
+                    blue = all(abs(v - w) <= 3 for v, w in zip(px, (0x00, 0x71, 0xE3)))
+                    self.assertTrue(white or blue, ("창 안이 흰색·파랑이 아님", d, scale, pts[i], px))
+                self.assertLess(plain["alpha"][scale][0], 0.1, ("평소 그림 창 안은 비어 있어야", d, scale))
+
     def test_waiting_icon_has_a_white_border(self):
         """0.11.3(사용자 결정 「4번으로 할게」): 파란 그림 둘레에 흰 테두리 1pt — 반투명 메뉴 막대가 남색·파란 바탕화면을 비치면 파랑만으로는
         막대와 대비 1.18:1 로 묻혔다(2026-12-14 사용자 화면 실측). 그림 바로 바깥 화소가 흰색 · 평소(흑백) 그림에는 테두리가 없다 · 점 아이콘도 같다.
@@ -1792,6 +1808,18 @@ class MenuBarItem(_JS):
         self.assertEqual(c["dot"][:len(c["plain"])], c["plain"], "점 달린 그림 = 평소 그림 + 점")
         self.assertGreater(len(c["dot"]), len(c["plain"]))
         self.assertEqual(sum(1 for op in c["plain"] if op[:2] == ["fill", "oval"]), 3, "창 안 3단 나무의 점 셋(아이콘 C)")
+
+    def test_white_border_fits_the_picture(self):
+        """답 기다림 그림의 흰 테두리(칠한 모양 둘레 1pt)가 18pt 틀 안에 다 들어간다 — 점 아이콘의 점이 오른쪽 위로 0.5pt 삐져 테두리가 잘렸다(0.11.3 첫 판)."""
+        c = self.menu()["icon"]
+        for ops in (c["plain"], c["dot"]):
+            for op in ops:
+                if op[0] != "fill":
+                    continue
+                x, y, w, h = op[2]
+                self.assertTrue(x - 1 >= 0 and y - 1 >= 0 and x + w + 1 <= c["pt"] and y + h + 1 <= c["pt"], ("테두리가 틀 밖", op))
+        win = self.menu()["window"]
+        self.assertIn(["fill", "rrect", win[:4], win[4]], c["plain"], "창 자리는 한 곳(menuIconWindow)에서 정한다")
 
     def test_click_opens_a_hidden_window_and_folds_a_shown_one(self):
         r = self.menu(actions=[{"collapsed": True, "mini": False, "visible": False}, {"collapsed": False, "mini": True, "visible": False},
