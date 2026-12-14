@@ -730,6 +730,28 @@ class MoveCount(unittest.TestCase):
             self.assertIn("--count", p.stdout + p.stderr)
         self.assertEqual(read_lines(dry), [], "창을 띄우지 않는다")
 
+    def test_window_and_counter_know_the_same_ways(self):
+        """창(issue_window.js MOVE_HOW)이 적는 방식과 세는 쪽(window_launch MOVE_HOW)이 다르면, 창이 적은 줄을 세는 쪽이 「모르는 방식」
+        으로 버린다(조사 담당 발견 2026-12-14: 메뉴 막대 방식을 한 곳만 더하면 셈이 어긋남). 두 곳을 맞대 본다 · 사람 말 이름표도 다 있다."""
+        import re
+        with open(JS, encoding="utf-8") as fh:
+            js = fh.read()
+        m = re.search(r"^var MOVE_HOW = (\{.*\});", js, re.M)
+        self.assertIsNotNone(m, "창 쪽 MOVE_HOW 줄을 못 찾음")
+        js_how = json.loads(re.sub(r"(\w+):", r'"\1":', m.group(1)).replace("'", '"'))
+        self.assertEqual({k: sorted(v) for k, v in js_how.items()}, {k: sorted(v) for k, v in wl().MOVE_HOW.items()})
+        for kind in ("hide", "show"):
+            self.assertIn("menubar", wl().MOVE_HOW[kind])
+        for how in set(wl().MOVE_HOW["hide"]) | set(wl().MOVE_HOW["show"]):
+            self.assertIn(how, wl().HOW_TEXT, how)
+
+    def test_menubar_moves_are_counted(self):
+        self.write([{"at": "2026-12-14 10:00:00", "kind": "hide", "how": "menubar"},
+                    {"at": "2026-12-14 10:00:05", "kind": "show", "how": "menubar"}])
+        days = wl().moves_by_day(self.state, days=1, today="2026-12-14")
+        self.assertEqual((days[0]["hide_how"], days[0]["show_how"]), ({"menubar": 1}, {"menubar": 1}))
+        self.assertIn("메뉴 막대 1", wl().moves_text(self.state, days=1, today="2026-12-14"))
+
     def test_terminal_count_without_records_says_so(self):
         p = subprocess.run([PY, CLI, "window", "--count"], capture_output=True, text=True, encoding="utf-8",
                            cwd=self.tmp, timeout=30, env=base_env(self.data, ISSUE_TRACKER_TEST_PLATFORM="darwin"))
@@ -788,9 +810,23 @@ class WindowStripAndTile(unittest.TestCase):
             r"^\s*fly: fly, stopFly: stopFly,",
             r"^\s*ghost\.ignoresMouseEvents = true;",
             r"^\s*'flyStep:': \{ types: \['void', \['id'\]\], implementation: function \(t\) \{ try \{ flyStep\(\);",
+            # 메뉴 막대 「이슈」(2026-12-14): 끄는 값 · 한 맥에 하나(주인 정하기 알림) · 누르기 · 수는 자료 입구가 센 값 · 닫을 때 「떠남」
+            r"^\s*var MENU_ON = !/\^\\s\*\(0\|false\|off\|no\)\\s\*\$/i\.test\(env\('ISSUE_TRACKER_MENUBAR'\)\);",
+            r"^\s*menuItem = \$\.NSStatusBar\.systemStatusBar\.statusItemWithLength\(\$\.NSVariableStatusItemLength\);",
+            r"^\s*menuItem\.button\.target = ctl; menuItem\.button\.action = 'menuClick:';",
+            r"^\s*'menuClick:': \{ types: \['void', \['id'\]\], implementation: function \(s\) \{ try \{ menuClick\(\);",
+            r"^\s*'menuNote:': \{ types: \['void', \['id'\]\], implementation: function \(n\) \{ try \{ menuNote\(",
+            r"^\s*if \(MENU_ON\) \{ \$\.NSDistributedNotificationCenter\.defaultCenter\.addObserverSelectorNameObject\(ctl, 'menuNote:', \$\(MENU_NOTE\), \$\.nil\);",
+            r"^\s*var g = glowOf\(text\);",
+            r"^\s*menuN = g\.n; menuWaiting = g\.waiting;",
+            r"^\s*try \{ menuBye\(\); \} catch",
+            # 띠 풍선 글은 띠 보기에(창 NSPanel 은 풍선 글을 받지 않는다 · 2026-12-14 확인)
+            r"^\s*stripView\.toolTip = waiting \?",
         ]
         for pat in live:
             self.assertRegex(js, re.compile(pat, re.M))
+        self.assertNotRegex(js, re.compile(r"^\s*strip\.toolTip\s*=", re.M), "창(NSPanel)에는 풍선 글이 안 붙는다")
+        self.assertIn("'.test'", js, "시험 창은 실제 창과 다른 알림 이름으로 메뉴 막대 주인을 정한다")
         self.assertIn("'issue_window_icon.png'", js)
         self.assertIn("'%s'" % wl().MOVES_NAME, js, "창과 세는 쪽이 같은 파일 이름")
 

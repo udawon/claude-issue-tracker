@@ -823,6 +823,51 @@ class FeedMeta(unittest.TestCase):
         m = glow.attach(v, {"trees": []}, ["k1", "k2", "k3"])
         self.assertEqual(m["tabs"], {"k1": {"a": 1, "w": 1}, "k2": {"b": 1}})
 
+    def test_waits_counts_answer_waiting_issues_across_all_tabs(self):
+        """메뉴 막대 「이슈 ●N」(맥) · 앞으로 윈도우 알림 영역 아이콘이 함께 쓸 수 — 자료 입구 한 곳(attach)에서 센다(2026-12-14).
+        N = 지금 보는 폴더(줄로 켜진 답 기다림 수와 그 탭 수 가운데 큰 값) + 다른 폴더 탭의 답 기다림 수 합.
+        창이 보는 것(지금 탭의 줄 + 다른 탭의 주황 수)과 같고, 같은 이슈를 지금 탭 줄과 탭 수로 두 번 세지 않는다."""
+        p = {"trees": [{"root": "A-1", "nodes": [{"id": "A-1", "code": A1, "state": "진행"}, {"id": "A-2", "code": A2, "state": "진행"},
+                                                  {"id": "A-3", "code": A3, "state": "진행"}]}]}
+        v = {"refs": {A1: "a", A2: "w", A3: "w"}, "keys": {"k1": {A2: "w", A3: "w"}, "k2": {"X-1": "w", "X-2": "w", "X-3": "a"},
+                                                           "k3": {"Y-1": "b"}}}
+        m = glow.attach(v, p, ["k1", "k2", "k3"], cur="k1")
+        self.assertEqual(m["waits"], 2 + 2)
+        self.assertEqual(glow.attach(v, p, ["k1", "k2", "k3"])["waits"], 4, "cur 를 안 주면 첫 탭이 지금 탭")
+        # 지금 탭 줄에는 있는데 그 탭 수에는 없는 답 기다림(다른 폴더 세션이 같은 번호를 켬) — 줄 수가 크면 줄 수
+        v2 = {"refs": {A2: "w", A3: "w"}, "keys": {"k1": {A2: "w"}, "": {A3: "w"}}}
+        self.assertEqual(glow.attach(v2, p, ["k1"], cur="k1")["waits"], 2)
+        # 지금 탭이 탭 목록에 없을 때(열쇠 모름) — 줄 수 + 탭 합
+        self.assertEqual(glow.attach({"refs": {A2: "w"}, "keys": {"k2": {"X-1": "w"}}}, p, ["k2"], cur="")["waits"], 2)
+        self.assertEqual(glow.attach({"refs": {}, "keys": {}}, p, ["k1"], cur="k1")["waits"], 0)
+        self.assertNotIn("sig", json.dumps(m))
+
+    def test_waits_is_positive_exactly_when_the_window_turns_blue(self):
+        """창(waitingIn): 줄 하나라도 w 이거나 탭 하나라도 w>0 이면 파랑 — waits>0 과 늘 같아야 한다(어긋나면 띠는 파랑인데 메뉴 막대는 수가 없음)."""
+        import random
+        rnd = random.Random(20261214)
+        refs_pool = [A1, A2, A3, "X-1", "X-2", "Y-1"]
+        p = {"trees": [{"root": "A-1", "nodes": [{"id": "A-%d" % i, "code": r, "state": rnd.choice(["진행", "끝남"])}
+                                                  for i, r in enumerate((A1, A2, A3), 1)]}]}
+        for _ in range(400):
+            keys = {}
+            refs = {}
+            for k in rnd.sample(["k1", "k2", "k3", ""], rnd.randint(0, 4)):
+                keys[k] = {r: rnd.choice("abw") for r in rnd.sample(refs_pool, rnd.randint(0, 3))}
+                for r, kind in keys[k].items():
+                    glow._put(refs, r, kind)
+            tab_keys = [k for k in rnd.sample(["k1", "k2", "k3"], rnd.randint(0, 3))]
+            cur = rnd.choice(tab_keys + ["", None]) if tab_keys else rnd.choice(["", None])
+            m = glow.attach({"refs": refs, "keys": keys}, p, tab_keys, cur=cur)
+            blue = any(x == "w" for x in m["rows"].values()) or any((t or {}).get("w", 0) > 0 for t in m["tabs"].values())
+            self.assertEqual(m["waits"] > 0, blue, (refs, keys, tab_keys, cur, m))
+            self.assertIsInstance(m["waits"], int)
+
+    def test_feed_carries_waits(self):
+        data, root, ids = make_issues(self, self.names())
+        p = feed(data, root)
+        self.assertEqual(p["meta"]["glow"]["waits"], 0)
+
     def test_the_pmcc_ledger_waits_for_open_decisions_and_confirms_only(self):
         root = support.pmcc_folder(os.path.join(self.tmp, "pm"), team=False)
         ledger = os.path.join(root, "command-center", "state", "decisions_pending.json")

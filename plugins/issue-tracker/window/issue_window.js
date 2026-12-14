@@ -24,8 +24,8 @@
 //     노란 단추 = Dock 으로 내리지 않고 화면 옆 끝의 얇은 띠(12×120)로 접는다. 띠에 마우스를 0.4초 올려 두거나 누르면 펼친다.
 //     띠는 평소 회색 · 답 기다림(자료 meta.glow 의 w)이 하나라도 있으면 아이콘 C 바탕 파랑. 창 안 빛 표시 색은 그대로.
 //     띠 자리 = 창이 있던 화면의 가까운 옆 끝 · 창 위쪽에 맞춤 · 모니터가 바뀌면 다시 놓음. 그 끝이 띠 높이에서 다른 모니터와 맞닿았거나
-//     Dock 이 실제로 그 옆에 보이게 붙어 있으면 반대쪽 끝(반대쪽도 그렇면 가까운 끝 · 판단 stripFrame). Dock 방향 설정만으로는 뒤집지 않는다
-//     (2026-12-14 실측 결함: Dock 이 없는 모니터에서도 뒤집어 띠가 창에서 약 1,560pt 떨어졌다 · 자동 숨김 Dock 은 어느 화면인지 모름 = 안 피함).
+//     Dock 이 그 화면 그 옆에 있으면 반대쪽 끝(반대쪽도 그렇면 가까운 끝 · 판단 stripFrame). Dock 방향 설정만으로 모든 화면에서 뒤집지 않는다
+//     (2026-12-14 실측 결함: Dock 이 없는 모니터에서도 뒤집어 띠가 창에서 약 1,560pt 떨어졌다 · 자동 숨김 Dock 은 어느 화면인지 몰라 주 화면에서만 피함).
 //     띠 둘레에 바깥 어두운 줄 · 안쪽 흰 줄(어떤 바탕에서도 3:1 이상 · 같은 날 남색 바탕화면에서 대비 1.9:1 로 묻힘).
 //     접을 때 창 자리에서 띠 자리로 줄어드는 0.25초 움직임(빈 그림자 창 · 마우스·입력 안 받음 · 움직임 줄이기면 안 보임).
 //     실수로 펼쳐지지 않게: 마우스 단추를 누른 채(무엇을 끌고) 온 것 · 접은 직후 1초는 올려 두기로 안 펼침.
@@ -33,6 +33,10 @@
 //     /issue-tracker:window 의 「앞으로 꺼내기」(알림 kr.pmcc.issue-window.show)는 접힌 띠도 편다.
 //     Dock 에 내려간 창을 이 명령으로 꺼내면 맥이 창에 글자 입력 자리를 붙이는데, 꺼낸 뒤 2초 동안 다시 보며 내려놓는다
 //     (판단 makeKeyGuard · 사람이 창을 눌러 가진 입력 자리는 그대로 · 2026-12-11 진짜 창 시험 화면 열린 상태에서 결함 확인)
+//   · 메뉴 막대 「이슈」(2026-12-14 사용자 결정 「나」 — 노란 단추는 띠로 접고 메뉴 막대에도 「이슈」를 늘 둔다): 누르면 접혀 있거나 숨어 있으면
+//     펴서 앞으로(앞으로 꺼내기와 같은 길 · 입력 자리 안 가져감) · 펴져 있으면 띠로 접기. 답 기다림이면 「이슈 ●N」(N = 자료 입구가 센
+//     meta.glow.waits · 창은 세지 않는다). 창이 여럿이어도 한 맥에 하나(창끼리 분산 알림으로 「여기 있음」 · 가장 작은 창 번호가 둠 · 누르면 모든
+//     창이 함께 펴지고 접힘). 끄기 ISSUE_TRACKER_MENUBAR=0. 치우기 기록 방식 menubar
 //   · 최소화 칸: 노란 단추가 아닌 길(제목 막대 두 번 누르기 등)로 Dock 에 내려가도 어두운 창 그림 대신 아이콘 C 그림
 //     (window/issue_window_icon.png)과 이름 「이슈 추적기」로 보인다(NSWindow 의 최소화 칸 그림·이름 · Dock 앱 아이콘은 그대로 없음)
 //   · 처음 뜰 때 초점: 원님이 쓰던 앱의 앞자리·글자 입력을 가져가지 않는다(2026-12-10 실측 결함 — 띄운 터미널이 앞이면 앞 앱이,
@@ -74,7 +78,7 @@
 //                      제목 막대는 안 찍힌다)
 //   (PMCC_IW_TEST_OUT 가 있을 때만) 분산 알림 kr.pmcc.issue-window.test 의 글 「<이 창 번호>:<명령>」 — 마우스·키를 흉내 내지 않고
 //                      창 코드의 같은 함수를 부른다: yellow(노란 단추 누르기 그대로) · strip-click · strip-hover · strip-leave ·
-//                      minimize · perform-minimize · deminiaturize · screens · state
+//                      minimize · perform-minimize · deminiaturize · screens · state · menubar(메뉴 막대 「이슈」 누르기 그대로)
 //
 // ★JXA 함정 두 가지(2026-11-30 실측): ① WKScriptMessageHandler 를 protocols 로 선언하면 「protocol does not
 //   exist」로 죽는다 — 선언 없이 메서드만 두면 된다 ② evaluateJavaScript 의 완료 처리기에 null 을 넘기면 WebKit 이
@@ -281,7 +285,11 @@ var KEY_GUARD_S = 2.0;                    // 명령으로 Dock 에서 꺼낸(또
 var KEY_RECHECK_S = [0.1, 0.3, 0.6, 1.0, 1.4];   // 그 사이 입력 자리를 다시 보는 차례(맥이 알림 없이 붙이는 경우의 받침)
 var KEY_RETRY_S = 0.3;                    // 마우스 단추를 누르는 중이거나 아직 Dock 에 있으면 이만큼 뒤에 다시 본다
 var KEY_DROP_MAX = 3;                     // 내려놓아도 다시 붙으면 이만큼만 해 본다(창이 깜빡이며 끝없이 돌지 않게)
-var MOVE_HOW = { hide: ['strip', 'dock'], show: ['hover', 'click', 'dock', 'command'] };
+// 치우기 기록의 방식 — lib/window_launch.py 의 MOVE_HOW 와 같아야 한다(한 곳만 더하면 세는 쪽이 「모르는 방식」으로 버린다 · 시험이 맞대 본다)
+var MOVE_HOW = { hide: ['strip', 'dock', 'menubar'], show: ['hover', 'click', 'dock', 'command', 'menubar'] };
+// 메뉴 막대 「이슈」(2026-12-14 사용자 결정 「나」): 창마다 MENU_HERE_S 초마다 「여기 있음」을 알리고, MENU_TTL_S 안에 들은 창 번호와 제 번호
+// 가운데 가장 작은 번호의 창만 「이슈」를 둔다(한 맥에 하나) · 처음 뜬 창은 MENU_SETTLE_S 초 다른 창의 답을 듣고 정한다
+var MENU_HERE_S = 5, MENU_TTL_S = 16, MENU_SETTLE_S = 1.0;
 // 띠 둘레 줄(바깥부터 [두께 pt, 색]) — 바깥 어두운 줄은 밝은 바탕에서, 안쪽 흰 줄은 어둡거나 파란 바탕에서 띠 테두리를 보이게 한다.
 // 어떤 바탕이든 둘 중 하나는 바탕과 3:1 이상(시험 EdgeStripRings 가 바탕 전부를 훑는다). 가운데는 비워 채움색(파랑·회색)이 그대로 보인다
 var STRIP_RINGS = [[1, '#1D1D1F'], [2, '#FFFFFF']];
@@ -292,9 +300,11 @@ function isFrame4(a) { return Array.isArray(a) && a.length === 4 && a.every(func
 //   dock {side:'left'|'right'|그 밖, full:[[x,y,w,h]…]} — side = Dock 방향 설정 · full = screens 와 같은 차례의 화면 전체 틀
 //     (글자 하나만 오면 방향 설정으로 본다 · full 이 없거나 차례 수가 다르면 보이는 영역을 전체 틀로 본다)
 //   → {frame:[x,y,w,h], side:'left'|'right', why:'near'|'dock'|'edge'} — 창 제목 막대(없으면 가운데)가 있는 화면 · 없으면 main
-//   자리 고르기: 창과 가까운 옆 끝이 기본. 끝마다 문제를 센다 — ① Dock 이 실제로 그 화면 그 옆에 붙어 있음(방향 설정이 그 옆이고
-//   보이는 영역이 그 옆에서 줄었음 · 자동 숨김이면 안 줄어 「모름」= 없다고 봄) ② 띠 높이 안에서 다른 모니터와 맞닿음(마우스가 옆 화면으로
-//   넘어가 띠에 멈추지 않음). 먼 끝의 문제가 더 적을 때만 먼 끝으로 간다(같으면 가까운 끝).
+//   자리 고르기: 창과 가까운 옆 끝이 기본. 끝마다 문제를 센다 — ① Dock 이 그 화면 그 옆에 있음: 방향 설정이 그 옆이고, 어느 화면이든
+//   보이는 영역이 그 옆에서 줄었으면(Dock 이 보임) 줄어든 그 화면만 · 어느 화면도 안 줄었으면(자동 숨김 = 어느 화면인지 모름) 주 화면(메뉴 막대
+//   화면 · 전체 틀 원점 0,0 · 없으면 첫 화면)에서만 센다(2026-12-14 PM 결정 · Dock 이 처음 놓이는 화면). 주 화면은 글자 입력 화면(main 인자)이
+//   아니다 ② 띠 높이 안에서 다른 모니터와 맞닿음(마우스가 옆 화면으로 넘어가 띠에 멈추지 않음). 먼 끝의 문제가 더 적을 때만 먼 끝으로 간다
+//   (같으면 가까운 끝).
 //   ★2026-12-14 실측 결함: 방향 설정(left)만 보고 Dock 이 없는 모니터에서도 띠를 반대쪽 끝으로 뒤집어 창에서 약 1,560pt 떨어졌다
 //   ★띠 전체가 그 화면 안에 들어간다(위아래도 안으로) · 띠 높이는 창 위쪽에 맞춘다
 function stripFrame(panel, screens, main, dock) {
@@ -312,9 +322,14 @@ function stripFrame(panel, screens, main, dock) {
   var w = Math.min(STRIP_W, s[2]), h = Math.min(STRIP_H, s[3]);
   var top = ok ? panel[1] + panel[3] : s[1] + s[3];
   var y = Math.max(s[1], Math.min(top - h, s[1] + s[3] - h));
+  function inset(v, f, side) { return (isFrame4(v) && isFrame4(f)) ? (side === 'left' ? v[0] - f[0] : (f[0] + f[2]) - (v[0] + v[2])) : 0; }
+  var dockSeen = false, prim = 0;
+  for (i = 0; dside && i < screens.length; i++) if (inset(screens[i], full[i], dside) >= 1) dockSeen = true;
+  for (i = screens.length - 1; i >= 0; i--) if (isFrame4(full[i]) && full[i][0] === 0 && full[i][1] === 0) prim = i;
   function dockOn(side) {
     if (side !== dside) return false;
-    return (side === 'left' ? s[0] - F[0] : (F[0] + F[2]) - (s[0] + s[2])) >= 1;
+    if (dockSeen) return inset(s, F, side) >= 1;      // Dock 이 보이는 화면을 안다 — 그 화면 그 옆만
+    return k >= 0 && k === prim;                      // 자동 숨김(모름) — 주 화면에서만
   }
   function touches(side) {
     var ex = side === 'left' ? F[0] : F[0] + F[2];
@@ -388,7 +403,7 @@ function makeEdge(io, opt) {
     io.hidePanel();
     io.showStrip();
     E.collapsed = true; E.collapsedAt = io.now(); E.hovering = false;
-    io.note('hide', 'strip');
+    io.note('hide', why === 'menubar' ? 'menubar' : 'strip');   // 메뉴 막대로 접은 것은 방식 menubar(접힌 모양은 같은 띠)
     io.tlog('collapsed side=' + r.side + ' by=' + r.why + ' strip=' + r.frame.join(',') + ' why=' + why);
     // 창이 어디로 갔는지 보이게 창 자리 → 띠 자리로 줄어드는 움직임(보이기만 — 접힘 상태는 이미 끝났다 · 실패해도 접힌 채 그대로)
     try { if (io.fly) io.fly(pf, r.frame, E.waiting); } catch (e) { io.tlog('fly error ' + e); }
@@ -435,16 +450,39 @@ function makeEdge(io, opt) {
            click: function () { return expand('click'); }, show: function () { return expand('command'); },
            screens: screens, setWaiting: setWaiting };
 }
-//   자료 글(입구가 낸 JSON) → 답 기다림이 하나라도 있나(meta.glow 줄의 w · 다른 탭 수의 w) · 없거나 깨지면 false
-function waitingIn(text) {
-  var j;
-  try { j = JSON.parse(text); } catch (e) { return false; }
+//   자료 글(입구가 낸 JSON) → {waiting: 답 기다림이 하나라도 있나(meta.glow 줄의 w · 다른 탭 수의 w) · n: 답 기다림 이슈 수(meta.glow.waits ·
+//   자료 입구 lib/glow.attach 가 센 값 그대로 · 창은 세지 않는다 · 없거나 0 이상 정수가 아니면 null)} · 없거나 깨지면 {false, null}
+function glowOf(text) {
+  var j, out = { waiting: false, n: null };
+  try { j = JSON.parse(text); } catch (e) { return out; }
   var g = j && j.meta && j.meta.glow, k;
-  if (!g || typeof g !== 'object') return false;
+  if (!g || typeof g !== 'object') return out;
   var rows = g.rows || {}, tabs = g.tabs || {};
-  for (k in rows) if (rows[k] === 'w') return true;
-  for (k in tabs) if (tabs[k] && tabs[k].w > 0) return true;
-  return false;
+  for (k in rows) if (rows[k] === 'w') out.waiting = true;
+  for (k in tabs) if (tabs[k] && tabs[k].w > 0) out.waiting = true;
+  if (typeof g.waits === 'number' && isFinite(g.waits) && g.waits >= 0 && Math.floor(g.waits) === g.waits) out.n = g.waits;
+  return out;
+}
+function waitingIn(text) { return glowOf(text).waiting; }
+//   메뉴 막대 「이슈」 글 — n(자료 입구가 센 답 기다림 수)이 1 이상이면 「이슈 ●n」 · n 을 모르면(옛 입구) 답 기다림 여부만 「이슈 ●」
+function menuTitle(n, waiting) {
+  if (typeof n === 'number' && isFinite(n) && n >= 1) return '이슈 ●' + Math.floor(n);
+  return waiting ? '이슈 ●' : '이슈';
+}
+//   메뉴 막대 「이슈」를 눌렀을 때 — 창이 띠로 접혀 있거나 · Dock 에 있거나 · 숨어 있으면 'show'(펴서 앞으로) · 펴져 보이면 'fold'(띠로 접기)
+function menuAction(st) { return (!st || st.collapsed || st.mini || !st.visible) ? 'show' : 'fold'; }
+//   이 창이 메뉴 막대 「이슈」의 주인인가 — heard {창 번호: 마지막으로 들은 시각(초)} 가운데 MENU_TTL_S 안에 들은 더 작은 번호가 없으면 주인
+function menuOwner(myPid, heard, nowS) {
+  for (var k in (heard || {})) {
+    var pid = Number(k), at = heard[k];
+    if (pid > 0 && Math.floor(pid) === pid && pid < myPid && typeof at === 'number' && nowS - at <= MENU_TTL_S) return false;
+  }
+  return true;
+}
+//   창끼리 주고받는 알림 글 「종류:창 번호」 → {op, pid} · 모르는 꼴이면 null(here 여기 있음 · who 누구 있나 · bye 떠남 · show 펴기 · fold 접기)
+function parseMenuNote(t) {
+  var m = /^(here|who|bye|show|fold):([1-9][0-9]{0,9})$/.exec(typeof t === 'string' ? t : '');
+  return m ? { op: m[1], pid: Number(m[2]) } : null;
 }
 //   치우기 기록 한 줄(시각·종류·방식만) · 모르는 종류·방식이면 null(적지 않음)
 function moveLine(at, kind, how) {
@@ -599,6 +637,10 @@ function run(argv) {
   var web = null, seg = null, lastDataMtime = 0, task = null;
   var strip = null, stripView = null, hoverTimer = null, miniBtn = null, edge = null;
   var ghost = null, ghostBox = null, flyTimer = null, flyQueue = [];   // 접는 움직임(창 자리 → 띠 자리)을 보이는 빈 창 · 차례 시계 · 남은 자리
+  // 메뉴 막대 「이슈」 — 끄는 값 ISSUE_TRACKER_MENUBAR=0·false·off·no(앞뒤 공백·대소문자 무시) · 시험 창은 시험 전용 알림 이름(실제 창과 주인 다툼 안 함)
+  var MENU_ON = !/^\s*(0|false|off|no)\s*$/i.test(env('ISSUE_TRACKER_MENUBAR'));
+  var MENU_NOTE = 'kr.pmcc.issue-window.menubar' + (TESTING ? '.test' : '');
+  var menuItem = null, menuHeard = {}, menuN = null, menuWaiting = false, menuReadyAt = 0, menuTimer = null;
   var FOCUS = { pendingShow: '', gaveBack: false };       // Dock 에서 누가 꺼냈나(명령이면 'command') · 처음 앞 앱을 돌려줬나
   var liveResizing = false, saveTimer = null;   // 원님이 창 가장자리를 끄는 중인가 · 크기·자리 저장을 미뤄 둔 시계
   var decoy = null;                 // 점검 전용(다른 창이 앞일 때 누르기)
@@ -609,7 +651,12 @@ function run(argv) {
   function evalJS(js) { if (web) web.evaluateJavaScriptCompletionHandler($(js), function (r, e) {}); }
   function pushData(text) {
     evalJS('PMCC.setData(' + jsLiteral(text) + ')');
-    try { if (edge) edge.setWaiting(waitingIn(text)); } catch (e) { log('답 기다림 셈 오류: ' + e); }
+    try {
+      var g = glowOf(text);
+      if (edge) edge.setWaiting(g.waiting);
+      menuN = g.n; menuWaiting = g.waiting;
+      menuSync();
+    } catch (e) { log('답 기다림 셈 오류: ' + e); }
     var ev = env('PMCC_IW_EVAL');
     if (ev) { var code = readText(ev); if (code) evalJS(code); }
   }
@@ -843,7 +890,8 @@ function run(argv) {
   function paintStrip(waiting) {
     makeStrip();
     strip.backgroundColor = waiting ? hexColor(STRIP_BLUE, 1) : $.NSColor.colorWithSRGBRedGreenBlueAlpha(0.55, 0.57, 0.60, 0.85);
-    strip.toolTip = waiting ? '답을 기다리는 이슈가 있습니다 · 올려 두거나 누르면 펼칩니다' : '이슈 창 · 올려 두거나 누르면 펼칩니다';
+    // 풍선 글은 띠 보기에 단다 — 창(NSPanel)은 풍선 글을 받지 않는다(setToolTip: 없음 · 맥 JavaScript 다리는 창에 넣어도 오류 없이 버림 · 2026-12-14 확인)
+    stripView.toolTip = waiting ? '답을 기다리는 이슈가 있습니다 · 올려 두거나 누르면 펼칩니다' : '이슈 창 · 올려 두거나 누르면 펼칩니다';
     tlog('strip color=' + (waiting ? 'blue' : 'grey'));
   }
   function makeStrip() {
@@ -931,6 +979,79 @@ function run(argv) {
     if (!f || !ghost) { stopFly(); tlog('fly done'); return; }
     ghost.setFrameDisplay($.NSMakeRect(f[0], f[1], f[2], f[3]), true);
   }
+
+  // ── 메뉴 막대 「이슈」 ── 판단(글 · 누르면 할 일 · 주인 · 알림 글)은 ⟦창 판단⟧ 의 menuTitle·menuAction·menuOwner·parseMenuNote.
+  // 한 맥에 「이슈」 하나: 창끼리 분산 알림(MENU_NOTE · 같은 사용자 안에서만 오감)으로 「여기 있음」을 MENU_HERE_S 초마다 알리고 가장 작은 창 번호가
+  // 둔다. 누르면 주인 창이 제 상태로 펴기·접기를 정해 그대로 하고, 다른 창에도 같은 것을 알린다(창이 여럿이면 함께 펴지고 접힌다).
+  // 누르기는 앱을 앞으로 올리지 않는다(메뉴 막대 단추) · 펴기는 앞으로 꺼내기와 같은 길(입력 자리를 안 가져감 · Dock 에서 꺼내면 입력 자리 지키기).
+  function menuPost(op) {
+    $.NSDistributedNotificationCenter.defaultCenter.postNotificationNameObjectUserInfoDeliverImmediately($(MENU_NOTE), $(op + ':' + MY_PID), $.nil, true);
+  }
+  function menuDrop() {
+    if (!menuItem) return;
+    try { $.NSStatusBar.systemStatusBar.removeStatusItem(menuItem); } catch (e) { log('메뉴 막대 「이슈」를 못 치움: ' + e); }
+    menuItem = null;
+    tlog('menubar drop');
+  }
+  function menuSync() {
+    if (!MENU_ON) return;
+    if (core.S.closing) { menuDrop(); return; }
+    if (nowS() < menuReadyAt) return;                   // 처음 뜬 뒤 잠깐은 다른 창의 답을 듣는다
+    if (!menuOwner(MY_PID, menuHeard, nowS())) { menuDrop(); return; }
+    if (!menuItem) {
+      menuItem = $.NSStatusBar.systemStatusBar.statusItemWithLength($.NSVariableStatusItemLength);
+      menuItem.button.target = ctl; menuItem.button.action = 'menuClick:';
+      menuItem.button.toolTip = '이슈 창 펴기·접기(답을 기다리는 이슈가 있으면 수가 붙습니다)';
+      tlog('menubar own');
+    }
+    var t = menuTitle(menuN, menuWaiting);
+    if (ObjC.unwrap(menuItem.button.title) !== t) { menuItem.button.title = t; tlog('menubar title ' + t); }
+  }
+  function menuState() { return { collapsed: !!(edge && edge.E.collapsed), mini: !!panel.miniaturized, visible: !!panel.visible }; }
+  function menuDo(op) {                                  // 이 창에서 펴기·접기(메뉴 막대 방식으로 기록)
+    if (core.S.closing) return;
+    if (op === 'fold') { if (menuAction(menuState()) === 'fold') edge.collapse('menubar'); return; }
+    if (edge.E.collapsed) { edge.expand('menubar'); return; }
+    if (panel.miniaturized) {
+      FOCUS.pendingShow = 'menubar';
+      try { keyGuard.commandShow(); } catch (e) { log('입력 자리 지키기 오류: ' + e); }
+      panel.deminiaturize($.nil);
+    }
+    panel.orderFrontRegardless;
+  }
+  function menuClick() {
+    var op = menuAction(menuState());
+    menuDo(op);
+    menuPost(op);                                        // 다른 창도 같은 쪽으로
+    tlog('menubar click ' + op);
+  }
+  function menuNote(text) {
+    var m = parseMenuNote(text);
+    if (!m || m.pid === MY_PID) return;
+    if (m.op === 'bye') delete menuHeard[m.pid]; else menuHeard[m.pid] = nowS();
+    if (m.op === 'who') menuPost('here');                // 새로 뜬 창이 묻는다 — 곧바로 답한다
+    if (m.op === 'show' || m.op === 'fold') menuDo(m.op);
+    menuSync();
+  }
+  function menuTick() {
+    var t = nowS();
+    for (var k in menuHeard) if (t - menuHeard[k] > 2 * MENU_TTL_S) delete menuHeard[k];
+    menuPost('here');
+    menuSync();
+  }
+  function menuStart() {
+    menuReadyAt = nowS() + MENU_SETTLE_S;
+    menuPost('who');
+    $.NSRunLoop.currentRunLoop.addTimerForMode($.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(MENU_SETTLE_S + 0.05, ctl, 'menuTick:', $.nil, false), $.NSRunLoopCommonModes);
+    menuTimer = $.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(MENU_HERE_S, ctl, 'menuTick:', $.nil, true);
+    $.NSRunLoop.currentRunLoop.addTimerForMode(menuTimer, $.NSRunLoopCommonModes);
+  }
+  function menuBye() {                                   // 닫힐 때 — 「이슈」를 치우고 다른 창이 곧바로 이어받게 「떠남」을 알린다
+    if (!MENU_ON) return;
+    if (menuTimer) { menuTimer.invalidate; menuTimer = null; }
+    menuDrop();
+    menuPost('bye');
+  }
   function screensChanged() {
     try { fitMax(); } catch (e) {}
     if (edge) edge.screens();
@@ -998,18 +1119,21 @@ function run(argv) {
     else if (c === 'perform-minimize') panel.performMiniaturize($.nil);
     else if (c === 'deminiaturize') panel.deminiaturize($.nil);
     else if (c === 'screens') screensChanged();
+    else if (c === 'menubar') menuClick();
     else if (c === 'state') {
       var f = $.NSWorkspace.sharedWorkspace.frontmostApplication, sf = strip ? strip.frame : null;
       tlog('state ' + JSON.stringify({ collapsed: edge.E.collapsed, panelVisible: !!panel.visible, mini: !!panel.miniaturized,
         stripVisible: strip ? !!strip.visible : false, strip: sf ? [Math.round(sf.origin.x), Math.round(sf.origin.y), Math.round(sf.size.width), Math.round(sf.size.height)] : null,
         waiting: edge.E.waiting, panelKey: !!panel.isKeyWindow, front: (f && !f.isNil()) ? ObjC.unwrap(f.localizedName) : '-', frontPid: (f && !f.isNil()) ? f.processIdentifier : -1,
-        tileTitle: ObjC.unwrap(panel.miniwindowTitle), tileImage: !!tileImage, frame: frameNow(), saved: prefs.frame || null }));
+        tileTitle: ObjC.unwrap(panel.miniwindowTitle), tileImage: !!tileImage, frame: frameNow(), saved: prefs.frame || null,
+        menu: { on: MENU_ON, own: !!menuItem, title: menuItem ? ObjC.unwrap(menuItem.button.title) : null } }));
     }
   }
 
   function finish() {
     if (core.S.closing) return;
     core.close();
+    try { menuBye(); } catch (e) { log('메뉴 막대 「이슈」 치우기 오류: ' + e); }
     if (task && task.running) task.terminate;
     if (saveTimer) { saveTimer.invalidate; saveTimer = null; }
     prefs.frame = frameNow();
@@ -1043,12 +1167,15 @@ function run(argv) {
       'collapse:': { types: ['void', ['id']], implementation: function (s) { try { edge.collapse('yellow'); } catch (e) { log('띠로 접기 오류: ' + e); } } },
       'stripHover:': { types: ['void', ['id']], implementation: function (t) { hoverTimer = null; try { edge.hoverFire(); } catch (e) { log('띠 펴기 오류: ' + e); } } },
       'flyStep:': { types: ['void', ['id']], implementation: function (t) { try { flyStep(); } catch (e) { stopFly(); log('접는 움직임 오류: ' + e); } } },
+      'menuClick:': { types: ['void', ['id']], implementation: function (s) { try { menuClick(); } catch (e) { log('메뉴 막대 「이슈」 누르기 오류: ' + e); } } },
+      'menuNote:': { types: ['void', ['id']], implementation: function (n) { try { menuNote(n.object.isNil() ? '' : ObjC.unwrap(n.object)); } catch (e) { log('메뉴 막대 알림 오류: ' + e); } } },
+      'menuTick:': { types: ['void', ['id']], implementation: function (t) { try { menuTick(); } catch (e) { log('메뉴 막대 「이슈」 오류: ' + e); } } },
       'screensChanged:': { types: ['void', ['id']], implementation: function (n) { try { screensChanged(); } catch (e) { log('화면 바뀜 처리 오류: ' + e); } } },
       'windowWillMiniaturize:': { types: ['void', ['id']], implementation: function (n) { applyTile(); } },
       'windowDidMiniaturize:': { types: ['void', ['id']], implementation: function (n) { noteMove('hide', 'dock'); tlog('miniaturized'); } },
       'windowDidDeminiaturize:': { types: ['void', ['id']], implementation: function (n) {
         noteMove('show', FOCUS.pendingShow || 'dock');
-        var byCommand = FOCUS.pendingShow === 'command';
+        var byCommand = FOCUS.pendingShow === 'command' || FOCUS.pendingShow === 'menubar';
         FOCUS.pendingShow = ''; tlog('deminiaturized key=' + !!panel.isKeyWindow);
         try {
           if (byCommand) keyGuard.deminiaturized();
@@ -1175,6 +1302,7 @@ function run(argv) {
   if (TESTING) $.NSDistributedNotificationCenter.defaultCenter.addObserverSelectorNameObject(ctl, 'testCmd:', $('kr.pmcc.issue-window.test'), $.nil);
   $.NSDistributedNotificationCenter.defaultCenter.addObserverSelectorNameObject(ctl, 'showMe:', $(SHOW_NOTE), $.nil);
   $.NSDistributedNotificationCenter.defaultCenter.addObserverSelectorNameObject(ctl, 'checkGone:', $(CHECK_NOTE), $.nil);
+  if (MENU_ON) { $.NSDistributedNotificationCenter.defaultCenter.addObserverSelectorNameObject(ctl, 'menuNote:', $(MENU_NOTE), $.nil); try { menuStart(); } catch (e) { log('메뉴 막대 「이슈」를 못 둠: ' + e); } }
 
   if (!fileExists(HTML)) throw new Error('화면 파일이 없습니다: ' + HTML);
   var url = $.NSURL.fileURLWithPath($(HTML));

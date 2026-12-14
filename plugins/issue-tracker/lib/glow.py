@@ -802,10 +802,14 @@ def sig(v):
     return hashlib.sha256(json.dumps(v, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
 
-def attach(v, payload, tab_keys=()):
-    """나무 자료에 붙일 meta.glow → {"rows": {마디 번호: a|b|w}, "tabs": {폴더 열쇠: {a, b, w 수}}}.
+def attach(v, payload, tab_keys=(), cur=None):
+    """나무 자료에 붙일 meta.glow → {"rows": {마디 번호: a|b|w}, "tabs": {폴더 열쇠: {a, b, w 수}}, "waits": 수}.
     마디의 번호(id) 또는 이름(code)이 켤 이슈 번호와 같고 끝나지 않은 마디만 켠다(이 추적기 기록은 id=IT-n · code=이름 ·
-    PMCC 는 id=이슈 번호 · code=자리 번호). 탭 수는 그 폴더에서 일한 세션 것만 센다(번호를 그 폴더 나무와 맞대 보지 않음)."""
+    PMCC 는 id=이슈 번호 · code=자리 번호). 탭 수는 그 폴더에서 일한 세션 것만 센다(번호를 그 폴더 나무와 맞대 보지 않음).
+    waits = 답을 기다리는 이슈 수(맥 메뉴 막대 「이슈 ●N」 · 앞으로 윈도우 알림 영역 아이콘이 같은 수를 쓴다 — 세는 곳은 여기 한 곳 ·
+    2026-12-14): 지금 보는 폴더(cur · 안 주면 tab_keys 첫 열쇠)의 답 기다림 줄 수와 그 탭 수 가운데 큰 값 + 다른 폴더 탭의 답 기다림 수 합.
+    창이 보는 것(지금 탭의 주황 줄 + 다른 탭의 주황 수)과 같고 지금 탭을 줄과 탭 수로 두 번 세지 않는다. 줄 하나라도 w 이거나 탭 하나라도
+    w>0 일 때(창 waitingIn = 띠 파랑)만 0보다 크다."""
     refs = v.get("refs") or {}
     rows = {}
     for t in payload.get("trees") or []:
@@ -822,4 +826,8 @@ def attach(v, payload, tab_keys=()):
             c[k] = c.get(k, 0) + 1
         if c:
             tabs[key] = c
-    return {"rows": rows, "tabs": tabs}
+    if cur is None:
+        cur = tab_keys[0] if tab_keys else ""
+    here = max(sum(1 for k in rows.values() if k == "w"), (tabs.get(cur) or {}).get("w", 0) if cur else 0)
+    waits = here + sum(c.get("w", 0) for key, c in tabs.items() if not (cur and key == cur))
+    return {"rows": rows, "tabs": tabs, "waits": int(waits)}

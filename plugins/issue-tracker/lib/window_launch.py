@@ -482,8 +482,10 @@ def launch(data_dir, root, auto=False, wait=10.0, env=None, platform=None, py=No
 
 # ─── 치우기 횟수(창이 남긴 issue_window_moves.jsonl 을 날마다 센다) ─────────────────────────
 MOVES_NAME = "issue_window_moves.jsonl"      # 창(window/issue_window.js)과 같은 이름 — 시험이 맞대 본다
-MOVE_HOW = {"hide": ("strip", "dock"), "show": ("hover", "click", "dock", "command")}
-HOW_TEXT = {"strip": "띠로 접기", "dock": "Dock", "hover": "띠에 올리기", "click": "띠 누르기", "command": "명령으로 꺼내기"}
+# 창(window/issue_window.js MOVE_HOW)과 같은 방식 목록이어야 한다 — 한 곳만 더하면 창이 적은 줄을 여기서 「모르는 방식」으로 버린다(시험이 맞대 본다)
+MOVE_HOW = {"hide": ("strip", "dock", "menubar"), "show": ("hover", "click", "dock", "command", "menubar")}
+HOW_TEXT = {"strip": "띠로 접기", "dock": "Dock", "hover": "띠에 올리기", "click": "띠 누르기", "command": "명령으로 꺼내기",
+            "menubar": "메뉴 막대"}
 
 
 def read_moves(state):

@@ -33,11 +33,13 @@
 가장자리 띠·최소화 칸·첫 실행 초점·치우기 기록(2026-12-10 ISS-2026-12-10-tracker-window-float-dock-icon · 원님 DEC-20261210-287
   「1 창 동작 : 가장자리 띠 / 2 띠 색만 파랑색으로 (dock 아이콘 색상) / 3 Dock 표시 : 추천대로 / 4 아이콘시안 C 떠 있는 창」):
   EdgeStripPlacement*  띠는 창이 있던 화면의 가까운 옆 끝 · 창 위쪽에 맞춤 · 띠 높이에서 다른 모니터와 맞닿은 끝과 Dock 이 실제로 보이게
-                       붙은 끝은 피함(반대쪽도 그렇면 가까운 끝) · Dock 방향 설정만으로는 안 뒤집음(2026-12-14 실측 결함 · 그날 이 맥 배치 사례) ·
+                       붙은 끝은 피함(반대쪽도 그렇면 가까운 끝) · Dock 방향 설정만으로 모든 화면에서 뒤집지 않음 · 자동 숨김이면 주 화면(원점 0,0)
+                       에서만 피함(2026-12-14 실측 결함 · PM 결정 · 그날 이 맥 배치 사례) ·
                        모니터를 빼면 남은 화면 안으로 · 어떤 경우에도 띠 전체가 한 화면 안
   EdgeStripRings*      띠 둘레 바깥 어두운 줄 · 안쪽 흰 줄 — 어떤 바탕이든 둘 중 하나는 3:1 이상(흰·검은·그날 남색 바탕 + 바탕 전부 훑기) ·
                        가운데는 비워 채움색이 보임 · StripRingDrawing 은 그 그림을 실제 맥 그리기로 그려 픽셀을 읽는다(창은 안 만듦)
   EdgeStripFly*        접을 때 창 자리 → 띠 자리로 줄어드는 움직임의 자리들(끝은 띠 자리 · 줄어들기만 · 0.15~0.4초)
+  MenuBarItem*         메뉴 막대 「이슈」 글(수는 자료 입구의 meta.glow.waits) · 누르면 펴기·접기 · 한 맥에 하나(가장 작은 창 번호) · 알림 글 읽기
   EdgeStripOpening*    누르면 늘 펼침 · 올려 두기는 마우스 단추를 누른 채(끌고 온 것)면 안 펼침 · 접은 직후 잠깐은 안 펼침
   EdgeStripWaitColor*  답 기다림(meta.glow 의 w)이 하나라도 있으면 파랑(아이콘 C 바탕색 그대로) · 없거나 깨지면 회색
   MoveLog*             치우기·다시 부르기 한 줄에는 시각·종류·방식만 · Dock 최소화와 띠로 접기는 같은 「치우기」 · 64KB 넘으면 새 쪽 절반
@@ -264,6 +266,17 @@ SC.strip_many = function (cases) {
   return JSON.stringify(cases.map(function (c) { return stripFrame(c.panel, c.screens, c.main, c.dock !== undefined ? c.dock : (c.avoid || '')); }));
 };
 SC.strip_rings = function (a) { return JSON.stringify({rings: STRIP_RINGS, rects: stripRings(a[0], a[1])}); };
+// 메뉴 막대 「이슈」: 글 · 누르면 할 일 · 주인(한 맥에 하나) · 알림 글 읽기 · 자료 글의 답 기다림(참/거짓 · 수)
+SC.menu = function (a) {
+  return JSON.stringify({
+    titles: (a.titles || []).map(function (c) { return menuTitle(c[0], c[1]); }),
+    actions: (a.actions || []).map(function (s) { return menuAction(s); }),
+    owners: (a.owners || []).map(function (c) { return menuOwner(c[0], c[1], c[2]); }),
+    notes: (a.notes || []).map(function (s) { return parseMenuNote(s); }),
+    glows: (a.glows || []).map(function (t) { var g = glowOf(t); return [g.waiting, g.n, waitingIn(t)]; }),
+    consts: {here: MENU_HERE_S, ttl: MENU_TTL_S, settle: MENU_SETTLE_S, how: MOVE_HOW}
+  });
+};
 SC.fly = function (a) { return JSON.stringify({frames: flyFrames(a.from, a.to, a.steps), s: FLY_S, steps: FLY_STEPS}); };
 SC.strip_consts = function () {
   return JSON.stringify({w: STRIP_W, h: STRIP_H, hover: HOVER_OPEN_S, quiet: COLLAPSE_QUIET_S, blue: STRIP_BLUE, max: MOVES_MAX, give: GIVE_BACK_S});
@@ -1287,14 +1300,45 @@ class EdgeStripPlacement(_JS):
         self.assertEqual((r[0]["side"], r[0]["frame"][0], r[0]["why"]), ("right", 1512 - c["w"], "dock"), r[0])
         self.assertEqual((r[1]["side"], r[1]["frame"][0], r[1]["why"]), ("left", 0, "dock"), r[1])
 
-    def test_the_dock_setting_alone_does_not_flip(self):
+    def test_the_dock_setting_alone_flips_only_on_the_primary_screen(self):
         """2026-12-14 실측 결함: Dock 방향 설정(left)만 보고 Dock 이 없는 모니터에서도 띠를 반대쪽 끝으로 뒤집었다.
-        자동 숨김이면 보이는 영역이 안 줄어 Dock 이 어느 화면에 있는지 모른다 — 모르면 뒤집지 않는다(가까운 쪽)."""
-        r = self.strips([{"panel": [40, 100, 340, 500], "screens": [MAIN], "main": MAIN, "dock": {"side": "left", "full": [MAIN_FULL]}},
-                         {"panel": [40, 100, 340, 500], "screens": [MAIN], "main": MAIN, "dock": "left"},
-                         {"panel": [40, 100, 340, 500], "screens": [MAIN], "main": MAIN, "dock": {"side": "left"}},
-                         {"panel": [1100, 100, 340, 500], "screens": [MAIN], "main": MAIN, "dock": {"side": "right", "full": [MAIN_FULL]}}])
-        self.assertEqual([(o["side"], o["why"]) for o in r], [("left", "near"), ("left", "near"), ("left", "near"), ("right", "near")], r)
+        자동 숨김이면 어느 화면도 보이는 영역이 안 줄어 Dock 이 어느 화면에 있는지 모른다 — 그때는 주 화면(메뉴 막대 화면 · 전체 틀 원점 0,0)
+        에서만 방향 설정 쪽 끝을 문제로 센다(Dock 이 처음 놓이는 화면 · 내장 화면 왼쪽 끝 띠가 Dock 을 꺼내려다 펼쳐지던 것을 막던 옛 규칙의 몫).
+        주 화면은 맥이 지금 글자 입력을 받는 화면(main 인자 · NSScreen.mainScreen)이 아니다."""
+        r = self.strips([
+            {"panel": [40, 100, 340, 500], "screens": [MAIN], "main": MAIN, "dock": {"side": "left", "full": [MAIN_FULL]}},
+            {"panel": [40, 100, 340, 500], "screens": [MAIN], "main": MAIN, "dock": "left"},
+            {"panel": [40, 100, 340, 500], "screens": [MAIN], "main": MAIN, "dock": {"side": "left"}},
+            {"panel": [1100, 100, 340, 500], "screens": [MAIN], "main": MAIN, "dock": {"side": "right", "full": [MAIN_FULL]}},
+            # 주 화면이 아닌 왼쪽 모니터(원점 아님) · 자동 숨김 · 방향 왼쪽 → 뒤집지 않음
+            {"panel": [-1700, 100, 340, 500], "screens": [MAIN, LEFT], "main": MAIN, "dock": {"side": "left", "full": [MAIN_FULL, LEFT]}},
+            # 글자 입력 화면(main 인자)이 왼쪽 모니터여도 주 화면은 원점 화면이다
+            {"panel": [-1700, 100, 340, 500], "screens": [MAIN, LEFT], "main": LEFT, "dock": {"side": "left", "full": [MAIN_FULL, LEFT]}}])
+        self.assertEqual([(o["side"], o["why"]) for o in r],
+                         [("right", "dock"), ("right", "dock"), ("right", "dock"), ("left", "dock"), ("left", "near"), ("left", "near")], r)
+
+    def test_a_visible_dock_elsewhere_means_the_primary_screen_is_free(self):
+        """Dock 이 다른 화면에 보이게 붙어 있으면(그 화면 보이는 영역이 줄었음) 어디 있는지 아는 것 — 주 화면이라고 짐작하지 않는다."""
+        far_left, far_left_docked = [-1920, 1200, 1920, 1055], [-1850, 1200, 1850, 1055]   # 띠 높이에서 MAIN 과 안 맞닿는 왼쪽 위 모니터
+        r = self.strips([{"panel": [40, 100, 340, 500], "screens": [MAIN, far_left_docked], "main": MAIN,
+                          "dock": {"side": "left", "full": [MAIN_FULL, far_left]}}])[0]
+        self.assertEqual((r["side"], r["why"]), ("left", "near"), r)
+
+    def test_autohidden_dock_on_this_mac(self):
+        """그날 배치 · Dock 왼쪽 자동 숨김: 내장(주 화면) 왼쪽 절반 창 → 오른쪽 끝(Dock 쪽 피함) · 큰 모니터 창은 Dock 과 무관."""
+        built_in_vis, built_in = [0, 0, 1512, 949], [0, 0, 1512, 982]
+        upper, upper_left = [768, 982, 3200, 1800], [-2240, 982, 3008, 1692]
+        dock = {"side": "left", "full": [built_in, upper, upper_left]}
+        scr = [built_in_vis, upper, upper_left]
+        r = self.strips([{"panel": [100, 300, 340, 500], "screens": scr, "main": built_in_vis, "dock": dock},
+                         {"panel": [1100, 300, 340, 500], "screens": scr, "main": built_in_vis, "dock": dock},
+                         {"panel": [2054, 1848, 340, 904], "screens": scr, "main": built_in_vis, "dock": dock},
+                         {"panel": [2054, 1848, 340, 904], "screens": [built_in_vis, upper], "main": built_in_vis,
+                          "dock": {"side": "left", "full": [built_in, upper]}}])
+        self.assertEqual((r[0]["side"], r[0]["frame"][0], r[0]["why"]), ("right", 1500, "dock"), r[0])
+        self.assertEqual((r[1]["side"], r[1]["why"]), ("right", "near"), r[1])
+        self.assertEqual((r[2]["side"], r[2]["why"]), ("right", "edge"), r[2])
+        self.assertEqual((r[3]["side"], r[3]["frame"][0], r[3]["why"]), ("left", 768, "near"), r[3])
 
     def test_a_dock_on_another_screen_does_not_flip_this_one(self):
         docked_left = [70, 0, 1442, 944]
@@ -1599,8 +1643,68 @@ class EdgeStripFly(_JS):
         self.assertEqual(self.js("fly", {"from": [0, 0, 340, 500], "to": [0, 0, 12, 120], "steps": 0})["frames"], [])
 
 
+class MenuBarItem(_JS):
+    """메뉴 막대 「이슈」(2026-12-14 사용자 결정 「나」 — 노란 단추는 띠로 접고 메뉴 막대에도 「이슈」를 늘 둔다).
+    누르면 접혀 있거나 숨어 있으면 펴고 · 펴져 있으면 띠로 접는다 · 답 기다림이면 「이슈 ●N」(N = 자료 입구가 센 meta.glow.waits) ·
+    창이 여럿이어도 한 맥에 「이슈」 하나(가장 작은 창 번호가 주인 · 서로 「여기 있음」을 알린다)."""
+
+    def menu(self, **kw):
+        return self.js("menu", kw)
+
+    def test_title_shows_the_number_from_the_feed(self):
+        r = self.menu(titles=[[0, False], [2, True], [None, True], [None, False], [1.7, True], ["3", True], [-1, False], [0, True]])["titles"]
+        self.assertEqual(r, ["이슈", "이슈 ●2", "이슈 ●", "이슈", "이슈 ●1", "이슈 ●", "이슈", "이슈 ●"])
+
+    def test_click_opens_a_hidden_window_and_folds_a_shown_one(self):
+        r = self.menu(actions=[{"collapsed": True, "mini": False, "visible": False}, {"collapsed": False, "mini": True, "visible": False},
+                               {"collapsed": False, "mini": False, "visible": False}, {"collapsed": False, "mini": False, "visible": True},
+                               None])["actions"]
+        self.assertEqual(r, ["show", "show", "show", "fold", "show"])
+
+    def test_one_item_per_mac_smallest_live_window_number_owns_it(self):
+        c = self.menu()["consts"]
+        now = 1000
+        r = self.menu(owners=[[100, {}, now], [100, {"90": now - 1}, now], [100, {"90": now - c["ttl"] - 1}, now],
+                              [100, {"110": now - 1}, now], [100, {"0": now, "-5": now, "abc": now, "100": now}, now],
+                              [100, {"90": now - c["here"]}, now], [100, None, now]])["owners"]
+        self.assertEqual(r, [True, False, True, True, True, False, True])
+
+    def test_timing_numbers(self):
+        c = self.menu()["consts"]
+        self.assertTrue(1 <= c["here"] <= 10, c)
+        self.assertGreaterEqual(c["ttl"], 2 * c["here"] + 1, "알림 두 번을 놓쳐도 주인이 바뀌지 않는다")
+        self.assertTrue(0 < c["settle"] <= 2, "처음 뜬 창은 잠깐 다른 창의 답을 듣고 나서 「이슈」를 둘지 정한다")
+
+    def test_notes_are_read_strictly(self):
+        r = self.menu(notes=["here:123", "who:5", "bye:7", "show:9", "fold:9", "x:1", "here:abc", "", None, "here:0", "here:12:3",
+                             "here:-4"])["notes"]
+        self.assertEqual(r[:5], [{"op": "here", "pid": 123}, {"op": "who", "pid": 5}, {"op": "bye", "pid": 7},
+                                 {"op": "show", "pid": 9}, {"op": "fold", "pid": 9}])
+        self.assertEqual(r[5:], [None] * 7)
+
+    def test_number_comes_from_the_feed_and_agrees_with_waiting(self):
+        r = self.menu(glows=[_glow_doc({"rows": {"IT-3": "w"}, "tabs": {}, "waits": 1}),
+                             _glow_doc({"rows": {}, "tabs": {"k": {"w": 2}}, "waits": 2}),
+                             _glow_doc({"rows": {"IT-1": "a"}, "tabs": {}, "waits": 0}),
+                             _glow_doc({"rows": {"IT-3": "w"}, "tabs": {}}),
+                             _glow_doc({"rows": {}, "tabs": {}, "waits": "3"}),
+                             _glow_doc({"rows": {}, "tabs": {}, "waits": -2}),
+                             "{깨진", ""])["glows"]
+        self.assertEqual(r, [[True, 1, True], [True, 2, True], [False, 0, False], [True, None, True],
+                             [False, None, False], [False, None, False], [False, None, False], [False, None, False]])
+
+    def test_menubar_is_a_way_in_the_move_log(self):
+        how = self.menu()["consts"]["how"]
+        self.assertIn("menubar", how["hide"])
+        self.assertIn("menubar", how["show"])
+
+
 class MoveLog(_JS):
     """치우기 횟수 기록(이 이슈가 끝났는지 재는 숫자) — 시각·종류·방식만 남긴다."""
+
+    def test_menubar_lines_are_written(self):
+        r = self.js("move_lines", [["2026-12-14 10:00:01", "hide", "menubar"], ["2026-12-14 10:00:02", "show", "menubar"]])
+        self.assertEqual([json.loads(l)["how"] for l in r], ["menubar", "menubar"])
 
     def test_a_line_has_only_time_kind_and_way(self):
         r = self.js("move_lines", [["2026-12-10 21:00:01", "hide", "strip"], ["2026-12-10 21:00:02", "hide", "dock"],
@@ -1831,6 +1935,13 @@ class EdgeStripFlow(_JS):
         r = self.run_edge([["mini", True], ["collapse", "y"], ["mini", False], ["closing", True], ["collapse", "y"]])
         self.assertFalse(any(x.startswith("fly:") for x in r["calls"]))
 
+    def test_menubar_fold_and_open_are_logged_as_menubar(self):
+        """메뉴 막대로 접기·펴기는 치우기 기록에 방식 menubar 로(띠로 접기 strip · 띠 누르기 click 과 갈린다)."""
+        r = self.run_edge([["collapse", "menubar"], ["wait", 2], ["expand", "menubar"], ["collapse", "yellow"]])
+        c = r["calls"]
+        self.assertEqual([x for x in c if x.startswith("note:")], ["note:hide:menubar", "note:show:menubar", "note:hide:strip"], c)
+        self.assertTrue(r["collapsed"])
+
     def test_waiting_colour_is_painted_only_when_it_changes(self):
         r = self.run_edge([["setWaiting", True], ["setWaiting", True], ["setWaiting", False], ["setWaiting", False]])
         self.assertEqual([x for x in r["calls"] if x.startswith("paint:")], ["paint:true", "paint:false"])
@@ -1988,6 +2099,20 @@ class EdgeStripLive(unittest.TestCase):
         self.assertFalse(s["mini"])
         keylog = [l for l in self.text().splitlines() if "key" in l and not l.startswith("state ")]
         self.assertFalse(s["panelKey"], "명령으로 꺼낸 창이 글자 입력을 가져감 · 입력 자리 기록: %s" % keylog[-8:])
+
+    def test_5_menubar_item_folds_and_opens(self):
+        """메뉴 막대 「이슈」(시험 창은 시험 전용 알림 이름으로 주인을 정해 실제 창과 안 섞인다). 누르기는 흉내 내지 않고 같은 함수를 부른다."""
+        self.assertTrue(self.wait_for("menubar own", 5), "시험 창이 메뉴 막대 「이슈」를 두지 않음")
+        s = self.state()
+        self.assertTrue(s["menu"]["own"], s)
+        self.assertTrue(s["menu"]["title"].startswith("이슈"), s)
+        self.cmd("menubar", 0.8)
+        s = self.state()
+        self.assertEqual((s["collapsed"], s["panelVisible"], s["stripVisible"]), (True, False, True), s)
+        self.cmd("menubar", 0.8)
+        s = self.opened()
+        self.assertFalse(s["panelKey"], "메뉴 막대로 편 창이 글자 입력을 가져감")
+        self.assertIn('"how":"menubar"', open(os.path.join(self.state_dir, "issue_window_moves.jsonl"), encoding="utf-8").read())
 
 
 if __name__ == "__main__":

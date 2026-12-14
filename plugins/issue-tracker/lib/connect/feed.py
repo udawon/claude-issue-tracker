@@ -24,7 +24,7 @@ meta 에 덧붙는 칸: source{kind,label,folder_name,key,pinned,following} · t
   schedules{rows,alerts,counts} — 「예약」 칸(lib/schedules · 보이는 폴더와 상관없이 모든 예약 · 지금 폴더 것이 앞). 예약 칸 계산 결과
   (살아 있나·다음 시각 글)가 바뀌면 지문도 바뀐다. 칸 안에 "sig" 열쇠를 두지 않는다 — 창이 JSON 의 첫 "sig" 를 지문으로 읽는다.
   예약 칸이 깨지면 schedules 만 null(이슈 나무는 그대로).
-  glow{rows{마디 번호: a|b|w}, tabs{폴더 열쇠: {a, b, w 수}}} — 「지금 일하는 중」 표시(lib/glow · 2026-12-10 ISS-2026-12-03-tracker-active-glow ·
+  glow{rows{마디 번호: a|b|w}, tabs{폴더 열쇠: {a, b, w 수}}, waits 답 기다림 이슈 수(메뉴 막대 「이슈 ●N」 · lib/glow.attach)} — 「지금 일하는 중」 표시(lib/glow · 2026-12-10 ISS-2026-12-03-tracker-active-glow ·
   a 작업 중 · b 뒤에서 작업 중 · w 답 기다림). 훅이 적은 기록 + PMCC 연결 폴더의 결정 장부로 셈하고, 셈 결과가 바뀌면 지문도 바뀐다
   (claude 프로그램이 사라지거나 10분 조용하면 기록 파일이 그대로여도 꺼져야 하므로 파일 시각이 아니라 셈 결과로 지문을 만든다).
   깨지면 glow 만 null(이슈 나무는 그대로). 칸 안에 "sig" 열쇠를 두지 않는다(위와 같은 까닭).
@@ -328,7 +328,7 @@ def glow_meta(v, payload: dict, sel: dict):
     try:
         import glow
         keys = [sel["key"]] + [r["key"] for r in sel["recent"] if isinstance(r, dict) and r.get("key")]
-        return glow.attach(v, payload, [k for k in keys if k])
+        return glow.attach(v, payload, [k for k in keys if k], cur=sel["key"] or "")
     except Exception:  # noqa: BLE001
         return None
 
