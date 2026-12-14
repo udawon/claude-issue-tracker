@@ -778,6 +778,16 @@ class WindowStripAndTile(unittest.TestCase):
             r"^\s*'windowDidBecomeKey:': \{ types: \['void', \['id'\]\], implementation: function \(n\) \{ try \{ keyGuard\.becameKey\(",
             r"^\s*'keyCheck:': \{ types: \['void', \['id'\]\], implementation: function \(t\) \{ try \{ keyGuard\.check\(",
             r"^\s*\[0\.2, 1\.0\]\.forEach\(function \(s\) \{ rl\.addTimerForMode\(.*'giveBack:'",   # 앞 앱 돌려주기
+            # 띠 자리(2026-12-14): Dock 방향 설정만이 아니라 화면 전체 틀을 함께 넘겨 Dock 이 실제로 붙은 화면·맞닿은 끝을 가린다
+            r"^\s*main: function \(\) \{ return visArr\(\$\.NSScreen\.mainScreen\); \}, dock: dockInfo,",
+            r"^\s*return \{ side: dockSide\(\), full: full \};",
+            # 띠 테두리: 띠 보기가 테두리 그림을 보인다(가운데는 비어 창 바탕색 = 채움색)
+            r"^\s*name: 'PMCCIssueStripView',\s*\n\s*superclass: 'NSImageView',\s*$",
+            r"^\s*stripView\.image = stripRingImage\(STRIP_W, STRIP_H\);",
+            # 접는 움직임: 띠 판단(makeEdge)이 부르는 다리 · 그림자 창은 마우스를 받지 않는다
+            r"^\s*fly: fly, stopFly: stopFly,",
+            r"^\s*ghost\.ignoresMouseEvents = true;",
+            r"^\s*'flyStep:': \{ types: \['void', \['id'\]\], implementation: function \(t\) \{ try \{ flyStep\(\);",
         ]
         for pat in live:
             self.assertRegex(js, re.compile(pat, re.M))

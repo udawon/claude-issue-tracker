@@ -23,7 +23,11 @@
 //     2 띠 색만 파랑색으로 (dock 아이콘 색상) / 3 Dock 표시 : 추천대로 / 4 아이콘시안 C 떠 있는 창」):
 //     노란 단추 = Dock 으로 내리지 않고 화면 옆 끝의 얇은 띠(12×120)로 접는다. 띠에 마우스를 0.4초 올려 두거나 누르면 펼친다.
 //     띠는 평소 회색 · 답 기다림(자료 meta.glow 의 w)이 하나라도 있으면 아이콘 C 바탕 파랑. 창 안 빛 표시 색은 그대로.
-//     띠 자리 = 창이 있던 화면의 가까운 옆 끝(Dock 이 붙은 옆은 피함) · 창 위쪽에 맞춤 · 모니터가 바뀌면 다시 놓음.
+//     띠 자리 = 창이 있던 화면의 가까운 옆 끝 · 창 위쪽에 맞춤 · 모니터가 바뀌면 다시 놓음. 그 끝이 띠 높이에서 다른 모니터와 맞닿았거나
+//     Dock 이 실제로 그 옆에 보이게 붙어 있으면 반대쪽 끝(반대쪽도 그렇면 가까운 끝 · 판단 stripFrame). Dock 방향 설정만으로는 뒤집지 않는다
+//     (2026-12-14 실측 결함: Dock 이 없는 모니터에서도 뒤집어 띠가 창에서 약 1,560pt 떨어졌다 · 자동 숨김 Dock 은 어느 화면인지 모름 = 안 피함).
+//     띠 둘레에 바깥 어두운 줄 · 안쪽 흰 줄(어떤 바탕에서도 3:1 이상 · 같은 날 남색 바탕화면에서 대비 1.9:1 로 묻힘).
+//     접을 때 창 자리에서 띠 자리로 줄어드는 0.25초 움직임(빈 그림자 창 · 마우스·입력 안 받음 · 움직임 줄이기면 안 보임).
 //     실수로 펼쳐지지 않게: 마우스 단추를 누른 채(무엇을 끌고) 온 것 · 접은 직후 1초는 올려 두기로 안 펼침.
 //     접는 동안 창 크기·자리는 창 것 그대로 둔다(띠는 따로 띄운 창 · 띠 크기를 창 크기로 저장하지 않음).
 //     /issue-tracker:window 의 「앞으로 꺼내기」(알림 kr.pmcc.issue-window.show)는 접힌 띠도 편다.
@@ -278,25 +282,80 @@ var KEY_RECHECK_S = [0.1, 0.3, 0.6, 1.0, 1.4];   // 그 사이 입력 자리를 
 var KEY_RETRY_S = 0.3;                    // 마우스 단추를 누르는 중이거나 아직 Dock 에 있으면 이만큼 뒤에 다시 본다
 var KEY_DROP_MAX = 3;                     // 내려놓아도 다시 붙으면 이만큼만 해 본다(창이 깜빡이며 끝없이 돌지 않게)
 var MOVE_HOW = { hide: ['strip', 'dock'], show: ['hover', 'click', 'dock', 'command'] };
+// 띠 둘레 줄(바깥부터 [두께 pt, 색]) — 바깥 어두운 줄은 밝은 바탕에서, 안쪽 흰 줄은 어둡거나 파란 바탕에서 띠 테두리를 보이게 한다.
+// 어떤 바탕이든 둘 중 하나는 바탕과 3:1 이상(시험 EdgeStripRings 가 바탕 전부를 훑는다). 가운데는 비워 채움색(파랑·회색)이 그대로 보인다
+var STRIP_RINGS = [[1, '#1D1D1F'], [2, '#FFFFFF']];
+var FLY_S = 0.25, FLY_STEPS = 12;          // 노란 단추로 접을 때 창 자리 → 띠 자리로 줄어드는 움직임(초 · 차례 수)
 
-//   panel [x,y,w,h] 창 바깥 틀 · screens [[x,y,w,h]…] 보이는 영역들 · main 처음 화면 · avoid 'left'|'right'|그 밖(Dock 이 붙은 옆)
-//   → {frame:[x,y,w,h], side:'left'|'right'} — 창 제목 막대(없으면 가운데)가 있는 화면 · 없으면 main(모니터를 뺀 경우)
-//   ★띠 전체가 그 화면 안에 들어간다(위아래도 안으로)
-function stripFrame(panel, screens, main, avoid) {
+function isFrame4(a) { return Array.isArray(a) && a.length === 4 && a.every(function (v) { return typeof v === 'number' && isFinite(v); }); }
+//   panel [x,y,w,h] 창 바깥 틀 · screens [[x,y,w,h]…] 보이는 영역들(메뉴 막대·Dock 뺀 것) · main 처음 화면(보이는 영역)
+//   dock {side:'left'|'right'|그 밖, full:[[x,y,w,h]…]} — side = Dock 방향 설정 · full = screens 와 같은 차례의 화면 전체 틀
+//     (글자 하나만 오면 방향 설정으로 본다 · full 이 없거나 차례 수가 다르면 보이는 영역을 전체 틀로 본다)
+//   → {frame:[x,y,w,h], side:'left'|'right', why:'near'|'dock'|'edge'} — 창 제목 막대(없으면 가운데)가 있는 화면 · 없으면 main
+//   자리 고르기: 창과 가까운 옆 끝이 기본. 끝마다 문제를 센다 — ① Dock 이 실제로 그 화면 그 옆에 붙어 있음(방향 설정이 그 옆이고
+//   보이는 영역이 그 옆에서 줄었음 · 자동 숨김이면 안 줄어 「모름」= 없다고 봄) ② 띠 높이 안에서 다른 모니터와 맞닿음(마우스가 옆 화면으로
+//   넘어가 띠에 멈추지 않음). 먼 끝의 문제가 더 적을 때만 먼 끝으로 간다(같으면 가까운 끝).
+//   ★2026-12-14 실측 결함: 방향 설정(left)만 보고 Dock 이 없는 모니터에서도 띠를 반대쪽 끝으로 뒤집어 창에서 약 1,560pt 떨어졌다
+//   ★띠 전체가 그 화면 안에 들어간다(위아래도 안으로) · 띠 높이는 창 위쪽에 맞춘다
+function stripFrame(panel, screens, main, dock) {
   function inside(px, py, f) { return px >= f[0] && px <= f[0] + f[2] && py >= f[1] && py <= f[1] + f[3]; }
-  var ok = Array.isArray(panel) && panel.length === 4 &&
-           panel.every(function (v) { return typeof v === 'number' && isFinite(v); });
-  var s = null, i;
-  for (i = 0; ok && i < screens.length && !s; i++) if (inside(panel[0] + 40, panel[1] + panel[3] - 12, screens[i])) s = screens[i];
-  for (i = 0; ok && i < screens.length && !s; i++) if (inside(panel[0] + panel[2] / 2, panel[1] + panel[3] / 2, screens[i])) s = screens[i];
-  if (!s) s = main;
-  var right = ok ? (panel[0] + panel[2] / 2) >= (s[0] + s[2] / 2) : true;
-  if (avoid === 'right' && right) right = false;
-  else if (avoid === 'left' && !right) right = true;
+  var ok = isFrame4(panel);
+  var d = (dock && typeof dock === 'object') ? dock : { side: dock };
+  var dside = (d.side === 'left' || d.side === 'right') ? d.side : '';
+  var full = (Array.isArray(d.full) && d.full.length === screens.length && d.full.every(isFrame4)) ? d.full : screens;
+  var k = -1, i;
+  for (i = 0; ok && i < screens.length && k < 0; i++) if (inside(panel[0] + 40, panel[1] + panel[3] - 12, screens[i])) k = i;
+  for (i = 0; ok && i < screens.length && k < 0; i++) if (inside(panel[0] + panel[2] / 2, panel[1] + panel[3] / 2, screens[i])) k = i;
+  var s = k >= 0 ? screens[k] : main;
+  if (k < 0) for (i = 0; i < screens.length && k < 0; i++) if (isFrame4(screens[i]) && screens[i].join(',') === s.join(',')) k = i;
+  var F = (k >= 0 && isFrame4(full[k])) ? full[k] : s;
   var w = Math.min(STRIP_W, s[2]), h = Math.min(STRIP_H, s[3]);
   var top = ok ? panel[1] + panel[3] : s[1] + s[3];
   var y = Math.max(s[1], Math.min(top - h, s[1] + s[3] - h));
-  return { frame: [right ? s[0] + s[2] - w : s[0], y, w, h], side: right ? 'right' : 'left' };
+  function dockOn(side) {
+    if (side !== dside) return false;
+    return (side === 'left' ? s[0] - F[0] : (F[0] + F[2]) - (s[0] + s[2])) >= 1;
+  }
+  function touches(side) {
+    var ex = side === 'left' ? F[0] : F[0] + F[2];
+    for (var j = 0; j < full.length; j++) {
+      var G = full[j];
+      if (j === k || !isFrame4(G)) continue;
+      if (Math.abs((side === 'left' ? G[0] + G[2] : G[0]) - ex) < 1 && Math.min(y + h, G[1] + G[3]) - Math.max(y, G[1]) > 0) return true;
+    }
+    return false;
+  }
+  function trouble(side) { return (dockOn(side) ? 1 : 0) + (touches(side) ? 1 : 0); }
+  var near = ok ? ((panel[0] + panel[2] / 2) >= (s[0] + s[2] / 2) ? 'right' : 'left') : 'right';
+  var far = near === 'right' ? 'left' : 'right';
+  var side = trouble(far) < trouble(near) ? far : near;
+  var why = side === near ? 'near' : (dockOn(near) ? 'dock' : 'edge');
+  return { frame: [side === 'right' ? s[0] + s[2] - w : s[0], y, w, h], side: side, why: why };
+}
+//   띠 둘레 줄 칸 → [[x, y, 폭, 높이, 색]…](점 · 아래가 0 · 줄마다 네 변 · 겹치지 않음). 가운데(줄 두께 합만큼 안)는 비운다
+function stripRings(w, h) {
+  var out = [], o = 0;
+  STRIP_RINGS.forEach(function (r) {
+    var t = r[0], c = r[1], iw = w - 2 * o, ih = h - 2 * o;
+    if (iw <= 0 || ih <= 0) { o += t; return; }
+    var tt = Math.min(t, iw / 2, ih / 2);
+    out.push([o, o, iw, tt, c], [o, h - o - tt, iw, tt, c]);                     // 아래 · 위
+    if (ih - 2 * tt > 0) out.push([o, o + tt, tt, ih - 2 * tt, c], [w - o - tt, o + tt, tt, ih - 2 * tt, c]);   // 왼 · 오른
+    o += t;
+  });
+  return out;
+}
+//   창 자리 from → 띠 자리 to 를 steps 차례로(처음엔 빠르고 끝에서 느려져 눈이 띠 자리에 머문다) · 마지막은 to 그대로 · 값이 망가지면 []
+function flyFrames(from, to, steps) {
+  steps = Math.floor(steps);
+  if (!isFrame4(from) || !isFrame4(to) || !(steps >= 1)) return [];
+  var out = [];
+  for (var i = 1; i <= steps; i++) {
+    var e = 1 - Math.pow(1 - i / steps, 3);
+    out.push(from.map(function (v, n) { return v + (to[n] - v) * e; }));
+  }
+  out[steps - 1] = to.slice();
+  return out;
 }
 //   올려 둔 채 시계가 울렸을 때 → 지금 펴도 되면 0 · 아니면 몇 초 뒤 다시 볼지
 //   ★반증 2026-12-10 K1: 「접은 지 1초 전」이라 거절한 뒤 다시 걸지 않아, 접자마자 올려 둔 채 기다리면 영영 안 펴졌다 — 남은 만큼 다시 본다
@@ -316,12 +375,13 @@ function stripMayOpen(how, nowS, collapsedAtS, buttons) {
 //   io.placeStrip(frame) · showStrip() · hideStrip() · hidePanel() · showPanel(frame|null 옮길 자리) · paint(답 기다림인가)
 //   io.note(종류, 방식) 치우기 기록 · saveFrame() 창 크기·자리 저장 · timer(초) 올려 두기 시계(앞 시계는 지움) · cancelTimer()
 //   io.tlog(글) · closing() 닫는 중인가 · minimized() Dock 에 내려가 있나 · opt {minWH, defWH} 창 최소·처음 크기
+//   dock() → stripFrame 의 dock(방향 설정 + 화면 전체 틀) · fly(창 자리, 띠 자리, 답 기다림인가) 접는 움직임(보이기만 · 없어도 됨) · stopFly()
 function makeEdge(io, opt) {
   var E = { collapsed: false, collapsedAt: 0, waiting: false, hovering: false };
-  function place() { return stripFrame(io.panelFrame(), io.screens(), io.main(), io.dock()); }
+  function place(pf) { return stripFrame(pf || io.panelFrame(), io.screens(), io.main(), io.dock()); }
   function collapse(why) {
     if (E.collapsed || io.closing() || io.minimized()) return false;
-    var r = place();
+    var pf = io.panelFrame(), r = place(pf);
     io.paint(E.waiting);
     io.placeStrip(r.frame);
     io.saveFrame();                                    // 숨기기 전 창 크기·자리를 적는다(띠 크기가 아니라)
@@ -329,12 +389,15 @@ function makeEdge(io, opt) {
     io.showStrip();
     E.collapsed = true; E.collapsedAt = io.now(); E.hovering = false;
     io.note('hide', 'strip');
-    io.tlog('collapsed side=' + r.side + ' strip=' + r.frame.join(',') + ' why=' + why);
+    io.tlog('collapsed side=' + r.side + ' by=' + r.why + ' strip=' + r.frame.join(',') + ' why=' + why);
+    // 창이 어디로 갔는지 보이게 창 자리 → 띠 자리로 줄어드는 움직임(보이기만 — 접힘 상태는 이미 끝났다 · 실패해도 접힌 채 그대로)
+    try { if (io.fly) io.fly(pf, r.frame, E.waiting); } catch (e) { io.tlog('fly error ' + e); }
     return true;
   }
   function expand(how) {
     if (!E.collapsed) return false;
     io.cancelTimer();
+    try { if (io.stopFly) io.stopFly(); } catch (e) { io.tlog('stop-fly error ' + e); }
     io.hideStrip();
     E.collapsed = false; E.hovering = false;
     // 접어 둔 사이 모니터가 바뀌었으면 처음 켤 때와 같은 판단(placeFrame)으로 창을 보이는 화면에 놓는다
@@ -439,6 +502,21 @@ function makeKeyGuard(io) {
 }
 // ⟦창 판단 끝⟧
 
+// ⟦띠 그림 시작⟧ ── 띠 둘레 줄 그림(맥 그림 NSImage 만 · 창은 만들지 않는다). 시험(chk_window_body StripRingDrawing)이 이 덩어리를 잘라
+// 화면 없이 그려 픽셀을 읽는다. 줄 자리·색은 ⟦창 판단⟧ 의 stripRings · 가운데는 투명이라 띠 창의 바탕색(채움색)이 보인다
+function stripRingImage(w, h) {
+  var img = $.NSImage.alloc.initWithSize($.NSMakeSize(w, h));
+  img.lockFocus;
+  stripRings(w, h).forEach(function (r) {
+    var c = r[4];
+    $.NSColor.colorWithSRGBRedGreenBlueAlpha(parseInt(c.slice(1, 3), 16) / 255, parseInt(c.slice(3, 5), 16) / 255, parseInt(c.slice(5, 7), 16) / 255, 1).set;
+    $.NSBezierPath.fillRect($.NSMakeRect(r[0], r[1], r[2], r[3]));
+  });
+  img.unlockFocus;
+  return img;
+}
+// ⟦띠 그림 끝⟧
+
 function run(argv) {
   var A = parseArgs(argv);
   if (!A.root) throw new Error('--root 가 없습니다');
@@ -520,6 +598,7 @@ function run(argv) {
 
   var web = null, seg = null, lastDataMtime = 0, task = null;
   var strip = null, stripView = null, hoverTimer = null, miniBtn = null, edge = null;
+  var ghost = null, ghostBox = null, flyTimer = null, flyQueue = [];   // 접는 움직임(창 자리 → 띠 자리)을 보이는 빈 창 · 차례 시계 · 남은 자리
   var FOCUS = { pendingShow: '', gaveBack: false };       // Dock 에서 누가 꺼냈나(명령이면 'command') · 처음 앞 앱을 돌려줬나
   var liveResizing = false, saveTimer = null;   // 원님이 창 가장자리를 끄는 중인가 · 크기·자리 저장을 미뤄 둔 시계
   var decoy = null;                 // 점검 전용(다른 창이 앞일 때 누르기)
@@ -635,6 +714,7 @@ function run(argv) {
   var FIXTURE_MODE = !!env('PMCC_IW_DATA_FILE');        // 과거 자료를 보이는 점검 때는 입구를 보지 않는다
   function feedExists() { return FIXTURE_MODE || fileExists(TREE); }
   function closeWindow() {
+    stopFly();
     if (edge && edge.E.collapsed) { if (strip) strip.orderOut($.nil); edge.E.collapsed = false; panel.close; return; }
     panel.performClose($.nil);
   }
@@ -752,6 +832,13 @@ function run(argv) {
       return (o === 'left' || o === 'right') ? o : '';
     } catch (e) { return ''; }
   }
+  // 띠 자리 판단(stripFrame)에 넘길 Dock 정보 — 방향 설정 + 화면 전체 틀(screensArr 와 같은 차례). 보이는 영역과 전체 틀을 맞대 보면
+  // Dock 이 보이게 붙은 화면·옆을 알 수 있다(자동 숨김이면 안 줄어 「모름」) · 전체 틀로 다른 모니터와 맞닿은 끝을 잰다. 읽기만 한다
+  function dockInfo() {
+    var full = [], all = $.NSScreen.screens;
+    for (var i = 0; i < all.count; i++) { var f = all.objectAtIndex(i).frame; full.push([f.origin.x, f.origin.y, f.size.width, f.size.height]); }
+    return { side: dockSide(), full: full };
+  }
   function hexColor(hex, a) { return $.NSColor.colorWithSRGBRedGreenBlueAlpha(parseInt(hex.slice(1, 3), 16) / 255, parseInt(hex.slice(3, 5), 16) / 255, parseInt(hex.slice(5, 7), 16) / 255, a); }
   function paintStrip(waiting) {
     makeStrip();
@@ -772,11 +859,78 @@ function run(argv) {
     strip.collectionBehavior = $.NSWindowCollectionBehaviorCanJoinAllSpaces | $.NSWindowCollectionBehaviorFullScreenAuxiliary;
     stripView = $.PMCCIssueStripView.alloc.initWithFrame($.NSMakeRect(0, 0, STRIP_W, STRIP_H));
     stripView.autoresizingMask = $.NSViewWidthSizable | $.NSViewHeightSizable;
+    // 둘레 줄(바깥 어두운 1pt · 안쪽 흰 2pt) — 어떤 바탕화면에서도 띠 테두리가 보이게. 가운데는 투명이라 채움색(창 바탕색)은 그대로
+    try {
+      stripView.imageFrameStyle = $.NSImageFrameNone;
+      stripView.imageScaling = $.NSImageScaleAxesIndependently;
+      stripView.editable = false;
+      stripView.image = stripRingImage(STRIP_W, STRIP_H);
+    } catch (e) { log('띠 테두리를 못 그림(채움색만 보임): ' + e); }
     // 들어옴·나감 | 앱이 앞이 아니어도 | 보이는 칸 그대로 — 띠는 창 위임자(ctl)를 두지 않는다(띠 크기가 창 크기로 저장되지 않게)
     stripView.addTrackingArea($.NSTrackingArea.alloc.initWithRectOptionsOwnerUserInfo(stripView.bounds, 0x01 | 0x80 | 0x200, stripView, $.nil));
     strip.contentView = stripView;
   }
   function stopHoverTimer() { if (hoverTimer) { hoverTimer.invalidate; hoverTimer = null; } }
+
+  // ── 접는 움직임 ── 노란 단추로 접을 때 창 자리에서 띠 자리로 줄어드는 빈 창(그림자 창)을 FLY_S 초 동안 보인다(자리는 ⟦창 판단⟧ flyFrames).
+  // 진짜 창은 이미 숨겼고 크기·자리를 건드리지 않는다(저장된 창 크기가 그대로 · 웹 보기가 다시 그려지지 않음).
+  // 그림자 창은 마우스를 받지 않고(띠 올려 두기·누르기가 그대로 띠로 감) 입력 자리·앞자리를 가져가지 않는다. 움직임 줄이기를 켜면 보이지 않는다
+  function reduceMotion() {
+    if (env('PMCC_IW_RM') === '1') return true;
+    try { return !!$.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; } catch (e) { return false; }
+  }
+  function makeGhost() {
+    if (ghost) return;
+    ghost = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, STRIP_W, STRIP_H),
+            $.NSWindowStyleMaskBorderless | $.NSWindowStyleMaskNonactivatingPanel, $.NSBackingStoreBuffered, false);
+    ghost.level = $.NSFloatingWindowLevel;
+    ghost.hidesOnDeactivate = false;
+    ghost.floatingPanel = true;
+    ghost.releasedWhenClosed = false;
+    ghost.becomesKeyOnlyIfNeeded = true;
+    ghost.ignoresMouseEvents = true;
+    ghost.hasShadow = false;
+    ghost.opaque = false;
+    ghost.backgroundColor = $.NSColor.clearColor;
+    ghost.collectionBehavior = $.NSWindowCollectionBehaviorCanJoinAllSpaces | $.NSWindowCollectionBehaviorFullScreenAuxiliary;
+    try {
+      ghostBox = $.NSBox.alloc.initWithFrame($.NSMakeRect(0, 0, STRIP_W, STRIP_H));
+      ghostBox.boxType = $.NSBoxCustom;
+      ghostBox.titlePosition = $.NSNoTitle;
+      ghostBox.borderWidth = 2;
+      ghostBox.cornerRadius = 8;
+      ghostBox.borderColor = $.NSColor.colorWithSRGBRedGreenBlueAlpha(1, 1, 1, 0.9);
+      ghostBox.autoresizingMask = $.NSViewWidthSizable | $.NSViewHeightSizable;
+      ghost.contentView = ghostBox;
+    } catch (e) { ghostBox = null; log('움직임 테두리를 못 그림: ' + e); }
+  }
+  function stopFly() {
+    if (flyTimer) { flyTimer.invalidate; flyTimer = null; }
+    flyQueue = [];
+    if (ghost) ghost.orderOut($.nil);
+  }
+  function fly(from, to, waiting) {
+    stopFly();
+    if (reduceMotion()) { tlog('fly skipped reduce-motion'); return; }
+    var frames = flyFrames(from, to, FLY_STEPS);
+    if (!frames.length) return;
+    try {
+      makeGhost();
+      var fill = waiting ? hexColor(STRIP_BLUE, 0.35) : $.NSColor.colorWithSRGBRedGreenBlueAlpha(0.55, 0.57, 0.60, 0.35);
+      if (ghostBox) ghostBox.fillColor = fill; else ghost.backgroundColor = fill;
+      ghost.setFrameDisplay($.NSMakeRect(from[0], from[1], from[2], from[3]), false);
+      ghost.orderFrontRegardless;
+      flyQueue = frames;
+      flyTimer = $.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(FLY_S / FLY_STEPS, ctl, 'flyStep:', $.nil, true);
+      $.NSRunLoop.currentRunLoop.addTimerForMode(flyTimer, $.NSRunLoopCommonModes);
+      tlog('fly ' + from.join(',') + ' > ' + to.join(','));
+    } catch (e) { stopFly(); log('접는 움직임 오류: ' + e); }
+  }
+  function flyStep() {
+    var f = flyQueue.shift();
+    if (!f || !ghost) { stopFly(); tlog('fly done'); return; }
+    ghost.setFrameDisplay($.NSMakeRect(f[0], f[1], f[2], f[3]), true);
+  }
   function screensChanged() {
     try { fitMax(); } catch (e) {}
     if (edge) edge.screens();
@@ -888,6 +1042,7 @@ function run(argv) {
       // ── 가장자리 띠 · 최소화 칸 · 첫 실행 초점 ──
       'collapse:': { types: ['void', ['id']], implementation: function (s) { try { edge.collapse('yellow'); } catch (e) { log('띠로 접기 오류: ' + e); } } },
       'stripHover:': { types: ['void', ['id']], implementation: function (t) { hoverTimer = null; try { edge.hoverFire(); } catch (e) { log('띠 펴기 오류: ' + e); } } },
+      'flyStep:': { types: ['void', ['id']], implementation: function (t) { try { flyStep(); } catch (e) { stopFly(); log('접는 움직임 오류: ' + e); } } },
       'screensChanged:': { types: ['void', ['id']], implementation: function (n) { try { screensChanged(); } catch (e) { log('화면 바뀜 처리 오류: ' + e); } } },
       'windowWillMiniaturize:': { types: ['void', ['id']], implementation: function (n) { applyTile(); } },
       'windowDidMiniaturize:': { types: ['void', ['id']], implementation: function (n) { noteMove('hide', 'dock'); tlog('miniaturized'); } },
@@ -924,9 +1079,11 @@ function run(argv) {
     }
   });
   var ctl = $.PMCCIssueWindowCtl.alloc.init;
+  // 띠 보기 = 그림 보기(NSImageView)의 하위 — 둘레 줄 그림을 자기가 보인다. 줄 그림을 따로 붙인 아래 보기로 두면 누르기가 그 보기로 가
+  // 아래 mouseDown 이 안 불린다(그래서 하위 보기를 두지 않는다). 누르기·올려 두기·첫 누르기는 아래 메서드가 그대로 받는다
   ObjC.registerSubclass({
     name: 'PMCCIssueStripView',
-    superclass: 'NSView',
+    superclass: 'NSImageView',
     methods: {
       'acceptsFirstMouse:': { types: ['bool', ['id']], implementation: function (ev) { return true; } },
       'mouseDown:': { types: ['void', ['id']], implementation: function (ev) { try { edge.click(); } catch (e) { log('띠 누르기 오류: ' + e); } } },
@@ -974,7 +1131,7 @@ function run(argv) {
   panel.delegate = ctl;
   var edge = makeEdge({
     now: nowS, buttons: function () { return Number($.NSEvent.pressedMouseButtons) || 0; }, panelFrame: frameNow, screens: screensArr,
-    main: function () { return visArr($.NSScreen.mainScreen); }, dock: dockSide,
+    main: function () { return visArr($.NSScreen.mainScreen); }, dock: dockInfo,
     placeStrip: function (f) { makeStrip(); strip.setFrameDisplay($.NSMakeRect(f[0], f[1], f[2], f[3]), true); },
     showStrip: function () { makeStrip(); strip.orderFrontRegardless; },
     hideStrip: function () { if (strip) strip.orderOut($.nil); },
@@ -986,6 +1143,7 @@ function run(argv) {
       fitMax();
     },
     paint: paintStrip, note: noteMove,
+    fly: fly, stopFly: stopFly,
     saveFrame: function () { if (saveTimer) { saveTimer.invalidate; saveTimer = null; } prefs.frame = frameNow(); savePrefs(); },
     timer: function (s) {
       stopHoverTimer();

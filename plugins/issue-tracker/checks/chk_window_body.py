@@ -32,8 +32,12 @@
   도는 중·예정·꺼짐·살펴볼 것은 늘 펼침 · 접기는 단추(초점 유지). 진짜 창의 마우스·그림은 손 점검(창을 따로 띄워 찍음)으로 본다
 가장자리 띠·최소화 칸·첫 실행 초점·치우기 기록(2026-12-10 ISS-2026-12-10-tracker-window-float-dock-icon · 원님 DEC-20261210-287
   「1 창 동작 : 가장자리 띠 / 2 띠 색만 파랑색으로 (dock 아이콘 색상) / 3 Dock 표시 : 추천대로 / 4 아이콘시안 C 떠 있는 창」):
-  EdgeStripPlacement*  띠는 창이 있던 화면의 가까운 옆 끝 · 창 위쪽에 맞춤 · Dock 이 붙은 쪽은 피함 · 모니터를 빼면 남은 화면 안으로 ·
-                       어떤 경우에도 띠 전체가 한 화면 안
+  EdgeStripPlacement*  띠는 창이 있던 화면의 가까운 옆 끝 · 창 위쪽에 맞춤 · 띠 높이에서 다른 모니터와 맞닿은 끝과 Dock 이 실제로 보이게
+                       붙은 끝은 피함(반대쪽도 그렇면 가까운 끝) · Dock 방향 설정만으로는 안 뒤집음(2026-12-14 실측 결함 · 그날 이 맥 배치 사례) ·
+                       모니터를 빼면 남은 화면 안으로 · 어떤 경우에도 띠 전체가 한 화면 안
+  EdgeStripRings*      띠 둘레 바깥 어두운 줄 · 안쪽 흰 줄 — 어떤 바탕이든 둘 중 하나는 3:1 이상(흰·검은·그날 남색 바탕 + 바탕 전부 훑기) ·
+                       가운데는 비워 채움색이 보임 · StripRingDrawing 은 그 그림을 실제 맥 그리기로 그려 픽셀을 읽는다(창은 안 만듦)
+  EdgeStripFly*        접을 때 창 자리 → 띠 자리로 줄어드는 움직임의 자리들(끝은 띠 자리 · 줄어들기만 · 0.15~0.4초)
   EdgeStripOpening*    누르면 늘 펼침 · 올려 두기는 마우스 단추를 누른 채(끌고 온 것)면 안 펼침 · 접은 직후 잠깐은 안 펼침
   EdgeStripWaitColor*  답 기다림(meta.glow 의 w)이 하나라도 있으면 파랑(아이콘 C 바탕색 그대로) · 없거나 깨지면 회색
   MoveLog*             치우기·다시 부르기 한 줄에는 시각·종류·방식만 · Dock 최소화와 띠로 접기는 같은 「치우기」 · 64KB 넘으면 새 쪽 절반
@@ -257,8 +261,10 @@ SC.place_many = function (cases) {
 # ── 가장자리 띠·치우기 기록·첫 실행 초점(맥 창 판단 덩어리) ──
 STRIP_DRIVER = r"""
 SC.strip_many = function (cases) {
-  return JSON.stringify(cases.map(function (c) { return stripFrame(c.panel, c.screens, c.main, c.avoid || ''); }));
+  return JSON.stringify(cases.map(function (c) { return stripFrame(c.panel, c.screens, c.main, c.dock !== undefined ? c.dock : (c.avoid || '')); }));
 };
+SC.strip_rings = function (a) { return JSON.stringify({rings: STRIP_RINGS, rects: stripRings(a[0], a[1])}); };
+SC.fly = function (a) { return JSON.stringify({frames: flyFrames(a.from, a.to, a.steps), s: FLY_S, steps: FLY_STEPS}); };
 SC.strip_consts = function () {
   return JSON.stringify({w: STRIP_W, h: STRIP_H, hover: HOVER_OPEN_S, quiet: COLLAPSE_QUIET_S, blue: STRIP_BLUE, max: MOVES_MAX, give: GIVE_BACK_S});
 };
@@ -285,7 +291,9 @@ SC.edge = function (a) {
     saveFrame: function () { calls.push('saveFrame:' + panel.join(',')); },
     timer: function (s) { timerAt = t + s; calls.push('timer:' + (Math.round(s * 100) / 100)); },
     cancelTimer: function () { timerAt = null; calls.push('cancel'); },
-    tlog: function () {}, closing: function () { return closing; }, minimized: function () { return mini; }
+    tlog: function () {}, closing: function () { return closing; }, minimized: function () { return mini; },
+    fly: function (from, to, w) { calls.push('fly:' + from.join(',') + '>' + to.join(',') + ':' + w); if (a.flyThrows) throw new Error('지어낸 움직임 실패'); },
+    stopFly: function () { calls.push('stopFly'); }
   };
   var e = makeEdge(io, {minWH: [340, 260], defWH: [340, 500]});
   var snaps = [];
@@ -720,6 +728,7 @@ class PureBlocks(_JS):
 MAIN = [0, 0, 1512, 944]
 LEFT = [-1920, -200, 1920, 1055]
 RIGHT = [1512, 0, 2560, 1415]
+MAIN_FULL = [0, 0, 1512, 982]          # MAIN 의 전체 틀(메뉴 막대 포함 · 보이는 영역은 MAIN)
 
 
 class FramePlacement(_JS):
@@ -1267,15 +1276,80 @@ class EdgeStripPlacement(_JS):
         self.assertEqual(r["frame"][0], 0)
         self.assertEqual(r["frame"][2:], [c["w"], c["h"]])
 
-    def test_the_dock_side_is_avoided(self):
-        """원님 Dock 은 왼쪽에 숨어 있다(2026-12-10 실측) — 왼쪽 끝 띠는 Dock 을 꺼내려다 펼쳐진다."""
+    def test_the_dock_side_is_avoided_when_the_dock_is_really_on_that_screen_side(self):
+        """Dock 이 보이게 붙어 있으면 그 화면의 보이는 영역이 그 옆에서 줄어든다 — 그때만 반대쪽 끝으로 간다."""
         c = self.js("strip_consts")
-        r = self.strips([{"panel": [40, 100, 340, 500], "screens": [MAIN], "main": MAIN, "avoid": "left"},
-                         {"panel": [1100, 100, 340, 500], "screens": [MAIN], "main": MAIN, "avoid": "right"},
-                         {"panel": [1100, 100, 340, 500], "screens": [MAIN], "main": MAIN, "avoid": "bottom"}])
-        self.assertEqual((r[0]["side"], r[0]["frame"][0]), ("right", 1512 - c["w"]))
-        self.assertEqual((r[1]["side"], r[1]["frame"][0]), ("left", 0))
-        self.assertEqual(r[2]["side"], "right", "아래 Dock 은 옆 끝과 안 겹친다")
+        docked_left, docked_right = [70, 0, 1442, 944], [0, 0, 1442, 944]
+        r = self.strips([{"panel": [140, 100, 340, 500], "screens": [docked_left], "main": docked_left,
+                          "dock": {"side": "left", "full": [MAIN_FULL]}},
+                         {"panel": [1000, 100, 340, 500], "screens": [docked_right], "main": docked_right,
+                          "dock": {"side": "right", "full": [MAIN_FULL]}}])
+        self.assertEqual((r[0]["side"], r[0]["frame"][0], r[0]["why"]), ("right", 1512 - c["w"], "dock"), r[0])
+        self.assertEqual((r[1]["side"], r[1]["frame"][0], r[1]["why"]), ("left", 0, "dock"), r[1])
+
+    def test_the_dock_setting_alone_does_not_flip(self):
+        """2026-12-14 실측 결함: Dock 방향 설정(left)만 보고 Dock 이 없는 모니터에서도 띠를 반대쪽 끝으로 뒤집었다.
+        자동 숨김이면 보이는 영역이 안 줄어 Dock 이 어느 화면에 있는지 모른다 — 모르면 뒤집지 않는다(가까운 쪽)."""
+        r = self.strips([{"panel": [40, 100, 340, 500], "screens": [MAIN], "main": MAIN, "dock": {"side": "left", "full": [MAIN_FULL]}},
+                         {"panel": [40, 100, 340, 500], "screens": [MAIN], "main": MAIN, "dock": "left"},
+                         {"panel": [40, 100, 340, 500], "screens": [MAIN], "main": MAIN, "dock": {"side": "left"}},
+                         {"panel": [1100, 100, 340, 500], "screens": [MAIN], "main": MAIN, "dock": {"side": "right", "full": [MAIN_FULL]}}])
+        self.assertEqual([(o["side"], o["why"]) for o in r], [("left", "near"), ("left", "near"), ("left", "near"), ("right", "near")], r)
+
+    def test_a_dock_on_another_screen_does_not_flip_this_one(self):
+        docked_left = [70, 0, 1442, 944]
+        r = self.strips([{"panel": [-1700, 100, 340, 500], "screens": [docked_left, LEFT], "main": docked_left,
+                          "dock": {"side": "left", "full": [MAIN_FULL, LEFT]}}])[0]
+        self.assertEqual((r["side"], r["frame"][0], r["why"]), ("left", -1920, "near"), r)
+
+    def test_a_bottom_dock_never_matters(self):
+        bottom = [0, 70, 1512, 874]
+        r = self.strips([{"panel": [40, 100, 340, 500], "screens": [bottom], "main": bottom, "dock": {"side": "bottom", "full": [MAIN_FULL]}},
+                         {"panel": [1100, 100, 340, 500], "screens": [bottom], "main": bottom, "dock": {"side": "bottom", "full": [MAIN_FULL]}}])
+        self.assertEqual([o["side"] for o in r], ["left", "right"])
+
+    def test_an_edge_shared_with_another_monitor_at_the_strip_height_is_skipped(self):
+        """그 끝이 띠 높이 안에서 다른 모니터와 맞닿아 있으면 마우스가 옆 화면으로 넘어가 띠에 멈추지 않는다 — 반대쪽 끝으로."""
+        c = self.js("strip_consts")
+        right_of_main = [1512, 0, 2560, 1415]
+        r = self.strips([
+            # 오른쪽 모니터의 왼쪽 절반 · 창 위쪽 600 → 띠 480~600 이 MAIN(0~944) 과 맞닿음 → 오른쪽 끝
+            {"panel": [1600, 100, 340, 500], "screens": [MAIN, right_of_main], "main": MAIN, "dock": {"side": "", "full": [MAIN_FULL, right_of_main]}},
+            # 같은 모니터 · 창 위쪽 1400 → 띠 1280~1400 은 MAIN(0~982) 위라 안 맞닿음 → 가까운 왼쪽 끝 그대로
+            {"panel": [1600, 900, 340, 500], "screens": [MAIN, right_of_main], "main": MAIN, "dock": {"side": "", "full": [MAIN_FULL, right_of_main]}},
+            # 전체 틀이 없으면(옛 다리) 보이는 영역으로 맞닿음을 잰다
+            {"panel": [1600, 100, 340, 500], "screens": [MAIN, right_of_main], "main": MAIN, "dock": ""}])
+        self.assertEqual((r[0]["side"], r[0]["frame"][0] + r[0]["frame"][2], r[0]["why"]), ("right", 1512 + 2560, "edge"), r[0])
+        self.assertEqual((r[1]["side"], r[1]["frame"][0], r[1]["why"]), ("left", 1512, "near"), r[1])
+        self.assertEqual((r[2]["side"], r[2]["why"]), ("right", "edge"), r[2])
+        self.assertEqual(r[0]["frame"][1:], [600 - c["h"], c["w"], c["h"]], "띠 높이는 창 위쪽 그대로")
+
+    def test_when_both_edges_have_a_problem_the_near_side_stays(self):
+        """양쪽 끝이 다 맞닿은 가운데 모니터 · Dock 이 붙은 쪽 대 맞닿은 쪽처럼 둘 다 문제면 가까운 쪽(한쪽만 문제면 문제없는 쪽)."""
+        mid, l, rt = [0, 0, 1000, 800], [-1000, 0, 1000, 800], [1000, 0, 1000, 800]
+        docked = [60, 0, 940, 800]
+        r = self.strips([{"panel": [100, 100, 340, 500], "screens": [mid, l, rt], "main": mid, "dock": {"side": "", "full": [mid, l, rt]}},
+                         {"panel": [600, 100, 340, 500], "screens": [mid, l, rt], "main": mid, "dock": {"side": "", "full": [mid, l, rt]}},
+                         {"panel": [100, 100, 340, 500], "screens": [docked, rt], "main": docked, "dock": {"side": "left", "full": [mid, rt]}}])
+        self.assertEqual([(o["side"], o["why"]) for o in r], [("left", "near"), ("right", "near"), ("left", "near")], r)
+
+    def test_this_mac_on_2026_12_14(self):
+        """결함이 난 그날 맥의 화면 배치(내장 화면 = 주 화면 · 큰 모니터는 그 위 · 다른 모니터는 왼쪽 위 · Dock 왼쪽 자동 숨김)와
+        접을 때 저장된 창 자리(큰 모니터 왼쪽 절반). 큰 모니터 왼쪽 끝(x 768)은 왼쪽 위 모니터 오른쪽 끝(-2240 + 3008 = 768)과 맞닿는다.
+        띠 높이 2632~2752 가운데 2632~2674 가 왼쪽 위 모니터(982~2674)와 겹친다 → 가까운 왼쪽 끝을 버리고 오른쪽 끝.
+        이유는 Dock 설정이 아니라 맞닿음이다(why = edge · Dock 설정을 빼도 같은 자리)."""
+        built_in_vis, built_in = [0, 0, 1512, 949], [0, 0, 1512, 982]
+        upper, upper_left = [768, 982, 3200, 1800], [-2240, 982, 3008, 1692]
+        panel = [2054, 1848, 340, 904]
+        cases = [{"panel": panel, "screens": [built_in_vis, upper, upper_left], "main": built_in_vis,
+                  "dock": {"side": side, "full": [built_in, upper, upper_left]}} for side in ("left", "")]
+        r = self.strips(cases)
+        for o in r:
+            self.assertEqual((o["side"], o["frame"], o["why"]), ("right", [3956, 2632, 12, 120], "edge"), o)
+        # 왼쪽 위 모니터가 없으면(맞닿지 않으면) 가까운 왼쪽 끝 — 자동 숨김 Dock 설정이 왼쪽이어도 뒤집지 않는다
+        alone = self.strips([{"panel": panel, "screens": [built_in_vis, upper], "main": built_in_vis,
+                              "dock": {"side": "left", "full": [built_in, upper]}}])[0]
+        self.assertEqual((alone["side"], alone["frame"], alone["why"]), ("left", [768, 2632, 12, 120], "near"), alone)
 
     def test_window_on_the_right_monitor_folds_on_that_monitor(self):
         r = self.strips([{"panel": [2600, 400, 400, 600], "screens": [MAIN, LEFT, RIGHT], "main": MAIN},
@@ -1358,6 +1432,171 @@ class EdgeStripWaitColor(_JS):
         first_fill = re.search(r'<path[^>]*fill="(#[0-9A-Fa-f]{6})"', svg).group(1)
         self.assertEqual(c["blue"].upper(), first_fill.upper())
         self.assertEqual(c["blue"].upper(), "#0071E3")
+
+
+# ── 띠 테두리 대비(2026-12-14 실측: 파랑 띠와 짙은 남색 바탕화면 대비 1.9~2.2:1 · 회색이어도 2.1:1 → 띠를 못 찾음) ──
+def _lum(rgb):
+    """WCAG 상대 밝기(sRGB 0~255)."""
+    def ch(v):
+        v = v / 255.0
+        return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = (ch(v) for v in rgb[:3])
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast(a, b):
+    la, lb = _lum(a), _lum(b)
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+
+
+def _rgb(hexcolor):
+    return tuple(int(hexcolor[i:i + 2], 16) for i in (1, 3, 5))
+
+
+# 바탕 셋: 흰 바탕 · 검은 바탕 · 2026-12-14 이 맥 바탕화면의 띠 둘레 실측(짙은 남색 · 진단 보고의 픽셀 값)
+BACKGROUNDS = {"white": (255, 255, 255), "black": (0, 0, 0), "navy": (57, 85, 124)}
+
+
+class EdgeStripRings(_JS):
+    """띠 둘레에 바깥 어두운 줄 + 안쪽 흰 줄을 두른다. 어떤 바탕이든 둘 중 하나는 바탕과 3:1 이상 — 채움색(파랑·회색)은 그대로."""
+
+    def rings(self, w=12, h=120):
+        return self.js("strip_rings", [w, h])
+
+    def test_a_dark_outer_line_and_a_light_inner_line(self):
+        r = self.rings()["rings"]
+        self.assertEqual(len(r), 2, r)
+        (w_out, c_out), (w_in, c_in) = r
+        self.assertLess(_lum(_rgb(c_out)), 0.05, "바깥 줄은 어두운 색(밝은 바탕용)")
+        self.assertGreater(_lum(_rgb(c_in)), 0.9, "안쪽 줄은 밝은 색(어두운·파란 바탕용)")
+        for width in (w_out, w_in):
+            self.assertEqual(width, int(width), "점 경계에 맞춰야 흐려지지 않는다")
+            self.assertGreaterEqual(width, 1)
+        self.assertLessEqual(w_out + w_in, 3, "12pt 띠에서 채움색 자리가 6pt 는 남아야 한다")
+
+    def test_lines_cover_the_border_once_and_leave_the_middle_to_the_fill(self):
+        for w, h in ((12, 120), (12, 60), (8, 40)):
+            got = self.rings(w, h)
+            grid = [[[] for _ in range(w)] for _ in range(h)]
+            for x, y, rw, rh, col in got["rects"]:
+                for yy in range(int(y), int(y + rh)):
+                    for xx in range(int(x), int(x + rw)):
+                        grid[yy][xx].append(col)
+            band = 0
+            for width, col in got["rings"]:
+                for yy in range(h):
+                    for xx in range(w):
+                        d = min(xx, yy, w - 1 - xx, h - 1 - yy)
+                        if band <= d < band + width:
+                            self.assertEqual(grid[yy][xx], [col], (w, h, xx, yy))
+                band += width
+            for yy in range(h):
+                for xx in range(w):
+                    if min(xx, yy, w - 1 - xx, h - 1 - yy) >= band:
+                        self.assertEqual(grid[yy][xx], [], "가운데는 비워 채움색(창 바탕색)이 보인다 %r" % ((w, h, xx, yy),))
+
+    def test_every_background_meets_3_to_1_with_one_of_the_lines(self):
+        cols = [_rgb(c) for _, c in self.rings()["rings"]]
+        for name, bg in BACKGROUNDS.items():
+            self.assertGreaterEqual(max(contrast(c, bg) for c in cols), 3.0, name)
+        steps = range(0, 256, 17)
+        for bg in [(v, v, v) for v in range(256)] + [(r, g, b) for r in steps for g in steps for b in steps]:
+            self.assertGreaterEqual(max(contrast(c, bg) for c in cols), 3.0, bg)
+
+    def test_the_old_strip_failed_the_navy_desktop(self):
+        """고치기 전 모습(채움색만)이 실측 바탕에서 3:1 에 못 미쳤다는 것을 숫자로 남긴다 — 테두리가 없어지면 다시 이 값이 된다."""
+        self.assertLess(contrast(_rgb("#0071E3"), BACKGROUNDS["navy"]), 3.0)
+        grey = tuple(round(v * 255) for v in (0.55, 0.57, 0.60))
+        self.assertLess(contrast(grey, BACKGROUNDS["navy"]), 3.0)
+
+
+@unittest.skipUnless(os.path.exists(OSASCRIPT), "맥 기본 JavaScript(osascript)가 없는 기계")
+class StripRingDrawing(unittest.TestCase):
+    """띠 테두리 그림을 실제 맥 그리기(NSImage)로 그려 픽셀을 읽는다 — 창은 만들지 않는다(화면에 아무것도 안 뜬다).
+    판단 덩어리의 stripRings 만 맞고 그리는 쪽이 색·자리를 틀리면(예: 색 이름 오타 · 위아래 뒤집힘) 여기서 잡힌다."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = support.tmpdir("iw-ring-")
+        core = cut(JS_FILE, "⟦창 판단 시작⟧", "⟦창 판단 끝⟧")
+        draw = cut(JS_FILE, "⟦띠 그림 시작⟧", "⟦띠 그림 끝⟧")
+        cls.draw_src = draw
+        cls.prog = os.path.join(cls.tmp, "ring.js")
+        with open(cls.prog, "w", encoding="utf-8") as fh:
+            fh.write("ObjC.import('Cocoa');\n" + core + "\n" + draw + "\n" + RING_DRIVER)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def sample(self, points):
+        r = subprocess.run([OSASCRIPT, "-l", "JavaScript", self.prog, json.dumps(points)], capture_output=True, text=True,
+                           encoding="utf-8", timeout=90)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_drawing_block_makes_no_window(self):
+        for word in ("NSPanel", "NSWindow", "orderFront", "setFrame"):
+            self.assertNotIn(word, self.draw_src)
+
+    def test_pixels_have_the_lines_and_a_clear_middle(self):
+        # 점(pt · 아래가 0): 바깥 줄 · 안쪽 줄 · 가운데 · 위 바깥 줄 · 위 안쪽 줄 · 오른쪽 바깥 줄
+        got = self.sample([[0.5, 60], [2, 60], [6, 60], [6, 119.5], [6, 118], [11.5, 60]])
+        outer, inner, mid, top_outer, top_inner, right_outer = got["px"]
+        self.assertEqual(got["size"], [12, 120])
+        for px in (outer, inner, top_outer, top_inner, right_outer):
+            self.assertEqual(px[3], 255, got)
+        self.assertEqual(mid[3], 0, "가운데는 투명 — 창 바탕색(파랑·회색 채움)이 그대로 보인다")
+        self.assertLess(_lum(outer), 0.05, outer)
+        self.assertLess(_lum(top_outer), 0.05, top_outer)
+        self.assertLess(_lum(right_outer), 0.05, right_outer)
+        self.assertGreater(_lum(inner), 0.9, inner)
+        self.assertGreater(_lum(top_inner), 0.9, top_inner)
+        for name, bg in BACKGROUNDS.items():
+            self.assertGreaterEqual(max(contrast(outer, bg), contrast(inner, bg)), 3.0, (name, outer, inner))
+
+
+RING_DRIVER = r"""
+function run(argv) {
+  var img = stripRingImage(STRIP_W, STRIP_H), pts = JSON.parse(argv[0]);
+  var rep = $.NSBitmapImageRep.imageRepWithData(img.TIFFRepresentation), k = rep.pixelsWide / img.size.width;
+  var px = pts.map(function (p) {
+    var c = rep.colorAtXY(Math.floor(p[0] * k), rep.pixelsHigh - 1 - Math.floor(p[1] * k));
+    var s = c.colorUsingColorSpace($.NSColorSpace.sRGBColorSpace);
+    if (!s || s.isNil()) return [0, 0, 0, Math.round(c.alphaComponent * 255)];
+    return [s.redComponent, s.greenComponent, s.blueComponent, s.alphaComponent].map(function (v) { return Math.round(v * 255); });
+  });
+  return JSON.stringify({size: [img.size.width, img.size.height], px: px});
+}
+"""
+
+
+class EdgeStripFly(_JS):
+    """노란 단추로 접을 때 창 자리에서 띠 자리로 줄어드는 짧은 움직임(2026-12-14: 띠가 창에서 약 1,560pt 떨어진 끝에 생겨 창이 사라진 줄 앎)."""
+
+    def test_frames_go_from_the_window_to_the_strip_and_shrink(self):
+        frm, to = [2054, 1848, 340, 904], [3956, 2632, 12, 120]
+        c = self.js("fly", {"from": frm, "to": to, "steps": 12})
+        f = c["frames"]
+        self.assertEqual(len(f), 12)
+        self.assertEqual(f[-1], to, "마지막은 띠 자리 그대로")
+        for a, b in zip([frm] + f, f):
+            self.assertLessEqual(b[2], a[2] + 1e-9)
+            self.assertLessEqual(b[3], a[3] + 1e-9)
+            self.assertGreaterEqual(b[0], a[0] - 1e-9, "띠 쪽으로만 간다")
+        self.assertGreater(f[0][2], to[2], "첫 차례는 아직 창 크기 쪽")
+
+    def test_short_enough_not_to_wait_for(self):
+        c = self.js("fly", {"from": [0, 0, 340, 500], "to": [1500, 0, 12, 120], "steps": 1})
+        self.assertTrue(0.15 <= c["s"] <= 0.4, c["s"])
+        self.assertGreaterEqual(c["steps"], 6)
+        self.assertGreaterEqual(c["s"] / c["steps"], 1 / 61.0, "화면 갱신보다 잘게 쪼개지 않는다")
+        self.assertEqual(c["frames"], [[1500, 0, 12, 120]])
+
+    def test_bad_frames_make_no_motion(self):
+        for frm in (None, [1, 2], ["a", 1, 2, 3], [1, 2, None, 4]):
+            self.assertEqual(self.js("fly", {"from": frm, "to": [0, 0, 12, 120], "steps": 12})["frames"], [], frm)
+        self.assertEqual(self.js("fly", {"from": [0, 0, 340, 500], "to": [0, 0, 12, 120], "steps": 0})["frames"], [])
 
 
 class MoveLog(_JS):
@@ -1561,6 +1800,36 @@ class EdgeStripFlow(_JS):
         r = self.run_edge([["collapse", "y"], ["click", None]])
         self.assertIn("showPanel:", r["calls"])
         self.assertEqual(r["panel"], [1100, 300, 340, 500])
+
+    def test_folding_shows_the_way_to_the_strip(self):
+        """접은 뒤(띠는 이미 보임) 창 자리 → 띠 자리 움직임을 한 번 — 상태(접힘·기록)는 움직임을 기다리지 않는다."""
+        r = self.run_edge([["collapse", "y"]])
+        c = r["calls"]
+        fly = [x for x in c if x.startswith("fly:")]
+        self.assertEqual(fly, ["fly:1100,300,340,500>1500,680,12,120:false"], c)
+        self.assertLess(c.index("showStrip"), c.index(fly[0]))
+        self.assertLess(c.index("note:hide:strip"), c.index(fly[0]))
+
+    def test_waiting_colour_goes_with_the_motion(self):
+        r = self.run_edge([["setWaiting", True], ["collapse", "y"]])
+        self.assertTrue(any(x.startswith("fly:") and x.endswith(":true") for x in r["calls"]), r["calls"])
+
+    def test_a_failed_motion_still_folds(self):
+        r = self.run_edge([["collapse", "y"], ["click", None]], flyThrows=True)
+        c = r["calls"]
+        self.assertIn("ret:collapse:true", c)
+        self.assertIn("ret:click:true", c)
+        self.assertEqual(c.count("note:hide:strip"), 1)
+
+    def test_opening_stops_the_motion_before_the_window_comes_back(self):
+        r = self.run_edge([["collapse", "y"], ["wait", 0.1], ["click", None]])
+        c = r["calls"]
+        self.assertIn("stopFly", c)
+        self.assertLess(c.index("stopFly"), c.index("showPanel:"))
+
+    def test_a_refused_fold_has_no_motion(self):
+        r = self.run_edge([["mini", True], ["collapse", "y"], ["mini", False], ["closing", True], ["collapse", "y"]])
+        self.assertFalse(any(x.startswith("fly:") for x in r["calls"]))
 
     def test_waiting_colour_is_painted_only_when_it_changes(self):
         r = self.run_edge([["setWaiting", True], ["setWaiting", True], ["setWaiting", False], ["setWaiting", False]])
