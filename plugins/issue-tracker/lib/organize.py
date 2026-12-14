@@ -8,7 +8,8 @@
 나눈 일:
   · 어느 이슈를 어디로 옮길지(뜻으로 묶기)는 Claude 가 정한다 — 제목만 보고 기계가 묶으면 틀린다. 이 파일은 그 안을 받아 ① 통째로
     따져 보고(고리 · 3단 넘김 · 끝난 이슈 · 다른 폴더) ② 사람에게 보일 꼴로 한 번에 그리고 ③ 「좋아」 뒤 한 번에 옮기고 ④ 한 번 되돌린다.
-  · 기록: issues.json 의 org[<폴더 이름>] = {plan(답을 기다리는 안) · undo(마지막 정리 전 모습) · nudge(마지막 제안 · 그때 메인)}.
+  · 기록: issues.json 의 org[<폴더 이름>] = {plan(답을 기다리는 안) · undo(마지막 정리 전 모습) · nudge(마지막 제안 · 그때 메인) ·
+    nudged(제안을 낸 시각 · 그 흐름의 조용한 접기를 알아보려고 · 한 번 보면 지움)}.
     Mindshare 폴더의 제안 기록은 org["ms:<폴더 열쇠>"](장부에는 쓰지 않는다 · 그 폴더 정리는 Mindshare 명령으로 · ms_turn).
   · 승인 전 안 옮김: 도구는 「보인 안(plan)」만 옮긴다. 훅이 붙는 화면(터미널 · IDE · 앱 Code)에서는 그 안을 보인 그 세션 · 그 폴더
     (전체 경로)의 사람 말이 안 뒤에 와야 옮기기를 허락한다(검증 2026-12-09 결함 ①② · PM 크리티컬). 안에는 표지(id) · 보인 폴더(where)를
@@ -353,10 +354,12 @@ def register(db, at, proj, moves, tools="mcp", where=None):
         _refuse(errs)
     st = _org(db, proj, make=True)
     if not final:
+        quiet = nudge_silent(db, at, proj)
         st.pop("plan", None)
         _baseline(db, at, proj, mains(db, proj))
         return ("[이슈 추적기] 옮길 것이 없습니다(모두 지금 자리 그대로). 사용자가 청한 정리면 「묶을 것이 없습니다」 한 줄만 알리세요."
-                + close_tail(db, at, proj, tools))
+                + ("" if quiet else close_tail(db, at, proj, tools)))
+    st.pop("nudged", None)                                # 안을 보였다 = 사용자와 이야기하는 흐름(조용한 제안 흐름이 아님)
     pid = secrets.token_hex(4)
     st["plan"] = {"at": ic.iso(at), "id": pid, "where": where, "moves": {str(n): to for n, to in final.items()},
                   "from": {str(n): _issue(db, n).get("pa") for n in final}}
@@ -527,10 +530,12 @@ def undo(db, at, proj, tools="mcp"):
 
 def dismiss(db, at, proj, tools="mcp"):
     """안을 접는다(사용자가 「그대로 둬」 · Claude 가 묶을 것을 못 찾음). 지금 메인을 기준으로 다시 조르지 않는다."""
+    quiet = nudge_silent(db, at, proj)                    # 안을 지우기 전에 본다(안을 본 뒤 「그대로 둬」는 이야기 흐름)
     _org(db, proj, make=True).pop("plan", None)
     _baseline(db, at, proj, mains(db, proj))
     return ("[이슈 추적기] 정리 안을 접었습니다(아무것도 옮기지 않음). 이 폴더에 새 메인 이슈가 %d개 넘게 쌓이기 전에는 다시 제안하지 "
-            "않습니다. 사용자가 청한 정리였으면 한 줄로만 알리세요." % (NUDGE_NEW_MAINS - 1) + close_tail(db, at, proj, tools))
+            "않습니다. 사용자가 청한 정리였으면 한 줄로만 알리세요." % (NUDGE_NEW_MAINS - 1)
+            + ("" if quiet else close_tail(db, at, proj, tools)))
 
 
 def run(store, at, proj, args, tools="mcp", where=None):
@@ -638,6 +643,20 @@ def close_tail(db, at, proj, tools="mcp"):
         return ""
 
 
+def nudge_silent(db, at, proj):
+    """정리 제안이 「묶을 것이 없으면 dismiss 만 하고 아무 말도 하지 마세요」라고 한 흐름인가 — 오늘 제안을 냈고(nudged) 그 뒤 보인 안이
+    없음. 그러면 정리 끝 닫기 물음을 붙이지 않는다(그날 물은 것으로도 안 적음 · 다음 대화 자리에 맡김 · 검증 2026-12-14 B: 두 글이 한
+    결과에 같이 나가 Claude 가 「아무 말도」를 따르면 그날 물음이 조용히 사라졌다). 표시는 한 번 보면 지운다(그 뒤 사용자가 청한 정리는 묻는다)."""
+    st = _org(db, proj)
+    if not isinstance(st, dict) or "nudged" not in st:
+        return False
+    v = st.pop("nudged", None)
+    t = ic.parse_t(v) if isinstance(v, str) else None
+    # 「그 뒤 보인 안이 없음」은 register 가 안을 남길 때 이 표시를 지우는 것으로 지킨다(안이 답을 기다리는 동안은 제안 자체를 안 냄 ·
+    # nudge_due). 같은 뜻의 검사를 여기 또 두면 어느 쪽을 지워도 시험이 못 잡아 뺐다(결함 넣기 2026-12-14)
+    return t is not None and ic.local_date(t) == ic.local_date(at)
+
+
 # ─── 제안 ──────────────────────────────────────────────────────
 def _baseline(db, at, key, now_mains):
     _org(db, key, make=True)["nudge"] = {"at": ic.iso(at), "mains": list(now_mains)}
@@ -678,6 +697,7 @@ def take_nudge(db, at, proj, tools="mcp"):
     if not nudge_due(db, at, proj, now_mains):
         return None
     _baseline(db, at, proj, now_mains)
+    _org(db, proj, make=True)["nudged"] = ic.iso(at)     # 이 제안 흐름의 조용한 접기에는 닫기 물음을 안 붙인다(nudge_silent)
     return nudge_text(len(now_mains), tools)
 
 
@@ -722,9 +742,9 @@ TOOL = {
         "번호] · change={번호: 새 부모} 를 함께 준다. 사용자가 답하기 전에는 apply 하지 않는다. ④ 「정리 되돌려」면 undo=true(마지막 정리 "
         "한 번). 「그대로 둬」거나 묶을 것이 없으면 dismiss=true. 3단을 넘기거나 고리가 생기는 안 · 끝난 이슈 · 다른 폴더 이슈는 통째로 "
         "거절한다(아무것도 안 바뀜). 정리가 끝나면 끝난 것 같은 열린 이슈를 묻는 글이 결과 끝에 붙을 수 있다.\n"
-        "⑤ 닫기 후보: closing=true 면 끝난 것 같은 열린 이슈(아래 일이 모두 끝남 · 일을 마치고 확인을 기다림 · 15일 넘게 손대지 않음)와 "
+        "⑤ 닫기 후보: closing=true 면 끝난 것 같은 열린 이슈(아래 일이 모두 끝남 · 일을 마치고 확인을 기다림 · 15일째 손대지 않음)와 "
         "날짜가 된 보류 이슈를 사용자에게 한 번에 물을 글을 돌려준다(아무것도 안 닫음). 사용자가 답한 것만 issue_update(status=끝남) 로 "
-        "닫는다. 「아직 안 끝났어」면 keep=[이슈 번호들](다시 손대기 전에는 안 물음)."),
+        "닫는다. 「아직 안 끝났어」면 keep=[이슈 번호들](일주일 동안 안 물음)."),
     "inputSchema": {"type": "object", "properties": {
         "moves": {"type": "object", "additionalProperties": {"type": "string"},
                   "description": "정리 안: {\"<옮길 이슈 번호>\": \"<새 부모 번호>\" 또는 \"main\"} · 바뀌는 것만"},
@@ -736,5 +756,5 @@ TOOL = {
         "dismiss": {"type": "boolean", "description": "정리 안을 접는다(옮기지 않음)"},
         "closing": {"type": "boolean", "description": "끝난 것 같은 열린 이슈를 사용자에게 한 번에 물을 글(아무것도 안 닫음)"},
         "keep": {"type": "array", "items": {"type": "string"},
-                 "description": "사용자가 「아직 안 끝났어」라고 한 이슈 번호들(다시 손대기 전에는 닫기 후보로 안 물음)"}}},
+                 "description": "사용자가 「아직 안 끝났어」라고 한 이슈 번호들(일주일 동안 · 그 이슈 자신이 바뀌기 전까지 닫기 후보로 안 물음)"}}},
 }

@@ -13,19 +13,24 @@
   · 후보 신호 셋(이 폴더 · 열린 이슈 · 열린 아래 일이 없음 · 기다리는 보류가 아님):
       kids  = 아래 일이 있고 모두 닫혔고 하나 이상은 끝남(전부 취소면 아님 · 일을 그만둔 것이지 끝낸 것이 아니다)
       ready = Claude 가 issue_update(ready=true)로 「일을 마치고 확인을 기다림」을 적었고 그 뒤 손대지 않음(rdy ≥ t1)
-      stale = 진행 상태로 STALE_DAYS 일 넘게 손대지 않음(issues_core.classify 의 날 수 · 잊혀진 문턱 15일과 같다)
+      stale = 진행 상태로 STALE_DAYS 일째부터 손대지 않음(issues_core.classify 의 날 수 · 잊혀진 문턱 15일과 같다)
     처음 설계는 「메모에 닫기 예고 낱말」이었으나 이 추적기 기록에는 메모 칸이 없다(말 · 답 글을 안 남김). 그래서 Claude 가 일을 마친 순간
     표시를 남기는 ready 로 바꿨다. 8~14일(잊혀져가는)을 넣지 않은 까닭: 잠시 쉬는 일까지 「닫을까요」로 물으면 목록이 길어지고, 그 구간은
     이미 잊힘 알림이 알린다.
-  · 「아직 안 끝났어」(keep): 그 이슈의 지금 손댄 시각(t1)을 적어 두고, 다시 손대기 전에는 묻지 않는다. 손대지도 끝내지도 않는 일은 잊힘
-    알림이 계속 알린다. keep 은 손댄 날을 옮기지 않는다(옮기면 잊힘 알림이 가려진다).
-  · 오늘 볼 일(due): 이미 있는 「날짜까지 보류」(hold.until = 날짜)를 넓혀 쓴다. 그날부터 DUE_DAYS 일 동안, 그날 뒤로 손대지 않았으면 알린다
-    (그 뒤는 잊힘 알림 몫 · 8일째부터 잊혀져가는). 새 날짜 칸을 만들지 않은 까닭: 옛 판도 그대로 읽고, 「그날까지 조용히 · 그날부터 다시」가
+  · 「아직 안 끝났어」(keep): 적은 날과 그 이슈 자신의 모습(제목 · 상태 · 부모 · 보류 · 확인 표시 · 파생 표시의 지문)을 적어 두고,
+    KEEP_DAYS 일이 지나거나 그 모습이 바뀌기 전에는 묻지 않는다. 손댄 시각(t1)으로 묶지 않는 까닭(검증 2026-12-14 A): 서브를 만들거나
+    끝내면 위 메인의 손댄 시각도 옮겨져(_touch_above), 서브를 차례로 끝내는 긴 메인이 「아직」 다음 날부터 날마다 다시 물렸다.
+    그 이슈 자신이 바뀌면(사용자가 그 이슈를 다시 다룸 · Claude 가 새로 「확인을 기다림」을 적음) 새 신호라 바로 다시 묻는다.
+    keep 은 손댄 날을 옮기지 않는다(옮기면 잊힘 알림이 가려진다). 7일인 까닭: 진행 문턱(0~7일)과 같은 한 주 · 끝난 메인이 그보다 오래 열려
+    있지 않게. 14일이면 긴 메인을 덜 묻지만 정말 끝난 메인도 두 주를 더 연다.
+  · 오늘 볼 일(due): 이미 있는 「날짜까지 보류」(hold.until = 날짜)를 넓혀 쓴다. 그날을 포함해 8일(지난 날 수 0~DUE_DAYS) 동안, 그날 뒤로
+    손대지 않았으면 알린다(그 뒤는 잊힘 알림 몫 · 8일째부터 잊혀져가는). 새 날짜 칸을 만들지 않은 까닭: 옛 판도 그대로 읽고, 「그날까지 조용히 · 그날부터 다시」가
     보류 기한의 뜻과 같다. 메모 글에서 날짜를 뽑지 않는다(오탐).
   · 하루 한 번: 폴더 이름마다 하루 첫 대화 자리를 쓴 날(slot)과 그날 물은 이슈(day · asked)를 따로 적는다. 세션 시작은 그날 한 번만
     묻고(slot), 어느 길로 묻든 그날 이미 물은 이슈는 다시 싣지 않는다(「아니오」·「나중에」 한 날은 다시 안 물음 · 「나중에」나 답 없음은 다음 날
     다시). 둘을 가른 까닭: 정리 끝에 붙는 물음(오늘 볼 일은 안 실음)이 그날 자리를 써 버리면 그날 볼 일을 못 알린다. 물을 것이 없으면 쓰지 않는다.
-  · 기록: issues.json 의 closing[<폴더 이름>] = {slot, day, asked[번호…], keep{번호: 손댄 시각}}. 말 원문은 남기지 않는다.
+  · 기록: issues.json 의 closing[<폴더 이름>] = {slot, day, asked[번호…], keep{번호: {at 적은 시각, own 그 이슈 모습의 지문}}}.
+    말 원문 · 제목은 남기지 않는다(지문은 sha256 앞 16자).
   · 끄는 값 ISSUE_TRACKER_CLOSE_ASK=0 이면 닫기 물음(하루 첫 대화 · 정리 끝)을 안 한다. 오늘 볼 일은 사용자가 날짜를 정한 일이라 그대로
     알린다(규칙 글을 끄면 ISSUE_TRACKER_GUIDE=off 둘 다 없음 · 훅이 본다).
 표준 라이브러리만 · 3.9.
@@ -33,6 +38,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
 import os
 
 import issues_core as ic
@@ -44,7 +51,9 @@ HEAD = "[이슈 추적기 · 닫기 후보]"
 DUE_HEAD = "[이슈 추적기 · 오늘 볼 일]"
 PASTE = "[붙일 글]"
 STALE_DAYS = ic.FADING_MAX_DAYS + 1     # 15 = 잊혀진 문턱(judge 규칙 ①)
-DUE_DAYS = ic.RUN_MAX_DAYS              # 7 = 그 뒤는 잊혀져가는(잊힘 알림 몫)
+DUE_DAYS = ic.RUN_MAX_DAYS              # 7 = 지난 날 수 0~7(그날 포함 8일) · 그 뒤는 잊혀져가는(잊힘 알림 몫)
+KEEP_DAYS = 7                           # 「아직 안 끝났어」가 그 이슈를 묻지 않는 날 수(적은 날부터 · 그 이슈 자신이 바뀌면 그 전에 풀림)
+OWN = ("title", "st", "pa", "hold", "rdy", "dfrom")   # 「그 이슈 자신의 모습」 — 아래 일 작업은 이 칸을 안 바꾼다(손댄 시각 t1 · kids · cw 는 뺌)
 SHOW_MAX = 7                            # 한 번에 묻는 수(넘으면 「외 N건은 다음에」 · 센 순서대로)
 TITLE_CUT = 28
 WHY_READY, WHY_KIDS, WHY_STALE = "ready", "kids", "stale"
@@ -74,6 +83,20 @@ def _rec(db, proj, make=False):
 def _keeps(db, proj):
     k = _rec(db, proj).get("keep")
     return k if isinstance(k, dict) else {}
+
+
+def own_mark(it):
+    """그 이슈 자신의 모습 지문(OWN 칸만 · 제목 원문을 기록에 따로 남기지 않게 sha256 앞 16자)."""
+    raw = json.dumps({k: it.get(k) for k in OWN}, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _kept(it, rec, at):
+    """「아직 안 끝났어」가 아직 살아 있나: 적은 꼴이 맞고 · 그 이슈 모습이 그대로이고 · KEEP_DAYS 가 안 지남. 앞 꼴(손댄 시각 글)은 안 믿는다."""
+    if not isinstance(rec, dict) or rec.get("own") != own_mark(it):
+        return False
+    t = ic.parse_t(rec.get("at")) if isinstance(rec.get("at"), str) else None
+    return t is not None and ic.days_between(t, at) < KEEP_DAYS
 
 
 def _asked_today(db, at, proj):
@@ -124,7 +147,7 @@ def candidates(db, at, proj, skip=()):
     for it in db["issues"].values():
         if it.get("proj") != proj or it["st"] in ic.CLOSED or it["n"] in skip:
             continue
-        if keeps.get(str(it["n"])) == it.get("t1"):
+        if _kept(it, keeps.get(str(it["n"])), at):
             continue
         rec = states.get(it["n"]) or {}
         if _waiting(it, rec):
@@ -211,7 +234,7 @@ def block(proj, cands, dues, tools="mcp"):
     if shown:
         out.append("· 번호와 이슈: " + " · ".join("%d = %s" % (k, c["it"]["code"]) for k, c in enumerate(shown, 1)))
         out.append("· 닫기는 사용자가 답한 뒤에만 합니다. 「전부 닫아」 → 목록의 이슈마다 %s · 번호를 고르면 그 번호만 · 「아직 안 끝났어」"
-                   "(전부 또는 번호) → %s 로 적습니다(다시 손대기 전에는 묻지 않음) · 「나중에」나 다른 이야기 → 아무것도 하지 않습니다"
+                   "(전부 또는 번호) → %s 로 적습니다(일주일 동안 묻지 않음) · 「나중에」나 다른 이야기 → 아무것도 하지 않습니다"
                    "(다음 날 첫 대화에서 다시 묻습니다)." % (w["close"], w["keep"]))
         out.append("· 닫은 뒤에는 「[이슈] 닫음 N건(제목 …) · 되돌리려면 「다시 열어」」 한 줄로 알립니다. 도구가 열린 아래 일 가르기 표나 "
                    "물음을 돌려주면 평소 닫기 규칙대로 합니다.")
@@ -241,10 +264,10 @@ def _mark(db, at, proj, cands, slot=False):
     st["day"] = today
     st["asked"] = sorted(asked | {c["it"]["n"] for c in cands[:SHOW_MAX]})
     keeps = _keeps(db, proj)
-    if keeps:                                              # 끝났거나 없어졌거나 그 뒤 손댄 이슈의 「아직」은 버린다
+    if keeps:                                              # 끝났거나 없어졌거나 모습이 바뀌었거나 기한이 지난 「아직」은 버린다
         live = {k: v for k, v in keeps.items()
                 if isinstance(db["issues"].get(k), dict) and db["issues"][k]["st"] not in ic.CLOSED
-                and db["issues"][k].get("t1") == v}
+                and _kept(db["issues"][k], v, at)}
         if live:
             st["keep"] = live
         else:
@@ -289,7 +312,8 @@ def on_request(db, at, proj, tools="mcp"):
 
 
 def keep(db, at, proj, refs, tools="mcp"):
-    """「아직 안 끝났어」: 이 폴더의 열린 이슈들을 다시 손대기 전에는 닫기 후보로 묻지 않게 적는다. 하나라도 틀리면 아무것도 안 적는다."""
+    """「아직 안 끝났어」: 이 폴더의 열린 이슈들을 KEEP_DAYS 일 동안(그 이슈 자신이 바뀌면 그 전까지) 닫기 후보로 묻지 않게 적는다.
+    하나라도 틀리면 아무것도 안 적는다."""
     if not isinstance(refs, (list, tuple)):              # 글 하나 · 숫자 하나로 와도 받는다(도구 칸은 목록이지만 막지 않게)
         refs = [refs] if refs not in (None, "") else []
     refs = [str(r).strip() for r in refs if str(r if r is not None else "").strip()]
@@ -311,7 +335,7 @@ def keep(db, at, proj, refs, tools="mcp"):
     st = _rec(db, proj, make=True)
     k = st.get("keep") if isinstance(st.get("keep"), dict) else {}
     for it in got:
-        k[str(it["n"])] = it.get("t1")
+        k[str(it["n"])] = {"at": ic.iso(at), "own": own_mark(it)}
     st["keep"] = k
-    return ("[이슈 추적기] 「아직 안 끝났어」로 적었습니다(%s). 이 이슈들은 다시 손대기 전에는 닫기 후보로 묻지 않습니다. 사용자에게 따로 "
-            "알리지 않아도 됩니다." % " · ".join("#%d %s" % (it["n"], _cut(it["title"])) for it in got))
+    return ("[이슈 추적기] 「아직 안 끝났어」로 적었습니다(%s). 이 이슈들은 %d일 동안, 또는 그 이슈 자신을 바꾸기 전까지는 닫기 후보로 "
+            "묻지 않습니다. 사용자에게 따로 알리지 않아도 됩니다." % (" · ".join("#%d %s" % (it["n"], _cut(it["title"])) for it in got), KEEP_DAYS))

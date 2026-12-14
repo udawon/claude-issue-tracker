@@ -2374,7 +2374,7 @@ def _tool_words(tools):
             "closing": "issue_organize(closing=true)"}
 
 
-def guide_text(status_mode="tell", tools="mcp"):
+def guide_text(status_mode="tell", tools="mcp", env=None):
     """이슈 자동 정리 규칙 전문(사용자가 「이슈로 만들어」라고 하지 않아도 Claude 가 만들고 3단으로 묶는다 · 만든 뒤 한 줄로 알린다).
     싣는 자리는 ISSUE_TRACKER_GUIDE 로 고른다: desc(issue_new 도구 설명) · start(세션 시작) · turn(매 말) · mcp(도구 서버 안내).
     문구의 바탕은 4단계 실험 시제품 v2(골드 44개 흐름 실측)다. 3·6·7번은 그 전 규칙에서 이어 온 것(상태 · 닫을 때 가르기 · 명령)."""
@@ -2383,8 +2383,12 @@ def guide_text(status_mode="tell", tools="mcp"):
                    if status_mode != "ask" else
                    "3. 사용자가 어떤 이슈가 끝난 것 같으면 「<번호>를 끝남으로 바꿀까요?」라고 묻고, 예라고 하면 %s 로 바꾼다. "
                    "그만둠·보류도 사용자가 분명히 말한 이슈만 바꾼다." % w["set"])
-    status_rule += (" 네 일이 다 끝났는데 사용자가 끝났다고 하지 않았으면 닫지 말고 %s 로 표시만 한다(다음 날 첫 대화에서 이슈 추적기가 "
-                    "닫을지 묻는다). 사용자가 「○일에 다시 보자」처럼 날짜를 정하면 %s(그날 첫 대화에 알린다)." % (w["ready"], w["until"]))
+    env = os.environ if env is None else env           # 닫기 물음을 끄면(ISSUE_TRACKER_CLOSE_ASK · lib/close_ask) 「묻는다」고 말하지 않는다
+    asks = str(env.get("ISSUE_TRACKER_CLOSE_ASK", "1")).strip().lower() not in AUTOALLOW_OFF
+    status_rule += (" 네 일이 다 끝났는데 사용자가 끝났다고 하지 않았으면 닫지 말고 %s 로 표시만 한다(%s). 사용자가 「○일에 다시 보자」처럼 "
+                    "날짜를 정하면 %s(그날 첫 대화에 알린다)."
+                    % (w["ready"], "다음 날 첫 대화에서 이슈 추적기가 닫을지 묻는다" if asks else
+                       "사용자가 끝난 이슈를 닫자고 할 때 후보가 된다", w["until"]))
     return "\n".join([
         "[이슈 추적기 · 이슈 자동 정리] 사용자가 「이슈 만들어」라고 하지 않아도, 사용자가 맡긴 일은 네가 이슈로 만들고 "
         "메인 → 서브 → 엑스트라(3단)로 묶는다. 만들기 전에 묻지 않는다. 만들면 도구가 돌려준 알림 한 줄을 답 맨 끝에 그대로 붙인다"

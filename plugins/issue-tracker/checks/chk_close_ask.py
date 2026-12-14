@@ -33,6 +33,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import unittest
 
 import support as F  # noqa: E402
@@ -171,12 +172,16 @@ class Keep(unittest.TestCase):
         self.db = ic.empty_db()
         self.it = mk(self.db, "문서 다듬기", "doc-polish", at=T(-20))
 
-    def test_kept_is_not_asked_again_until_touched(self):
+    def test_kept_is_quiet_for_a_week_then_asked_again(self):
         text = CA.keep(self.db, AT, "app", ["#%d" % self.it["n"]])
         self.assertIn("#%d" % self.it["n"], text)
         self.assertNotIn(self.it["n"], whys(self.db))
-        self.assertNotIn(self.it["n"], whys(self.db, T(30)))                              # 손대지 않으면 계속 안 물음
-        ic.update_issue(self.db, self.it["code"], T(1), title="문서 다듬기 2")             # 다시 다룸 → 표시가 풀림
+        self.assertNotIn(self.it["n"], whys(self.db, T(CA.KEEP_DAYS - 1)))                # 일주일 안은 안 물음
+        self.assertEqual(whys(self.db, T(CA.KEEP_DAYS)).get(self.it["n"]), CA.WHY_STALE)  # 일주일이 지나면 다시 물음
+
+    def test_changing_the_issue_itself_releases_it_early(self):
+        CA.keep(self.db, AT, "app", ["#%d" % self.it["n"]])
+        ic.update_issue(self.db, self.it["code"], T(1), title="문서 다듬기 2")             # 그 이슈 자신을 다룸 → 풀림
         self.assertNotIn(self.it["n"], whys(self.db, T(2)))                               # 방금 다뤄 오래되지도 않음
         self.assertEqual(whys(self.db, T(20)).get(self.it["n"]), CA.WHY_STALE)            # 다시 오래되면 다시 물음
 
@@ -558,6 +563,223 @@ class Cli(_Folder):
         p = self.cli(["organize", "--closing"])
         self.assertIn("새 일 둘", p.stdout)
         self.assertNotIn("문서 다듬기", p.stdout)
+
+
+class KeepHolds(unittest.TestCase):
+    """검증 2026-12-14 A: 「아직 안 끝났어」가 그 이슈의 손댄 시각(t1)으로만 묶여 있어, 서브를 만들거나 끝낼 때 메인의 손댄 시각이
+    옮겨지면(_touch_above) 풀렸다. 서브를 차례로 끝내는 긴 메인은 날마다 다시 물렸다(재현 [F,T,T,T,T,T]).
+    이제 「아직」은 그 이슈 자신이 바뀔 때(제목 · 상태 · 자리 · 보류 · 표시 · 파생 표시) 또는 일주일(KEEP_DAYS)이 지날 때만 풀린다."""
+
+    def setUp(self):
+        need()
+        self.db = ic.empty_db()
+        self.m = mk(self.db, "긴 메인 일", "long-main", at=T(-3))
+        s = mk(self.db, "첫 서브", "first-sub", parent=self.m["code"], at=T(-3))
+        ic.update_issue(self.db, s["code"], T(-1), status="끝남")
+
+    def day(self, d):
+        """그날 서브 하나를 만들고 끝낸 뒤(메인 손댄 시각이 옮겨짐) 하루 첫 대화를 연다 → 물었나. 물었으면 「아직 안 끝났어」."""
+        s = mk(self.db, "서브 %d" % d, "sub-day-%d" % d, parent=self.m["code"], at=T(d, -2))
+        ic.update_issue(self.db, s["code"], T(d, -1), status="끝남")
+        text = CA.take_daily(self.db, T(d), "app", env={})
+        asked = bool(text and "긴 메인 일" in text)
+        if asked:
+            CA.keep(self.db, T(d), "app", [self.m["code"]])
+        return asked
+
+    def test_a_long_main_with_daily_subs_is_not_asked_every_day(self):
+        self.assertIn("긴 메인 일", CA.take_daily(self.db, AT, "app", env={}) or "")
+        CA.keep(self.db, AT, "app", [self.m["code"]])
+        self.assertEqual([self.day(d) for d in range(1, 7)], [False] * 6)
+        self.assertTrue(self.day(CA.KEEP_DAYS))                                           # 일주일 뒤 한 번
+        self.assertEqual([self.day(d) for d in range(CA.KEEP_DAYS + 1, CA.KEEP_DAYS + 7)], [False] * 6)
+
+    def test_a_new_finished_mark_on_the_issue_itself_asks_again(self):
+        CA.keep(self.db, AT, "app", [self.m["code"]])
+        ic.update_issue(self.db, self.m["code"], T(1, -1), ready=True)                     # 그 이슈 자신에 새 신호
+        self.assertEqual(whys(self.db, T(1)).get(self.m["n"]), CA.WHY_READY)
+
+    def test_old_keep_records_without_a_shape_are_not_trusted(self):
+        st = self.db.setdefault(CA.KEY, {}).setdefault("app", {})
+        st["keep"] = {str(self.m["n"]): self.db["issues"][str(self.m["n"])]["t1"]}        # 앞 커밋의 꼴(손댄 시각 글)
+        self.assertEqual(whys(self.db).get(self.m["n"]), CA.WHY_KIDS)
+
+
+class NudgeQuiet(unittest.TestCase):
+    """검증 2026-12-14 B: 정리 제안은 「묶을 것이 없으면 dismiss 만 하고 아무 말도 하지 마세요」라고 하는데, 그 dismiss 결과 끝에 닫기
+    물음이 붙고 그 이슈가 그날 물은 것으로 적혔다. Claude 가 「아무 말도」를 따르면 그날 물음이 조용히 사라졌다.
+    이제 제안을 낸 날, 안을 보이지 않고 접거나 옮길 것이 없다고 하면 물음을 붙이지 않고 그날 물은 것으로도 적지 않는다(다음 대화 자리에 맡김)."""
+
+    def setUp(self):
+        need()
+        self.db = ic.empty_db()
+        self.old = mk(self.db, "오래된 일", "old-work", at=T(-20))
+        for k in range(4):
+            mk(self.db, "일 %d" % k, "work-item-%d" % k)
+
+    def asked(self):
+        return ((self.db.get(CA.KEY) or {}).get("app") or {}).get("asked")
+
+    def test_a_silent_dismiss_after_a_nudge_carries_no_question_and_spends_nothing(self):
+        self.assertTrue(OG.take_nudge(self.db, T(), "app"))
+        text = OG.dismiss(self.db, T(0, 1), "app")
+        self.assertNotIn(CA.PASTE, text)
+        self.assertIsNone(self.asked())
+        self.assertTrue(CA.daily_due(self.db, T(0, 2), "app", env={}))                    # 다음 대화 자리가 묻는다
+
+    def test_nothing_to_move_after_a_nudge_is_silent_too(self):
+        OG.take_nudge(self.db, T(), "app")
+        text = OG.register(self.db, T(0, 1), "app", {})
+        self.assertNotIn(CA.PASTE, text)
+        self.assertIsNone(self.asked())
+
+    def test_once_used_a_later_requested_tidy_asks(self):
+        OG.take_nudge(self.db, T(), "app")
+        OG.dismiss(self.db, T(0, 1), "app")
+        text = OG.dismiss(self.db, T(0, 2), "app")                                         # 그 뒤 사용자가 청한 정리
+        self.assertIn(CA.PASTE, text)
+
+    def test_a_plan_shown_after_the_nudge_is_a_conversation(self):
+        OG.take_nudge(self.db, T(), "app")
+        ms = sorted(self.db["issues"].values(), key=lambda x: x["n"])
+        OG.register(self.db, T(0, 1), "app", {"#%d" % ms[2]["n"]: "#%d" % ms[1]["n"]})
+        text = OG.dismiss(self.db, T(0, 2), "app")                                         # 안을 본 사용자가 「그대로 둬」
+        self.assertIn(CA.PASTE, text)
+
+    def test_a_nudge_from_another_day_does_not_silence(self):
+        OG.take_nudge(self.db, T(-1), "app")
+        self.assertIn(CA.PASTE, OG.dismiss(self.db, T(), "app"))
+
+
+class NudgeQuietFlow(_Folder):
+    """B 를 실제 꼴로: 세션 시작 정리 제안 → Claude 가 도구로 접음(묶을 것 없음) → 결과에 닫기 물음 없음 · 그날 몫 안 씀 → 같은 날 다음 대화가 묻는다."""
+
+    def setUp(self):
+        need()
+        super().setUp()
+        with ic.Store(self.data).tx() as db:
+            for k in range(3):
+                mk(db, "더 큰 일 %d" % k, "more-work-%d" % k, at=T(-1))
+
+    def test_the_nudge_session_dismiss_is_silent_and_the_next_session_asks(self):
+        _, ctx = self.start(self.app, sid="S1")
+        self.assertIn(OG.NUDGE_HEAD, ctx)
+        text, err = self.tool(self.app, "issue_organize", {"dismiss": True})
+        self.assertFalse(err, text)
+        self.assertNotIn(CA.PASTE, text)
+        self.assertFalse(((self.db().get(CA.KEY) or {}).get("app") or {}).get("asked"))
+        _, ctx = self.start(self.app, sid="S2", ISSUE_TRACKER_NOW=LATER_TODAY)
+        self.assertIn(CA.HEAD, ctx)
+        self.assertIn("문서 다듬기", ctx)
+
+
+class _CardSeed(_Folder):
+    def seed_update(self, **st):
+        self.feed = os.path.join(self.tmp, "feed")
+        os.makedirs(self.feed, exist_ok=True)
+        rec = {"v": 1, "checked": time.time(), "why": None, "remote": {"version": "9.9.9", "sections": []}}
+        rec.update(st)
+        F.write(os.path.join(self.data, "update.json"), json.dumps(rec))
+        return {"ISSUE_TRACKER_UPDATE_CHECK": "1", "ISSUE_TRACKER_UPDATE_FEED": self.feed}
+
+    def closing(self):
+        return (self.db().get(CA.KEY) or {}).get("app")
+
+
+class Gaps(_CardSeed):
+    """검증 2026-12-14 C: 지워도 시험이 초록이던 방어 셋 — 정리 끝 0건 침묵 · 카드 양보 · 연결 폴더 제외."""
+
+    def setUp(self):
+        need()
+        super().setUp()
+
+    def test_a_tidy_end_with_nothing_to_ask_adds_nothing_and_writes_nothing(self):
+        db = ic.empty_db()
+        mk(db, "새 일", "fresh-work", at=T(-1))
+        before = json.dumps(db, sort_keys=True)
+        self.assertEqual(CA.flow_tail(db, AT, "app", env={}), "")
+        self.assertEqual(json.dumps(db, sort_keys=True), before)
+        old = mk(db, "오래된 일", "old-work", at=T(-20))
+        self.assertTrue(CA.flow_tail(db, AT, "app", env={}))
+        after = json.dumps(db, sort_keys=True)
+        self.assertEqual(CA.flow_tail(db, T(0, 1), "app", env={}), "")                    # 그날 다 물었으면 0건과 같음
+        self.assertEqual(json.dumps(db, sort_keys=True), after)
+        self.assertIn(old["n"], db[CA.KEY]["app"]["asked"])
+
+    def test_an_update_card_session_yields_in_the_terminal_and_the_app(self):
+        for entry in ("cli", "claude-desktop"):
+            with self.subTest(entry=entry):
+                kw = self.seed_update()
+                kw["CLAUDE_CODE_ENTRYPOINT"] = entry
+                if os.path.exists(os.path.join(self.data, "issues.json")):
+                    with ic.Store(self.data).tx() as db:
+                        db.pop(CA.KEY, None)
+                msg, ctx = self.start(self.app, sid="U1-" + entry, **kw)
+                self.assertIn("9.9.9", msg + ctx)                                         # 새 판 카드가 떴다
+                self.assertNotIn(CA.HEAD, ctx)
+                self.assertIsNone(self.closing())                                         # 그날 몫을 안 씀
+                _, ctx = self.start(self.app, sid="U2-" + entry, ISSUE_TRACKER_NOW=LATER_TODAY, **kw)
+                self.assertIn(CA.HEAD, ctx)                                               # 카드 없는 다음 대화가 묻는다
+
+    def test_a_connect_card_session_yields_in_the_terminal_and_the_app(self):
+        for entry in ("cli", "claude-desktop"):
+            with self.subTest(entry=entry):
+                r = os.path.join(self.tmp, "repo-" + entry.replace("-", ""))
+                F.git_project(r)
+                F.todo_file(r)
+                self.start(r, sid="old", source="resume", CLAUDE_CODE_ENTRYPOINT=entry)   # 처음 만난 것은 이어 연 세션
+                with ic.Store(self.data).tx() as db:
+                    mk(db, "오래된 일", "old-work", proj=os.path.basename(r), at=T(-20))
+                msg, ctx = self.start(r, sid="C1", CLAUDE_CODE_ENTRYPOINT=entry)
+                self.assertIn("TODO.md", msg + ctx)                                       # 연결 카드가 떴다
+                self.assertNotIn(CA.HEAD, ctx)
+                self.assertIsNone((self.db().get(CA.KEY) or {}).get(os.path.basename(r)))
+
+    def test_a_connected_folder_is_not_asked_even_when_its_connector_code_breaks(self):
+        """연결한 폴더 제외(not hc)는 평소엔 「만들기 거절」 검사와 겹친다. 그 검사는 연결 대상 코드(lib/connect/connectors)를 읽다가 깨지면
+        PM 폴더만 보는 쪽으로 물러나므로, 그때 연결한 폴더를 지키는 것은 이 조건뿐이다(훅은 연결 부분이 깨져도 원래 기능을 돌린다)."""
+        import shutil
+        copy = os.path.join(self.tmp, "plugin-copy")
+        for part in ("hooks", "lib", ".claude-plugin"):
+            shutil.copytree(os.path.join(PLUGIN, part), os.path.join(copy, part),
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        F.write(os.path.join(copy, "lib", "connect", "connectors", "__init__.py"), "raise ImportError('시험: 깨진 연결 부분')\n")
+        td = self.todo_folder("todo-app")
+        registry.save_connection(self.data, td, {"kind": "todo_file", "cfg": {"path": os.path.join(td, "TODO.md")},
+                                                 "how": "picked", "at": 1.0})
+        with ic.Store(self.data).tx() as db:
+            mk(db, "오래된 일", "old-work", proj="todo-app", at=T(-20))
+
+        def start(folder):
+            p = {"hook_event_name": "SessionStart", "cwd": folder, "session_id": "B1", "source": "startup"}
+            r = subprocess.run([PY, os.path.join(copy, "hooks", "hook.py"), "SessionStart"], input=json.dumps(p),
+                               capture_output=True, text=True, encoding="utf-8", env=self.env(folder), timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return ((json.loads(r.stdout) if r.stdout.strip() else {}).get("hookSpecificOutput") or {}).get("additionalContext") or ""
+        self.assertIn(CA.HEAD, start(self.app))                                           # 사본이 묻는 길은 살아 있다(빈 시험이 아님)
+        self.assertNotIn(CA.HEAD, start(td))
+
+
+class TextMatches(unittest.TestCase):
+    """덤: 주장 글을 실제와 맞춤 — 15일째부터 · 그날 포함 8일 · 끄는 값이면 규칙 3번이 「다음 날 묻는다」고 말하지 않음."""
+
+    def test_the_rule_does_not_promise_a_question_when_asking_is_off(self):
+        need()
+        on = ic.guide_text("tell", "mcp", env={})
+        off = ic.guide_text("tell", "mcp", env={CA.OFF_ENV: "0"})
+        self.assertIn("닫을지 묻는다", on)
+        self.assertNotIn("닫을지 묻는다", off)
+        self.assertIn("ready=true", off)
+        self.assertNotIn("닫을지 묻는다", ic.guide_text("ask", "cli", env={CA.OFF_ENV: "off"}))
+
+    def test_docs_say_fifteenth_day_and_eight_days(self):
+        readme = F.read(os.path.join(PLUGIN, "README.md"))
+        man = F.read(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"))
+        for text in (readme, man, OG.TOOL["description"]):
+            self.assertNotIn("15일 넘게", text)
+        self.assertNotIn("이레 동안", readme)
+        self.assertIn("15일째부터", readme)
+        self.assertIn("그날을 포함해 8일", readme)
 
 
 class Docs(unittest.TestCase):

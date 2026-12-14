@@ -15,7 +15,7 @@
   issue-tracker organize [--move "#7=#3" ...] [--apply [--drop "#7"] [--change "#7=#5"]] [--undo] [--dismiss]
                          [--closing] [--keep "<번호>" ...]
                                                   # --closing = 끝난 것 같은 열린 이슈를 묻는 글(아무것도 안 닫음 · lib/close_ask) ·
-                                                  # --keep = 「아직 안 끝났어」 적기(다시 손대기 전에는 안 물음)
+                                                  # --keep = 「아직 안 끝났어」 적기(일주일 동안 · 그 이슈 자신이 바뀌기 전까지 안 물음)
                                                   # 이미 있는 이슈 정리(lib/organize · 도구 issue_organize 와 같은 일):
                                                   # 인자 없음 = 이 폴더 열린 이슈 전체 · --move = 안(보일 글 · 아직 안 옮김) ·
                                                   # --apply = 답을 기다리는 안을 한 번에 옮김 · --undo = 마지막 정리 되돌리기 ·
