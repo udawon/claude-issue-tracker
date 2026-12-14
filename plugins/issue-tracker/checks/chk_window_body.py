@@ -39,7 +39,9 @@
   EdgeStripRings*      띠 둘레 바깥 어두운 줄 · 안쪽 흰 줄 — 어떤 바탕이든 둘 중 하나는 3:1 이상(흰·검은·그날 남색 바탕 + 바탕 전부 훑기) ·
                        가운데는 비워 채움색이 보임 · StripRingDrawing 은 그 그림을 실제 맥 그리기로 그려 픽셀을 읽는다(창은 안 만듦)
   EdgeStripFly*        접을 때 창 자리 → 띠 자리로 줄어드는 움직임의 자리들(끝은 띠 자리 · 줄어들기만 · 0.15~0.4초)
-  MenuBarItem*         메뉴 막대 「이슈」 글(수는 자료 입구의 meta.glow.waits) · 누르면 펴기·접기 · 한 맥에 하나(가장 작은 창 번호) · 알림 글 읽기
+  MenuBarItem*         메뉴 막대 아이콘 모양(0.11.2 · 아이콘 옆 수는 자료 입구의 meta.glow.waits · 수 없는 옛 자료면 점 · 읽어 주기 이름) ·
+                       누르면 펴기·접기 · 한 맥에 하나(가장 작은 창 번호) · 알림 글 읽기
+  MenuIconDrawing      메뉴 막대 아이콘을 실제 맥 그리기로 그려 픽셀을 읽는다(템플릿 · 1배·2배 화소 · 아이콘 C 모양 · 창·메뉴 막대 항목 안 만듦)
   EdgeStripOpening*    누르면 늘 펼침 · 올려 두기는 마우스 단추를 누른 채(끌고 온 것)면 안 펼침 · 접은 직후 잠깐은 안 펼침
   EdgeStripWaitColor*  답 기다림(meta.glow 의 w)이 하나라도 있으면 파랑(아이콘 C 바탕색 그대로) · 없거나 깨지면 회색
   MoveLog*             치우기·다시 부르기 한 줄에는 시각·종류·방식만 · Dock 최소화와 띠로 접기는 같은 「치우기」 · 64KB 넘으면 새 쪽 절반
@@ -269,7 +271,8 @@ SC.strip_rings = function (a) { return JSON.stringify({rings: STRIP_RINGS, rects
 // 메뉴 막대 「이슈」: 글 · 누르면 할 일 · 주인(한 맥에 하나) · 알림 글 읽기 · 자료 글의 답 기다림(참/거짓 · 수)
 SC.menu = function (a) {
   return JSON.stringify({
-    titles: (a.titles || []).map(function (c) { return menuTitle(c[0], c[1]); }),
+    looks: (a.looks || []).map(function (c) { return menuLook(c[0], c[1]); }),
+    icon: {pt: MENU_ICON_PT, plain: menuIconOps(false), dot: menuIconOps(true)},
     actions: (a.actions || []).map(function (s) { return menuAction(s); }),
     owners: (a.owners || []).map(function (c) { return menuOwner(c[0], c[1], c[2]); }),
     notes: (a.notes || []).map(function (s) { return parseMenuNote(s); }),
@@ -1600,6 +1603,73 @@ class StripRingDrawing(unittest.TestCase):
             self.assertGreaterEqual(max(contrast(outer, bg), contrast(inner, bg)), 3.0, (name, outer, inner))
 
 
+@unittest.skipUnless(os.path.exists(OSASCRIPT), "맥 기본 JavaScript(osascript)가 없는 기계")
+class MenuIconDrawing(unittest.TestCase):
+    """메뉴 막대 아이콘을 실제 맥 그리기로 그려 픽셀을 읽는다(창도 메뉴 막대 항목도 만들지 않는다).
+    템플릿 그림(맥이 밝은·어두운 메뉴 막대와 눌림 색에 맞춰 칠함) · 1배·2배 화소 두 벌 · 아이콘 C 모양(창 머리 띠 · 창 안 빈칸 · 밀린 판 · 틈)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = support.tmpdir("iw-menuicon-")
+        core = cut(JS_FILE, "⟦창 판단 시작⟧", "⟦창 판단 끝⟧")
+        draw = cut(JS_FILE, "⟦메뉴 막대 그림 시작⟧", "⟦메뉴 막대 그림 끝⟧")
+        cls.draw_src = draw
+        cls.prog = os.path.join(cls.tmp, "menuicon.js")
+        with open(cls.prog, "w", encoding="utf-8") as fh:
+            fh.write("ObjC.import('Cocoa');\n" + core + "\n" + draw + "\n" + MENU_ICON_DRIVER)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def sample(self, dot, points):
+        r = subprocess.run([OSASCRIPT, "-l", "JavaScript", self.prog, json.dumps({"dot": dot, "points": points})], capture_output=True,
+                           text=True, encoding="utf-8", timeout=90)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_drawing_block_makes_no_window_or_menu_item(self):
+        for word in ("NSPanel", "NSWindow", "orderFront", "NSStatusBar", "statusItem"):
+            self.assertNotIn(word, self.draw_src)
+
+    def test_template_image_in_two_pixel_densities(self):
+        g = self.sample(False, [])
+        self.assertTrue(g["template"], "템플릿이라야 밝은·어두운 메뉴 막대에서 맥이 색을 맞춘다")
+        self.assertEqual(g["size"], [18, 18])
+        self.assertEqual(sorted(g["pixels"]), [18, 36])
+
+    def test_pixels_look_like_the_floating_window(self):
+        # 점(pt · 위에서 잼): 창 머리 띠 · 창 안 빈칸(줄 사이) · 밀린 판(오른쪽 아래 L) · 창과 판 사이 틈 · 점 자리
+        pts = [[8, 2.5], [3.5, 10.8], [16, 10], [14.5, 10], [15, 3]]
+        for d in (False, True):
+            g = self.sample(d, pts)
+            for scale, alphas in g["alpha"].items():
+                head, inside, plate, gap, badge = alphas
+                self.assertGreater(head, 0.9, (d, scale, alphas))
+                self.assertLess(inside, 0.1, (d, scale, alphas))
+                self.assertGreater(plate, 0.9, (d, scale, alphas))
+                self.assertLess(gap, 0.1, (d, scale, alphas))
+                if d:
+                    self.assertGreater(badge, 0.9, ("점", scale, alphas))
+                else:
+                    self.assertLess(badge, 0.1, ("점 없음", scale, alphas))
+
+
+MENU_ICON_DRIVER = r"""
+function run(argv) {
+  var a = JSON.parse(argv[0]), img = menuIconImage(a.dot), reps = img.representations, out = {alpha: {}, pixels: []};
+  for (var i = 0; i < reps.count; i++) {
+    var r = reps.objectAtIndex(i), k = r.pixelsWide / img.size.width;
+    out.pixels.push(Number(r.pixelsWide));
+    out.alpha[String(k)] = a.points.map(function (p) { return r.colorAtXY(Math.floor(p[0] * k), Math.floor(p[1] * k)).alphaComponent; });
+  }
+  out.template = !!img.isTemplate;
+  out.size = [img.size.width, img.size.height];
+  return JSON.stringify(out);
+}
+"""
+
+
 RING_DRIVER = r"""
 function run(argv) {
   var img = stripRingImage(STRIP_W, STRIP_H), pts = JSON.parse(argv[0]);
@@ -1651,9 +1721,29 @@ class MenuBarItem(_JS):
     def menu(self, **kw):
         return self.js("menu", kw)
 
-    def test_title_shows_the_number_from_the_feed(self):
-        r = self.menu(titles=[[0, False], [2, True], [None, True], [None, False], [1.7, True], ["3", True], [-1, False], [0, True]])["titles"]
-        self.assertEqual(r, ["이슈", "이슈 ●2", "이슈 ●", "이슈", "이슈 ●1", "이슈 ●", "이슈", "이슈 ●"])
+    def test_icon_with_the_number_beside_it_and_a_spoken_name(self):
+        """0.11.2(사용자 요청 「메뉴 막대에도 이슈 말고 아이콘 형태로」): 평소 아이콘만 · 답 기다림이면 아이콘 옆 숫자(자료 입구의 수) ·
+        수가 없는 옛 자료면 점 달린 아이콘 · 읽어 주기 이름·풍선 글 「이슈 추적기」(답 기다림이면 「이슈 추적기 · 답 기다림 N건」)."""
+        r = self.menu(looks=[[0, False], [2, True], [None, True], [None, False], [1.7, True], ["3", True], [-1, False], [0, True]])["looks"]
+        plain = {"dot": False, "title": "", "label": "이슈 추적기"}
+        dot = {"dot": True, "title": "", "label": "이슈 추적기 · 답 기다림"}
+        got = [{k: o[k] for k in ("dot", "title", "label")} for o in r]
+        self.assertEqual(got, [plain, {"dot": False, "title": "2", "label": "이슈 추적기 · 답 기다림 2건"}, dot, plain,
+                               {"dot": False, "title": "1", "label": "이슈 추적기 · 답 기다림 1건"}, dot, plain, dot])
+        self.assertEqual(len({o["key"] for o in r}), 4, "모양이 같으면 같은 열쇠(다시 그리지 않음)")
+
+    def test_icon_shape_fits_the_menu_bar_and_the_dot_only_adds(self):
+        c = self.menu()["icon"]
+        self.assertTrue(16 <= c["pt"] <= 18, "메뉴 막대 그림 높이 16~18pt")
+        for ops in (c["plain"], c["dot"]):
+            for op in ops:
+                x, y, w, h = op[2]
+                self.assertTrue(0 <= x and 0 <= y and x + w <= c["pt"] and y + h <= c["pt"] or op[0] == "clear", op)
+                self.assertIn(op[0], ("fill", "clear"))
+                self.assertIn(op[1], ("rrect", "oval"))
+        self.assertEqual(c["dot"][:len(c["plain"])], c["plain"], "점 달린 그림 = 평소 그림 + 점")
+        self.assertGreater(len(c["dot"]), len(c["plain"]))
+        self.assertEqual(sum(1 for op in c["plain"] if op[:2] == ["fill", "oval"]), 3, "창 안 3단 나무의 점 셋(아이콘 C)")
 
     def test_click_opens_a_hidden_window_and_folds_a_shown_one(self):
         r = self.menu(actions=[{"collapsed": True, "mini": False, "visible": False}, {"collapsed": False, "mini": True, "visible": False},
@@ -2105,7 +2195,9 @@ class EdgeStripLive(unittest.TestCase):
         self.assertTrue(self.wait_for("menubar own", 5), "시험 창이 메뉴 막대 「이슈」를 두지 않음")
         s = self.state()
         self.assertTrue(s["menu"]["own"], s)
-        self.assertTrue(s["menu"]["title"].startswith("이슈"), s)
+        # 0.11.2: 글자 대신 아이콘(템플릿 그림) · 평소에는 옆 숫자 없음 · 읽어 주기 이름·풍선 글 「이슈 추적기」(시험 자료에는 답 기다림 없음)
+        self.assertEqual((s["menu"]["image"], s["menu"]["template"], s["menu"]["title"], s["menu"]["label"], s["menu"]["tip"]),
+                         (True, True, "", "이슈 추적기", "이슈 추적기"), s)
         self.cmd("menubar", 0.8)
         s = self.state()
         self.assertEqual((s["collapsed"], s["panelVisible"], s["stripVisible"]), (True, False, True), s)

@@ -820,6 +820,13 @@ class WindowStripAndTile(unittest.TestCase):
             r"^\s*var g = glowOf\(text\);",
             r"^\s*menuN = g\.n; menuWaiting = g\.waiting;",
             r"^\s*try \{ menuBye\(\); \} catch",
+            # 메뉴 막대 아이콘(0.11.2): 템플릿 그림 · 숫자는 그림 옆 글 · 읽어 주기 이름과 풍선 글
+            r"^\s*menuItem\.button\.imagePosition = \$\.NSImageLeft;",
+            r"^\s*menuItem\.button\.image = menuImage\(L\.dot\);",
+            r"^\s*menuItem\.button\.title = L\.title;",
+            r"^\s*menuItem\.button\.toolTip = L\.label;",
+            r"^\s*menuItem\.button\.setAccessibilityLabel\(L\.label\);",
+            r"^\s*img\.template = true;",
             # 띠 풍선 글은 띠 보기에(창 NSPanel 은 풍선 글을 받지 않는다 · 2026-12-14 확인)
             r"^\s*stripView\.toolTip = waiting \?",
         ]
@@ -827,6 +834,7 @@ class WindowStripAndTile(unittest.TestCase):
             self.assertRegex(js, re.compile(pat, re.M))
         self.assertNotRegex(js, re.compile(r"^\s*strip\.toolTip\s*=", re.M), "창(NSPanel)에는 풍선 글이 안 붙는다")
         self.assertIn("'.test'", js, "시험 창은 실제 창과 다른 알림 이름으로 메뉴 막대 주인을 정한다")
+        self.assertNotIn("function menuTitle(", js, "0.11.2 부터 메뉴 막대는 글자 「이슈」가 아니라 아이콘")
         self.assertIn("'issue_window_icon.png'", js)
         self.assertIn("'%s'" % wl().MOVES_NAME, js, "창과 세는 쪽이 같은 파일 이름")
 
