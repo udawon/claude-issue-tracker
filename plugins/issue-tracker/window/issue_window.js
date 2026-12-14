@@ -35,8 +35,8 @@
 //     (판단 makeKeyGuard · 사람이 창을 눌러 가진 입력 자리는 그대로 · 2026-12-11 진짜 창 시험 화면 열린 상태에서 결함 확인)
 //   · 메뉴 막대 「이슈」(2026-12-14 사용자 결정 「나」 — 노란 단추는 띠로 접고 메뉴 막대에도 「이슈」를 늘 둔다): 누르면 접혀 있거나 숨어 있으면
 //     펴서 앞으로(앞으로 꺼내기와 같은 길 · 입력 자리 안 가져감) · 펴져 있으면 띠로 접기. 0.11.2 부터 글자 대신 아이콘 C 「떠 있는 창」을 흑백
-//     템플릿으로 다시 그린 그림(⟦메뉴 막대 그림⟧ · 코드로 그림) · 답 기다림이면 아이콘 옆에 수 N(자료 입구가 센 meta.glow.waits · 창은 세지 않는다 ·
-//     수 없는 옛 자료면 점 달린 아이콘) · 읽어 주기 이름·풍선 글 「이슈 추적기」(답 기다림이면 「이슈 추적기 · 답 기다림 N건」). 창이 여럿이어도 한 맥에 하나(창끼리 분산 알림으로 「여기 있음」 · 가장 작은 창 번호가 둠 · 누르면 모든
+//     템플릿으로 다시 그린 그림(⟦메뉴 막대 그림⟧ · 코드로 그림) · 답 기다림이면 아이콘이 파랑(가안 · 띠 파랑 · 색 그림)이 되고 옆에 수 N(자료 입구가 센
+//     meta.glow.waits · 창은 세지 않는다 · 수 없는 옛 자료면 파란 점 달린 아이콘) · 읽어 주기 이름·풍선 글 「이슈 추적기」(답 기다림이면 「이슈 추적기 · 답 기다림 N건」). 창이 여럿이어도 한 맥에 하나(창끼리 분산 알림으로 「여기 있음」 · 가장 작은 창 번호가 둠 · 누르면 모든
 //     창이 함께 펴지고 접힘). 끄기 ISSUE_TRACKER_MENUBAR=0. 치우기 기록 방식 menubar
 //   · 최소화 칸: 노란 단추가 아닌 길(제목 막대 두 번 누르기 등)로 Dock 에 내려가도 어두운 창 그림 대신 아이콘 C 그림
 //     (window/issue_window_icon.png)과 이름 「이슈 추적기」로 보인다(NSWindow 의 최소화 칸 그림·이름 · Dock 앱 아이콘은 그대로 없음)
@@ -466,16 +466,17 @@ function glowOf(text) {
   return out;
 }
 function waitingIn(text) { return glowOf(text).waiting; }
-//   메뉴 막대 아이콘 모양(0.11.2 · 사용자 요청 「메뉴 막대에도 이슈 말고 아이콘 형태로」) → {dot 점 달린 그림인가, title 그림 옆 글,
-//   label 읽어 주기 이름·풍선 글, key 모양 열쇠}. n(자료 입구가 센 답 기다림 수)이 1 이상이면 아이콘 옆에 숫자 · n 을 모르면(옛 입구) 답 기다림이면
-//   점 달린 아이콘 · 평소에는 아이콘만
+//   메뉴 막대 아이콘 모양(0.11.2 · 사용자 요청 「메뉴 막대에도 이슈 말고 아이콘 형태로」) → {dot 점 달린 그림인가, blue 파란 그림인가,
+//   title 그림 옆 글, label 읽어 주기 이름·풍선 글, key 모양 열쇠}. n(자료 입구가 센 답 기다림 수)이 1 이상이면 아이콘 옆에 숫자 · n 을 모르면(옛 입구)
+//   답 기다림이면 점 달린 아이콘 · 평소에는 아이콘만. 답 기다림일 때만 아이콘이 파랑(가안 · 사용자 결정 「가 안으로 가자」 · 띠 파랑과 같은 뜻) ·
+//   옆 숫자 글자색은 맥 기본 그대로
 function menuLook(n, waiting) {
   if (typeof n === 'number' && isFinite(n) && n >= 1) {
     var k = Math.floor(n);
-    return { dot: false, title: String(k), label: '이슈 추적기 · 답 기다림 ' + k + '건', key: 'n' + k };
+    return { dot: false, blue: true, title: String(k), label: '이슈 추적기 · 답 기다림 ' + k + '건', key: 'n' + k };
   }
-  if (waiting) return { dot: true, title: '', label: '이슈 추적기 · 답 기다림', key: 'dot' };
-  return { dot: false, title: '', label: '이슈 추적기', key: 'plain' };
+  if (waiting) return { dot: true, blue: true, title: '', label: '이슈 추적기 · 답 기다림', key: 'dot' };
+  return { dot: false, blue: false, title: '', label: '이슈 추적기', key: 'plain' };
 }
 //   메뉴 막대 아이콘 그리기 차례 → [[fill|clear, rrect|oval, [x, y, 폭, 높이](pt · 맥 좌표 아래가 0), 모서리 반지름]…] — 아이콘 C 「떠 있는 창」
 //   (window/issue_window_icon.svg)을 흑백 템플릿으로 다시 그린 것: 한 칸 밀린 판(떠 있음) · 창과 판 사이 틈 · 머리 띠가 두꺼운 창 · 창 안 3단 나무(점 + 막대).
@@ -584,9 +585,10 @@ function stripRingImage(w, h) {
 
 // ⟦메뉴 막대 그림 시작⟧ ── 메뉴 막대 아이콘(맥 그림 NSImage 만 · 창도 메뉴 막대 항목도 만들지 않는다). 시험(chk_window_body MenuIconDrawing)이
 // 이 덩어리를 잘라 화면 없이 그려 픽셀을 읽는다. 그리기 차례는 ⟦창 판단⟧ 의 menuIconOps. 파일이 아니라 코드로 그린다 — 판이 오르면 설치 폴더가
-// 바뀌고 옛 폴더가 지워져도(떠 있는 창은 옛 판 그대로 남음) 그림을 잃지 않게. 1배·2배 화소 두 벌을 직접 그려 어느 화면에서도 번지지 않게 하고,
-// 템플릿 그림으로 둬 밝은·어두운 메뉴 막대와 눌림 색은 맥이 맞춘다(그림의 투명도만 쓴다)
-function menuIconImage(dot) {
+// 바뀌고 옛 폴더가 지워져도(떠 있는 창은 옛 판 그대로 남음) 그림을 잃지 않게. 1배·2배 화소 두 벌을 직접 그려 어느 화면에서도 번지지 않게 한다.
+// 평소(blue 아님)는 템플릿 그림 — 밝은·어두운 메뉴 막대와 눌림 색은 맥이 맞춘다(그림의 투명도만 쓴다). 답 기다림(blue)은 같은 모양을 띠 파랑
+// (STRIP_BLUE #0071E3)으로 칠한 색 그림(템플릿 아님 · 맥이 칠하지 않고 그대로 그림 · 밝은 막대 대비 4.13 · 어두운 막대 3.42 · 눌린 모양은 맥이 안 맞춤)
+function menuIconImage(dot, blue) {
   var P = MENU_ICON_PT, img = $.NSImage.alloc.initWithSize($.NSMakeSize(P, P));
   [1, 2].forEach(function (scale) {
     var rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(
@@ -595,18 +597,20 @@ function menuIconImage(dot) {
     $.NSGraphicsContext.saveGraphicsState;
     var ctx = $.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep);
     $.NSGraphicsContext.setCurrentContext(ctx);
+    var ink = blue ? $.NSColor.colorWithSRGBRedGreenBlueAlpha(parseInt(STRIP_BLUE.slice(1, 3), 16) / 255, parseInt(STRIP_BLUE.slice(3, 5), 16) / 255,
+                                                               parseInt(STRIP_BLUE.slice(5, 7), 16) / 255, 1) : $.NSColor.blackColor;
     menuIconOps(dot).forEach(function (op) {
       var r = $.NSMakeRect(op[2][0], op[2][1], op[2][2], op[2][3]);
       var path = op[1] === 'oval' ? $.NSBezierPath.bezierPathWithOvalInRect(r) : $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius(r, op[3], op[3]);
       ctx.compositingOperation = op[0] === 'clear' ? $.NSCompositingOperationClear : $.NSCompositingOperationSourceOver;
-      $.NSColor.blackColor.set;
+      ink.set;
       path.fill;
     });
     ctx.compositingOperation = $.NSCompositingOperationSourceOver;
     $.NSGraphicsContext.restoreGraphicsState;
     img.addRepresentation(rep);
   });
-  img.template = true;
+  img.template = !blue;
   return img;
 }
 // ⟦메뉴 막대 그림 끝⟧
@@ -1065,7 +1069,7 @@ function run(argv) {
     var L = menuLook(menuN, menuWaiting);
     if (L.key === menuShown) return;
     try {
-      menuItem.button.image = menuImage(L.dot);
+      menuItem.button.image = menuImage(L.dot, L.blue);
       menuItem.button.title = L.title;
     } catch (e) {                                        // 그림을 못 그리면 글자로(0.11.1 모양) — 항목이 비어 안 보이지 않게
       log('메뉴 막대 아이콘을 못 그림(글자로 보임): ' + e);
@@ -1077,7 +1081,11 @@ function run(argv) {
     menuShown = L.key;
     tlog('menubar look ' + L.key);
   }
-  function menuImage(dot) { var k = dot ? 'dot' : 'plain'; if (!menuImgs[k]) menuImgs[k] = menuIconImage(dot); return menuImgs[k]; }
+  function menuImage(dot, blue) {                        // 네 벌(평소·점 × 흑백·파랑) 한 번씩만 그려 둔다
+    var k = (dot ? 'dot' : 'plain') + (blue ? '-blue' : '');
+    if (!menuImgs[k]) menuImgs[k] = menuIconImage(dot, blue);
+    return menuImgs[k];
+  }
   function menuState() { return { collapsed: !!(edge && edge.E.collapsed), mini: !!panel.miniaturized, visible: !!panel.visible }; }
   function menuDo(op) {                                  // 이 창에서 펴기·접기(메뉴 막대 방식으로 기록)
     if (core.S.closing) return;
@@ -1199,7 +1207,7 @@ function run(argv) {
         tileTitle: ObjC.unwrap(panel.miniwindowTitle), tileImage: !!tileImage, frame: frameNow(), saved: prefs.frame || null,
         menu: menuItem ? { on: MENU_ON, own: true, title: ObjC.unwrap(menuItem.button.title), image: !menuItem.button.image.isNil(),
                            template: !menuItem.button.image.isNil() && !!menuItem.button.image.isTemplate, label: ObjC.unwrap(menuItem.button.accessibilityLabel),
-                           tip: ObjC.unwrap(menuItem.button.toolTip) } : { on: MENU_ON, own: false } }));
+                           tip: ObjC.unwrap(menuItem.button.toolTip), look: menuShown } : { on: MENU_ON, own: false } }));
     }
   }
 

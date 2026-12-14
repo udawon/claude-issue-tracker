@@ -41,7 +41,8 @@
   EdgeStripFly*        접을 때 창 자리 → 띠 자리로 줄어드는 움직임의 자리들(끝은 띠 자리 · 줄어들기만 · 0.15~0.4초)
   MenuBarItem*         메뉴 막대 아이콘 모양(0.11.2 · 아이콘 옆 수는 자료 입구의 meta.glow.waits · 수 없는 옛 자료면 점 · 읽어 주기 이름) ·
                        누르면 펴기·접기 · 한 맥에 하나(가장 작은 창 번호) · 알림 글 읽기
-  MenuIconDrawing      메뉴 막대 아이콘을 실제 맥 그리기로 그려 픽셀을 읽는다(템플릿 · 1배·2배 화소 · 아이콘 C 모양 · 창·메뉴 막대 항목 안 만듦)
+  MenuIconDrawing      메뉴 막대 아이콘을 실제 맥 그리기로 그려 픽셀을 읽는다(템플릿 · 1배·2배 화소 · 아이콘 C 모양 · 창·메뉴 막대 항목 안 만듦) ·
+                       답 기다림 그림은 같은 모양의 파란 색 그림(템플릿 아님 · 가안 · 사용자 결정 「가 안으로 가자」)
   EdgeStripOpening*    누르면 늘 펼침 · 올려 두기는 마우스 단추를 누른 채(끌고 온 것)면 안 펼침 · 접은 직후 잠깐은 안 펼침
   EdgeStripWaitColor*  답 기다림(meta.glow 의 w)이 하나라도 있으면 파랑(아이콘 C 바탕색 그대로) · 없거나 깨지면 회색
   MoveLog*             치우기·다시 부르기 한 줄에는 시각·종류·방식만 · Dock 최소화와 띠로 접기는 같은 「치우기」 · 64KB 넘으면 새 쪽 절반
@@ -1622,8 +1623,8 @@ class MenuIconDrawing(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def sample(self, dot, points):
-        r = subprocess.run([OSASCRIPT, "-l", "JavaScript", self.prog, json.dumps({"dot": dot, "points": points})], capture_output=True,
+    def sample(self, dot, points, blue=False):
+        r = subprocess.run([OSASCRIPT, "-l", "JavaScript", self.prog, json.dumps({"dot": dot, "points": points, "blue": blue})], capture_output=True,
                            text=True, encoding="utf-8", timeout=90)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
@@ -1637,6 +1638,26 @@ class MenuIconDrawing(unittest.TestCase):
         self.assertTrue(g["template"], "템플릿이라야 밝은·어두운 메뉴 막대에서 맥이 색을 맞춘다")
         self.assertEqual(g["size"], [18, 18])
         self.assertEqual(sorted(g["pixels"]), [18, 36])
+
+    def test_waiting_icon_is_a_blue_colour_picture_not_a_template(self):
+        """가안: 답 기다림 그림은 템플릿이 아니다(맥이 칠하지 않고 색 그대로) · 같은 모양을 #0071E3 로 칠함 · 1배·2배 두 벌 · 평소 그림은 템플릿 흑백."""
+        pts = [[8, 2.5], [3.5, 10.8], [16, 10], [15, 3]]
+        for d in (False, True):
+            g = self.sample(d, pts, blue=True)
+            self.assertFalse(g["template"], "파란 그림이 템플릿이면 맥이 흑백으로 칠해 버린다")
+            self.assertEqual(sorted(g["pixels"]), [18, 36])
+            for scale in g["alpha"]:
+                head_a, inside_a, plate_a = g["alpha"][scale][:3]
+                self.assertGreater(head_a, 0.9)
+                self.assertLess(inside_a, 0.1, "모양은 흑백 그림과 같다(창 안 빈칸)")
+                self.assertGreater(plate_a, 0.9)
+                for px in (g["rgb"][scale][0], g["rgb"][scale][2]):
+                    self.assertTrue(all(abs(a - b) <= 3 for a, b in zip(px, (0x00, 0x71, 0xE3))), (d, scale, px))
+            if d:
+                self.assertGreater(g["alpha"]["2"][3], 0.9, "점 아이콘도 파랑")
+            plain = self.sample(d, pts, blue=False)
+            self.assertTrue(plain["template"])
+            self.assertEqual(plain["alpha"], g["alpha"], "파랑과 흑백은 모양(투명도)이 같다")
 
     def test_pixels_look_like_the_floating_window(self):
         # 점(pt · 위에서 잼): 창 머리 띠 · 창 안 빈칸(줄 사이) · 밀린 판(오른쪽 아래 L) · 창과 판 사이 틈 · 점 자리
@@ -1657,11 +1678,15 @@ class MenuIconDrawing(unittest.TestCase):
 
 MENU_ICON_DRIVER = r"""
 function run(argv) {
-  var a = JSON.parse(argv[0]), img = menuIconImage(a.dot), reps = img.representations, out = {alpha: {}, pixels: []};
+  var a = JSON.parse(argv[0]), img = menuIconImage(a.dot, !!a.blue), reps = img.representations, out = {alpha: {}, pixels: [], rgb: {}};
   for (var i = 0; i < reps.count; i++) {
     var r = reps.objectAtIndex(i), k = r.pixelsWide / img.size.width;
     out.pixels.push(Number(r.pixelsWide));
     out.alpha[String(k)] = a.points.map(function (p) { return r.colorAtXY(Math.floor(p[0] * k), Math.floor(p[1] * k)).alphaComponent; });
+    out.rgb[String(k)] = a.points.map(function (p) {
+      var c = r.colorAtXY(Math.floor(p[0] * k), Math.floor(p[1] * k)).colorUsingColorSpace($.NSColorSpace.sRGBColorSpace);
+      return (c && !c.isNil()) ? [c.redComponent, c.greenComponent, c.blueComponent].map(function (v) { return Math.round(v * 255); }) : null;
+    });
   }
   out.template = !!img.isTemplate;
   out.size = [img.size.width, img.size.height];
@@ -1731,6 +1756,14 @@ class MenuBarItem(_JS):
         self.assertEqual(got, [plain, {"dot": False, "title": "2", "label": "이슈 추적기 · 답 기다림 2건"}, dot, plain,
                                {"dot": False, "title": "1", "label": "이슈 추적기 · 답 기다림 1건"}, dot, plain, dot])
         self.assertEqual(len({o["key"] for o in r}), 4, "모양이 같으면 같은 열쇠(다시 그리지 않음)")
+
+    def test_waiting_turns_the_icon_blue_and_back(self):
+        """가안(사용자 결정 「가 안으로 가자」): 평소 흑백(템플릿) · 답 기다림일 때만 아이콘이 파랑(띠 파랑과 같은 뜻 · 수 없는 옛 자료의 점 아이콘도) ·
+        옆 숫자 글자색은 맥 기본 그대로. 답 기다림 → 평소로 바뀌면 열쇠가 달라져 그림을 다시 단다(파랑이 남지 않음)."""
+        r = self.menu(looks=[[0, False], [2, True], [None, True], [0, False], [None, False], [3, False]])["looks"]
+        self.assertEqual([o["blue"] for o in r], [False, True, True, False, False, True])
+        self.assertNotEqual(r[1]["key"], r[3]["key"], "파랑 → 평소로 돌아오면 다른 모양")
+        self.assertEqual(r[0]["key"], r[3]["key"])
 
     def test_icon_shape_fits_the_menu_bar_and_the_dot_only_adds(self):
         c = self.menu()["icon"]
@@ -2198,13 +2231,41 @@ class EdgeStripLive(unittest.TestCase):
         # 0.11.2: 글자 대신 아이콘(템플릿 그림) · 평소에는 옆 숫자 없음 · 읽어 주기 이름·풍선 글 「이슈 추적기」(시험 자료에는 답 기다림 없음)
         self.assertEqual((s["menu"]["image"], s["menu"]["template"], s["menu"]["title"], s["menu"]["label"], s["menu"]["tip"]),
                          (True, True, "", "이슈 추적기", "이슈 추적기"), s)
+        self.assertEqual(s["menu"]["look"], "plain", s)
         self.cmd("menubar", 0.8)
         s = self.state()
         self.assertEqual((s["collapsed"], s["panelVisible"], s["stripVisible"]), (True, False, True), s)
         self.cmd("menubar", 0.8)
         s = self.opened()
         self.assertFalse(s["panelKey"], "메뉴 막대로 편 창이 글자 입력을 가져감")
-        self.assertIn('"how":"menubar"', open(os.path.join(self.state_dir, "issue_window_moves.jsonl"), encoding="utf-8").read())
+        with open(os.path.join(self.state_dir, "issue_window_moves.jsonl"), encoding="utf-8") as fh:
+            self.assertIn('"how":"menubar"', fh.read())
+
+    def test_6_menubar_icon_turns_blue_while_waiting_and_back(self):
+        """가안: 자료에 답 기다림이 생기면 파란 색 그림(템플릿 아님) + 옆 수 · 없어지면 흑백 템플릿으로 돌아온다(시험 자료 파일을 바꿔 넣는다)."""
+        self.assertTrue(self.wait_for("menubar own", 5))
+        waiting = json.dumps({"finished_trees": [], "meta": {"as_of": "2026-11-30", "sig": "cccc000000000006",
+                                                             "counts": {"open": 1, "issues": 1},
+                                                             "glow": {"rows": {}, "tabs": {"k": {"w": 2}}, "waits": 2}},
+                              "trees": [{"root": "A-1", "nodes": [{"id": "A-1", "title": "지어낸 메인", "state": "진행"}]}]},
+                             ensure_ascii=False, sort_keys=True)
+        try:
+            self.put_fixture(waiting)
+            self.assertTrue(self.wait_for("menubar look n2", 6), "답 기다림 자료를 넣었는데 아이콘이 안 바뀜")
+            s = self.state()
+            self.assertEqual((s["menu"]["template"], s["menu"]["title"], s["menu"]["label"]), (False, "2", "이슈 추적기 · 답 기다림 2건"), s)
+        finally:
+            n = len(self.text())
+            self.put_fixture(DOCS["a1"])
+        self.assertTrue(self.wait_for("menubar look plain", 6, after=n), "답 기다림이 없어졌는데 파랑이 남음")
+        s = self.state()
+        self.assertEqual((s["menu"]["template"], s["menu"]["title"]), (True, ""), s)
+
+    def put_fixture(self, text):
+        """시험 자료 파일을 바꿔 넣는다 — 창은 파일 시각이 바뀌면 다시 읽는다(1초 간격 · 같은 초 안이면 못 알아채므로 1.1초 쉬고 쓴다)."""
+        time.sleep(1.1)
+        with open(self.fixture, "w", encoding="utf-8") as fh:
+            fh.write(text)
 
 
 if __name__ == "__main__":

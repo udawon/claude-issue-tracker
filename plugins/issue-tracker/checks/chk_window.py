@@ -822,11 +822,11 @@ class WindowStripAndTile(unittest.TestCase):
             r"^\s*try \{ menuBye\(\); \} catch",
             # 메뉴 막대 아이콘(0.11.2): 템플릿 그림 · 숫자는 그림 옆 글 · 읽어 주기 이름과 풍선 글
             r"^\s*menuItem\.button\.imagePosition = \$\.NSImageLeft;",
-            r"^\s*menuItem\.button\.image = menuImage\(L\.dot\);",
+            r"^\s*menuItem\.button\.image = menuImage\(L\.dot, L\.blue\);",                       # 가안: 답 기다림이면 파란 색 그림
+            r"^\s*img\.template = !blue;",
             r"^\s*menuItem\.button\.title = L\.title;",
             r"^\s*menuItem\.button\.toolTip = L\.label;",
             r"^\s*menuItem\.button\.setAccessibilityLabel\(L\.label\);",
-            r"^\s*img\.template = true;",
             # 띠 풍선 글은 띠 보기에(창 NSPanel 은 풍선 글을 받지 않는다 · 2026-12-14 확인)
             r"^\s*stripView\.toolTip = waiting \?",
         ]
