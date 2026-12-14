@@ -1692,11 +1692,14 @@ def _left_closed_below(db, it):
     return below, holder
 
 
-def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, until=None, report=None, move_to=None):
+def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, until=None, report=None, move_to=None,
+                 ready=False):
     """→ (이슈, 바뀐 것 목록). 열린 일이 아래에 있는 이슈를 끝내면 일마다 가른다(_close_plan · 2026-12-02 결정):
     subs 없음 = 가르기 표(NeedsDecision sort) · 하나라도 keep = 부모 안 닫음(NeedsDecision keep) · 하나라도 ask = 물음 한 줄
     (NeedsDecision ask) — 셋 다 아무것도 안 바꾼다. 다 갈리면 한꺼번에 처리하고, 같이 끝낸 일과 그 전 상태를 부모에 적어 둔다(cw ·
-    부모를 다시 열면 되살림). report(사전)를 주면 알릴 한 줄(line)과 같이 끝낸·떼어 낸 일 번호(closed · detached)를 적어 준다."""
+    부모를 다시 열면 되살림). report(사전)를 주면 알릴 한 줄(line)과 같이 끝낸·떼어 낸 일 번호(closed · detached)를 적어 준다.
+    ready=True: 닫지 않고 「일을 마치고 확인을 기다림」만 적는다(rdy = 이 시각 · 0.12.0 닫기 후보 lib/close_ask). 그 뒤 이 이슈를 다시
+    다루면(손댄 날이 옮겨지면) 표시는 저절로 풀린다. 끝난 이슈에는 안 붙이고, 닫거나 다시 열면 지운다."""
     it = _need(db, ref)
     stamp = iso(at)
     changes, sorted_out = [], None
@@ -1736,6 +1739,7 @@ def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, 
                     cw.append(rec_)
                     d["st"], d["end"] = new_st, stamp       # 끝낸 날은 end — 손댄 날(t1)은 옮기지 않는다
                     d.pop("hold", None)
+                    d.pop("rdy", None)                      # 「확인을 기다림」은 닫히면 끝(다시 열어도 되살리지 않음)
                 elif e == SUB_DETACH:
                     _detach(db, d, at)
                     detached.append((d, len(_below(kids, d, effs_n, (EFF_TRAVEL,)))))
@@ -1756,6 +1760,7 @@ def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, 
         reopening = it["st"] in CLOSED and new_st not in CLOSED
         left, holder = _left_closed_below(db, it) if reopening else ([], None)
         it["st"] = new_st
+        it.pop("rdy", None)                             # 닫기 · 다시 열기 · 보류로 바꾸기 = 새 상태(「확인을 기다림」은 그 전 이야기)
         if new_st in CLOSED:
             it["end"] = stamp
             it.pop("hold", None)
@@ -1777,6 +1782,12 @@ def update_issue(db, ref, at, status=None, title=None, subs=None, detach=False, 
     elif until and it["st"] == ST_HOLD:
         it["hold"] = {"until": until, "t": stamp}
         changes.append("기다릴 날 " + until)
+    if ready:
+        if it["st"] in CLOSED:
+            changes.append("이미 %s 이라 「확인을 기다림」 표시는 안 함" % it["st"])
+        else:
+            it["rdy"] = stamp                           # 아래에서 손댄 날(t1)도 이 시각이 된다 — 그 뒤 다루면 t1 이 앞서 표시가 풀린다
+            changes.append("일을 마치고 확인을 기다림 표시(닫지 않음 · 다음 날 첫 대화에서 닫을지 묻습니다)")
     if detach and it.get("pa") is not None:
         _detach(db, it, at)
         changes.append("떼어 냄")
@@ -2351,12 +2362,16 @@ def _tool_words(tools):
                 "move": "`issue-tracker set <번호> --parent ○○`", "set": "`issue-tracker set`",
                 "sort": "`--sub <하위 번호>=close|detach|keep`(뺀 하위는 기본값 · `--subs auto` = 모두 기본값)",
                 "direct": "이슈 명령은 Bash 로 직접 부른다", "organize": "`issue-tracker organize`",
-                "organize_undo": "`issue-tracker organize --undo`"}
+                "organize_undo": "`issue-tracker organize --undo`", "ready": "`issue-tracker set <번호> --ready`",
+                "until": "`issue-tracker set <번호> --status 보류 --until <그날 YYYY-MM-DD>`",
+                "closing": "`issue-tracker organize --closing`"}
     return {"new": "issue_new", "parent": "parent", "no_parent": "parent 없이", "later": "later=true",
             "from": "from=<끝난 이슈 번호>", "list": "issue_list", "by": "by=user", "cancel": "status=취소",
             "detach": "detach=true", "move": "issue_update(parent=○○)", "set": "issue_update",
             "sort": 'subs={"<하위 번호>": "close|detach|keep"}(뺀 하위는 기본값 · subs="auto" = 모두 기본값)',
-            "direct": "이슈 도구는 직접 부른다", "organize": "issue_organize", "organize_undo": "issue_organize(undo=true)"}
+            "direct": "이슈 도구는 직접 부른다", "organize": "issue_organize", "organize_undo": "issue_organize(undo=true)",
+            "ready": "issue_update(ready=true)", "until": "issue_update(status=보류, until=<그날 YYYY-MM-DD>)",
+            "closing": "issue_organize(closing=true)"}
 
 
 def guide_text(status_mode="tell", tools="mcp"):
@@ -2368,6 +2383,8 @@ def guide_text(status_mode="tell", tools="mcp"):
                    if status_mode != "ask" else
                    "3. 사용자가 어떤 이슈가 끝난 것 같으면 「<번호>를 끝남으로 바꿀까요?」라고 묻고, 예라고 하면 %s 로 바꾼다. "
                    "그만둠·보류도 사용자가 분명히 말한 이슈만 바꾼다." % w["set"])
+    status_rule += (" 네 일이 다 끝났는데 사용자가 끝났다고 하지 않았으면 닫지 말고 %s 로 표시만 한다(다음 날 첫 대화에서 이슈 추적기가 "
+                    "닫을지 묻는다). 사용자가 「○일에 다시 보자」처럼 날짜를 정하면 %s(그날 첫 대화에 알린다)." % (w["ready"], w["until"]))
     return "\n".join([
         "[이슈 추적기 · 이슈 자동 정리] 사용자가 「이슈 만들어」라고 하지 않아도, 사용자가 맡긴 일은 네가 이슈로 만들고 "
         "메인 → 서브 → 엑스트라(3단)로 묶는다. 만들기 전에 묻지 않는다. 만들면 도구가 돌려준 알림 한 줄을 답 맨 끝에 그대로 붙인다"
@@ -2397,8 +2414,9 @@ def guide_text(status_mode="tell", tools="mcp"):
         "7. %s. /issue-tracker:… 명령은 사용자가 치는 것이라 Skill 로 부르지 않는다. " % w["direct"] +
         "이슈 일과 상관없는 질문에는 이 규칙을 말하지 않는다.",
         "8. 사용자가 이슈 정리를 청하면(「이슈 정리해 줘」 · 이슈를 지정하거나 메인·서브를 말하지 않아도) 하나씩 묻지 말고 %s 로 이 폴더 "
-        "열린 이슈 전체를 보고 정리 안을 한 번에 보인다. 「좋아」 전에는 옮기지 않는다. 「정리 되돌려」 → %s."
-        % (w["organize"], w["organize_undo"]),
+        "열린 이슈 전체를 보고 정리 안을 한 번에 보인다. 「좋아」 전에는 옮기지 않는다. 「정리 되돌려」 → %s. 끝난 이슈를 닫자고 하면"
+        "(「끝난 거 닫아 줘」) %s 로 후보를 받아 한 번에 묻고, 답한 것만 닫는다."
+        % (w["organize"], w["organize_undo"], w["closing"]),
     ])
 
 

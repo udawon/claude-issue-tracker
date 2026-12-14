@@ -72,6 +72,10 @@ lib/connect/ms_turn) — 추적기 창은 그 장부를 읽어 그리므로, 새
   PreToolUse        : issue_organize 의 옮기기(apply)는 그 안을 보인 그 세션 · 그 폴더의 사람 말이 안 뒤에 와야 허락한다(아니면 deny ·
                       자동 허용 끄기와 상관없음 · 검증 2026-12-09 결함 ①② · PM 크리티컬).
                       PM 폴더 · 다른 곳에 연결한 폴더에서는 정리 도구를 거절하고 그곳 방식(Mindshare 면 move · split)을 까닭에 적는다.
+끝난 것 같은 열린 이슈 묻기 · 오늘 볼 일(lib/close_ask · 0.12.0):
+  SessionStart      : 이 폴더(이 추적기 기록)의 그날 첫 새 사람 세션에 물을 것(닫기 후보 · 날짜가 된 보류)이 있으면 Claude 에게 한 번 넘긴다
+                      (첫 답 끝에 붙이게 · 연결 카드 · 새 판 카드 · 정리 제안이 뜬 세션은 미룸 · 맡은 폴더 · 연결한 폴더 · PM 폴더 · 자동 작업 ·
+                      규칙 끔은 안 함). 먼저 읽기만으로 보고 물을 때만 기록 파일을 쓴다. 닫기는 하지 않는다(사용자가 답한 뒤 Claude 가 issue_update).
 다른 프로그램이 띄운 자동 작업(issues_core.headless · 원님 기준 Q7 · 2026-12-09 Mindshare 자동 작업이 이슈 7건): 세션 시작 · 매 말에
 규칙 글과 열린 목록을 싣지 않는다(places = issues_core.guide_places 가 빈다 · 아래 두 자리가 그 값만 본다). 가르는 것은 이 훅을 띄운
 claude 의 명령줄(-p 면 자동 · 대화형이면 사람 · issues_core.launch_mode)이 먼저이고, SDK 통로이거나 못 읽으면 진입점이다.
@@ -562,12 +566,13 @@ def main():
         elif snap["issues"] and ic.rule_on(places):   # 규칙을 다른 자리에 싣더라도 세션 시작에는 열린 나무(부모 포함)를 준다
             res["hookSpecificOutput"] = {"hookEventName": "SessionStart",
                                          "additionalContext": ic.open_list_text(snap, at, proj)}
+        nudge = None
         if card_context or (upd and upd.get("context")):
             hso = res.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart", "additionalContext": ""})
             hso["additionalContext"] = ((card_context or upd["context"]) + "\n\n" + hso.get("additionalContext", "")).strip()
         elif (og and org_proj and human and p.get("source") in ("startup", None) and not card_system and not (upd and upd.get("system"))
               and not hc and ic.rule_on(places) and not write_refusal()):
-            nudge = None                  # 부모 없는 열린 메인이 쌓였으면 한 번 정리 제안(카드가 뜬 세션은 미룸 · 같은 폴더에 조르지 않음)
+            # 부모 없는 열린 메인이 쌓였으면 한 번 정리 제안(카드가 뜬 세션은 미룸 · 같은 폴더에 조르지 않음)
             try:                          # 먼저 읽기만으로 본다(세션마다 기록 파일을 새로 쓰지 않게 · chk_entry InstalledLayout)
                 if og.nudge_due(snap, at, org_proj, og.mains(snap, org_proj)):
                     with store.tx() as db:
@@ -577,6 +582,22 @@ def main():
             if nudge:
                 hso = res.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart", "additionalContext": ""})
                 hso["additionalContext"] = (hso.get("additionalContext", "") + "\n\n" + nudge).strip()
+        ca = _connect("close_ask") if org_proj else None   # 끝난 것 같은 열린 이슈 · 오늘 볼 일(lib/close_ask · 0.12.0)
+        if (ca and human and p.get("source") in ("startup", None) and not card_system and not card_context
+                and not (upd and (upd.get("system") or upd.get("context"))) and not nudge
+                and not hc and ic.rule_on(places) and not write_refusal() and not ic.machine_session(env)):
+            # 그 폴더의 그날 첫 새 대화에서 한 번(한 세션에 묻는 것은 하나: 연결 카드 · 새 판 카드 · 정리 제안이 뜬 세션은 미루고 그날
+            # 몫을 쓰지 않음). 먼저 읽기만으로 본다(물을 것이 없으면 기록 파일을 쓰지 않는다 · chk_entry InstalledLayout)
+            block = None
+            try:
+                if ca.daily_due(snap, at, org_proj, env):
+                    with store.tx() as db:
+                        block = ca.take_daily(db, at, org_proj, tools, env)
+            except Exception:  # noqa: BLE001
+                block = None
+            if block:
+                hso = res.setdefault("hookSpecificOutput", {"hookEventName": "SessionStart", "additionalContext": ""})
+                hso["additionalContext"] = (hso.get("additionalContext", "") + "\n\n" + block).strip()
         first = ic.WELCOME if welcomed else (head[0] if head else None)
         if news:                          # 앱 Code 화면은 사람 화면 글을 접는다 → 새 판 안내도 첫 답 첫머리로(잊힘 알림 다음 줄)
             first = first + "\n" + news if first else news

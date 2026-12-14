@@ -19,7 +19,9 @@ initialize 답의 instructions 에 싣는다. 거절하는 폴더(PM 폴더 · �
 규칙을 어디에도 싣지 않고(guide_places 가 빈다) issue_new 가 만들지 않고 한 줄(issues_core.HEADLESS_TEXT), issue_connect 에 고른 값을 주면
 고르지 않고 한 줄(HEADLESS_CONNECT_TEXT · 사람이 고를 물음 · 목록 보기는 됨)을 돌려준다. 보기(issue_list) · 바꾸기는 그대로.
 issue_organize 는 이미 있는 이슈 정리(lib/organize · 2026-12-09): 인자 없음 = 이 폴더 열린 이슈 전체 · moves = 안(사람에게 보일 글 ·
-아직 안 옮김) · apply = 답을 기다리는 안을 한 번에 옮김(drop · change = 사용자가 고친 곳) · undo = 마지막 정리 되돌리기 · dismiss = 접기.
+아직 안 옮김) · apply = 답을 기다리는 안을 한 번에 옮김(drop · change = 사용자가 고친 곳) · undo = 마지막 정리 되돌리기 · dismiss = 접기 ·
+closing = 끝난 것 같은 열린 이슈를 묻는 글 · keep = 「아직 안 끝났어」 적기(lib/close_ask · 0.12.0 · 아무것도 안 닫음).
+issue_update 의 ready=true 는 닫지 않고 「일을 마치고 확인을 기다림」만 적는다(다음 날 첫 대화의 닫기 후보).
 자동 작업이면 모두 거절(organize.HEADLESS_TEXT) · PM 폴더 · 다른 곳에 연결한 폴더면 그곳 방식을 붙여 거절. 「사용자가 답한 뒤에만 옮긴다」는
 훅(PreToolUse)이 지킨다 — 이 서버는 훅이 있는 화면인지 모르므로 도구 설명의 규약만 있다(앱 일반 대화). 이 서버가 지키는 것은
 「이름이 같은 다른 폴더에서 보인 안은 옮기지 않는다」(안에 보인 폴더의 전체 경로 열쇠 · organize.where_of)뿐이다. 보인 세션은 이 서버가
@@ -84,7 +86,9 @@ TOOLS = [
                     "subs 없이 끝내려 하면 아래 일 목록과 기본값을 돌려준다(아무것도 안 바꿈). 처리하면 사용자에게 알릴 한 줄을 돌려준다. "
                     "끝낸 부모를 진행으로 다시 열면 그 닫기에서 같이 끝낸 일도 닫기 전 상태로 되살아난다. "
                     "detach=true 면 이 이슈만 부모에서 떼어 맨 위로 올린다. parent=<번호> 면 이 이슈를 아래 일째 그 이슈 밑으로 옮긴다"
-                    "(끝난 이슈 밑 · 자기 아래 · 3단을 넘기는 옮김은 거절). 번호(이름)는 바뀌지 않는다.",
+                    "(끝난 이슈 밑 · 자기 아래 · 3단을 넘기는 옮김은 거절). 번호(이름)는 바뀌지 않는다. "
+                    "ready=true 면 닫지 않고 「일을 마치고 확인을 기다림」만 적는다(네 일이 다 끝났는데 사용자가 끝났다고 하지 않았을 때 · "
+                    "다음 날 첫 대화에서 이슈 추적기가 닫을지 한 번에 묻는다).",
      "inputSchema": {"type": "object", "properties": {
          "code": {"type": "string", "description": "이슈 번호(예: ISS-261201-login-error-fix · 코드명만 써도 같은 이름이 하나면 됨)"},
          "status": {"type": "string", "enum": ["진행", "보류", "끝남", "취소"]},
@@ -97,7 +101,8 @@ TOOLS = [
          "detach": {"type": "boolean"},
          "parent": {"type": "string", "description": "이 이슈를 그 이슈 밑으로 옮긴다(아래 일째 · 3단까지 · 사용자가 「○○ 밑으로」라고 할 때 · "
                                                      "detach 와 같이 주지 않는다)"},
-         "until": {"type": "string", "description": "보류를 풀 날짜 YYYY-MM-DD(선택)"}},
+         "until": {"type": "string", "description": "보류를 풀 날짜 YYYY-MM-DD(선택 · 그날 첫 대화에 「오늘 볼 일」로 알린다)"},
+         "ready": {"type": "boolean", "description": "닫지 않고 「일을 마치고 확인을 기다림」만 적는다(사용자가 끝났다고 하지 않았을 때)"}},
          "required": ["code"]}},
     {"name": "issue_list",
      "description": "이 폴더의 진행 중인 메인 이슈와 그 아래 이슈들을 보여 준다(all=true 면 모든 폴더의 이슈 · 끝난 것 포함). "
@@ -253,7 +258,7 @@ def run_tool_inner(store, name, args, at, pj):
             it, changes = ic.update_issue(db, args.get("code"), at, status=args.get("status") or None,
                                           title=args.get("title") or None, subs=args.get("subs"),
                                           detach=bool(args.get("detach")), until=args.get("until") or None, report=rep,
-                                          move_to=args.get("parent") or None)
+                                          move_to=args.get("parent") or None, ready=bool(args.get("ready")))
             snap = dict(it)
         if rep.get("line"):               # 하위를 가르고 닫았다 — 사용자에게 알릴 한 줄(원님 결정 「만들고 나서 한 줄로 알리는걸로」)
             return rep["line"] + ("\n[이슈 추적기] 위 한 줄을 사용자에게 그대로 알리세요. 사용자가 되돌리라고 하면 부모를 issue_update 로 "

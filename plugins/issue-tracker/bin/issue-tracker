@@ -7,11 +7,15 @@
                                                   # 3단(메인·서브·엑스트라)까지: 엑스트라 밑 --parent 는 종료 2(만들지 않음)
                                                   # --from = 새 메인이 어느 이슈에서 이어졌나(「(X에서 파생)」 · --parent 없을 때만)
   issue-tracker set <번호> [--status 진행|보류|끝남|취소] [--title ...] [--sub <하위 번호>=close|detach|keep|ask ...]
-                    [--subs auto|close|detach] [--detach] [--parent <번호>] [--until ...]
+                    [--subs auto|close|detach] [--detach] [--parent <번호>] [--until ...] [--ready]
+                                                  # --ready = 닫지 않고 「일을 마치고 확인을 기다림」만 적음(다음 날 첫 대화의 닫기 후보)
                                                   # --parent = 그 이슈 밑으로 옮김(아래 일째 · 끝난 이슈 밑 · 자기 아래 · 3단 넘김은 종료 2)
                                                   # 열린 하위가 있는 이슈를 끝낼 때: --sub 로 하위마다 가름(뺀 하위는 기본값) ·
                                                   # --subs auto = 모두 기본값 · close/detach = 사용자가 전부 그렇게 하라고 했을 때
   issue-tracker organize [--move "#7=#3" ...] [--apply [--drop "#7"] [--change "#7=#5"]] [--undo] [--dismiss]
+                         [--closing] [--keep "<번호>" ...]
+                                                  # --closing = 끝난 것 같은 열린 이슈를 묻는 글(아무것도 안 닫음 · lib/close_ask) ·
+                                                  # --keep = 「아직 안 끝났어」 적기(다시 손대기 전에는 안 물음)
                                                   # 이미 있는 이슈 정리(lib/organize · 도구 issue_organize 와 같은 일):
                                                   # 인자 없음 = 이 폴더 열린 이슈 전체 · --move = 안(보일 글 · 아직 안 옮김) ·
                                                   # --apply = 답을 기다리는 안을 한 번에 옮김 · --undo = 마지막 정리 되돌리기 ·
@@ -93,7 +97,8 @@ def run_organize(ns):
     at, proj = ic.now(), ic.proj_name(folder)
     try:
         args = {"undo": ns.undo, "dismiss": ns.dismiss, "apply": ns.apply, "drop": ns.drop,
-                "change": _pairs(ns.change, "--change") or None, "moves": _pairs(ns.move, "--move") if ns.move else None}
+                "change": _pairs(ns.change, "--change") or None, "moves": _pairs(ns.move, "--move") if ns.move else None,
+                "closing": ns.closing, "keep": ns.keep or None}
         where = OG.where_of(folder)
         if ns.apply and (os.environ.get("CLAUDE_CODE_ENTRYPOINT") or "").strip():
             # Claude 가 Bash 로 부름: 안을 보인 그 세션 · 그 폴더의 사람 말이 와야 옮긴다(훅이 그 말을 적는다 · 도구는 훅 PreToolUse 가
@@ -134,6 +139,7 @@ def main(argv=None):
     s.add_argument("--detach", action="store_true")
     s.add_argument("--parent")
     s.add_argument("--until")
+    s.add_argument("--ready", action="store_true")
     li = sub.add_parser("list")
     li.add_argument("--all", action="store_true")
     v = sub.add_parser("view")
@@ -151,6 +157,8 @@ def main(argv=None):
     og.add_argument("--change", action="append", default=[], metavar="#번호=#새 부모|main")
     og.add_argument("--undo", action="store_true")
     og.add_argument("--dismiss", action="store_true")
+    og.add_argument("--closing", action="store_true")
+    og.add_argument("--keep", action="append", default=[], metavar="<번호>")
     sub.add_parser("notice")
     wn = sub.add_parser("window")
     wn.add_argument("--count", action="store_true")
@@ -253,7 +261,7 @@ def main(argv=None):
             rep = {"cli": True}
             with store.tx() as db:
                 it, ch = ic.update_issue(db, ns.code, at, status=ns.status, title=ns.title, subs=subs,
-                                         detach=ns.detach, until=ns.until, report=rep, move_to=ns.parent)
+                                         detach=ns.detach, until=ns.until, report=rep, move_to=ns.parent, ready=ns.ready)
                 snap = dict(it)
             if rep.get("line"):
                 print(rep["line"])

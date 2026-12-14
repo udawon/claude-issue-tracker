@@ -18,6 +18,9 @@
   · 제안(nudge): 이 폴더의 부모 없는 열린 메인이 NUDGE_MIN_MAINS 개 이상이면 한 번. 그 뒤로는 그때 없던 메인이 NUDGE_NEW_MAINS 개
     넘게 새로 생기고 하루가 지나야 다시 한다(같은 폴더에 조르지 않게). 안이 답을 기다리는 동안은 하지 않는다.
   · 다른 프로그램이 띄운 자동 작업(issues_core.headless)에서는 보기 · 안 · 옮기기 · 되돌리기 · 제안 모두 하지 않는다(사용자 기준 Q7).
+  · 닫기 후보(0.12.0 · lib/close_ask): 정리가 끝날 때(옮김 · 옮길 것 없음 · 접기) 끝난 것 같은 열린 이슈를 한 번에 묻는 글을 결과 끝에
+    붙인다(close_tail). 같은 도구의 closing=true 는 지금 후보를 묻는 글 · keep=[번호들] 은 「아직 안 끝났어」를 적는다. 닫기는 하지 않는다
+    (사용자가 답한 뒤 Claude 가 issue_update 로).
 표준 라이브러리만 · 3.9.
 """
 from __future__ import annotations
@@ -352,7 +355,8 @@ def register(db, at, proj, moves, tools="mcp", where=None):
     if not final:
         st.pop("plan", None)
         _baseline(db, at, proj, mains(db, proj))
-        return "[이슈 추적기] 옮길 것이 없습니다(모두 지금 자리 그대로). 사용자가 청한 정리면 「묶을 것이 없습니다」 한 줄만 알리세요."
+        return ("[이슈 추적기] 옮길 것이 없습니다(모두 지금 자리 그대로). 사용자가 청한 정리면 「묶을 것이 없습니다」 한 줄만 알리세요."
+                + close_tail(db, at, proj, tools))
     pid = secrets.token_hex(4)
     st["plan"] = {"at": ic.iso(at), "id": pid, "where": where, "moves": {str(n): to for n, to in final.items()},
                   "from": {str(n): _issue(db, n).get("pa") for n in final}}
@@ -463,12 +467,13 @@ def apply(db, at, proj, drop=(), change=None, tools="mcp", where=None):
     skip = _skipped_text(skipped, "안 옮김") if skipped else ""
     if not final:
         _baseline(db, at, proj, mains(db, proj))
-        return "[이슈] 정리할 것이 없어 아무것도 옮기지 않았습니다%s\n[이슈 추적기] 위 한 줄을 사용자에게 그대로 알리세요." % skip
+        return ("[이슈] 정리할 것이 없어 아무것도 옮기지 않았습니다%s\n[이슈 추적기] 위 한 줄을 사용자에게 그대로 알리세요." % skip
+                + close_tail(db, at, proj, tools))
     items = _apply_final(db, at, proj, final)
     st["undo"] = {"at": ic.iso(at), "items": items}
     _baseline(db, at, proj, mains(db, proj))
     return ("[이슈] 정리했습니다 · 옮김 %d(%s)%s · 되돌리려면 「정리 되돌려」\n[이슈 추적기] 위 한 줄을 사용자에게 그대로 알리세요. "
-            "「정리 되돌려」면 %s." % (len(final), _detail(final), skip, w["undo"]))
+            "「정리 되돌려」면 %s." % (len(final), _detail(final), skip, w["undo"]) + close_tail(db, at, proj, tools))
 
 
 def undo(db, at, proj, tools="mcp"):
@@ -525,12 +530,18 @@ def dismiss(db, at, proj, tools="mcp"):
     _org(db, proj, make=True).pop("plan", None)
     _baseline(db, at, proj, mains(db, proj))
     return ("[이슈 추적기] 정리 안을 접었습니다(아무것도 옮기지 않음). 이 폴더에 새 메인 이슈가 %d개 넘게 쌓이기 전에는 다시 제안하지 "
-            "않습니다. 사용자가 청한 정리였으면 한 줄로만 알리세요." % (NUDGE_NEW_MAINS - 1))
+            "않습니다. 사용자가 청한 정리였으면 한 줄로만 알리세요." % (NUDGE_NEW_MAINS - 1) + close_tail(db, at, proj, tools))
 
 
 def run(store, at, proj, args, tools="mcp", where=None):
     """도구 · 터미널 명령의 본체. 보기는 읽기만, 나머지는 기록 하나를 잠그고 바꾼다. where = 부른 폴더의 전체 경로 열쇠(where_of)."""
     args = args if isinstance(args, dict) else {}
+    if args.get("closing") or args.get("keep"):   # 닫기 후보(lib/close_ask · 0.12.0): 지금 후보를 묻는 글 · 「아직 안 끝났어」 적기
+        import close_ask as CA
+        with store.tx() as db:
+            if args.get("keep"):
+                return CA.keep(db, at, proj, args.get("keep"), tools)
+            return CA.on_request(db, at, proj, tools)
     if args.get("undo"):
         with store.tx() as db:
             return undo(db, at, proj, tools)
@@ -616,6 +627,17 @@ def apply_blocked(db, at, proj, session_id, where=None):
     return None
 
 
+# ─── 정리 끝의 닫기 물음 ─────────────────────────────────────────
+def close_tail(db, at, proj, tools="mcp"):
+    """정리가 끝날 때(옮김 · 옮길 것 없음 · 접기) 끝난 것 같은 열린 이슈를 한 번에 묻는 글을 붙인다(lib/close_ask.flow_tail · 0.12.0 사용자
+    결정 「가」 · 그날 이미 물은 이슈는 뺌 · 끄는 값 ISSUE_TRACKER_CLOSE_ASK=0 이면 없음). 그 부분이 깨져도 정리 결과는 그대로."""
+    try:
+        import close_ask as CA
+        return CA.flow_tail(db, at, proj, tools)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 # ─── 제안 ──────────────────────────────────────────────────────
 def _baseline(db, at, key, now_mains):
     _org(db, key, make=True)["nudge"] = {"at": ic.iso(at), "mains": list(now_mains)}
@@ -699,7 +721,10 @@ TOOL = {
         "말고 그대로 보인다. ③ 사용자가 「좋아」라고 하면 apply=true 로 한 번에 옮긴다. 고칠 곳만 말하면 apply=true 에 drop=[그대로 둘 "
         "번호] · change={번호: 새 부모} 를 함께 준다. 사용자가 답하기 전에는 apply 하지 않는다. ④ 「정리 되돌려」면 undo=true(마지막 정리 "
         "한 번). 「그대로 둬」거나 묶을 것이 없으면 dismiss=true. 3단을 넘기거나 고리가 생기는 안 · 끝난 이슈 · 다른 폴더 이슈는 통째로 "
-        "거절한다(아무것도 안 바뀜)."),
+        "거절한다(아무것도 안 바뀜). 정리가 끝나면 끝난 것 같은 열린 이슈를 묻는 글이 결과 끝에 붙을 수 있다.\n"
+        "⑤ 닫기 후보: closing=true 면 끝난 것 같은 열린 이슈(아래 일이 모두 끝남 · 일을 마치고 확인을 기다림 · 15일 넘게 손대지 않음)와 "
+        "날짜가 된 보류 이슈를 사용자에게 한 번에 물을 글을 돌려준다(아무것도 안 닫음). 사용자가 답한 것만 issue_update(status=끝남) 로 "
+        "닫는다. 「아직 안 끝났어」면 keep=[이슈 번호들](다시 손대기 전에는 안 물음)."),
     "inputSchema": {"type": "object", "properties": {
         "moves": {"type": "object", "additionalProperties": {"type": "string"},
                   "description": "정리 안: {\"<옮길 이슈 번호>\": \"<새 부모 번호>\" 또는 \"main\"} · 바뀌는 것만"},
@@ -708,5 +733,8 @@ TOOL = {
         "change": {"type": "object", "additionalProperties": {"type": "string"},
                    "description": "apply 때 사용자가 말한 새 자리 {번호: 새 부모 번호 또는 \"main\"}"},
         "undo": {"type": "boolean", "description": "마지막 정리를 되돌린다"},
-        "dismiss": {"type": "boolean", "description": "정리 안을 접는다(옮기지 않음)"}}},
+        "dismiss": {"type": "boolean", "description": "정리 안을 접는다(옮기지 않음)"},
+        "closing": {"type": "boolean", "description": "끝난 것 같은 열린 이슈를 사용자에게 한 번에 물을 글(아무것도 안 닫음)"},
+        "keep": {"type": "array", "items": {"type": "string"},
+                 "description": "사용자가 「아직 안 끝났어」라고 한 이슈 번호들(다시 손대기 전에는 닫기 후보로 안 물음)"}}},
 }
