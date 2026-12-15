@@ -17,6 +17,7 @@ mindshare/storage.py _promote: parent_id=NULL · split_at · origin_parent_id = 
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import re
@@ -124,6 +125,92 @@ def made_since(path, since_iso, timeout=1.0):
 
 def sig(cfg, today):
     return stat_sig("ms", [cfg["db"], cfg["db"] + "-wal"], today)
+
+
+# ─── 이슈 창 「지금 일하는 중」(lib/glow · 2026-12-15) — 읽기만 · 못 읽으면 빈 값(켜지 않는 쪽) ─────────────
+def known(cfg, toks, timeout=0.5):
+    """낱말 목록 가운데 장부 issues 표에 지금 있는 번호 → 집합(닫힌 이슈 포함 · 옛 번호 former_ids 는 안 봄 — 옮기면 번호가 바뀌어
+    옛 번호가 다른 이슈에 다시 붙을 수 있다). 훅이 도구마다 부르므로 낱말이 있을 때만 · 짧은 대기(timeout)로 연다."""
+    toks = [t for t in toks or [] if isinstance(t, str)][:32]
+    db = (cfg or {}).get("db")
+    if not toks or not isinstance(db, str) or not os.path.isfile(db):
+        return set()
+    try:
+        conn = open_ro(db, timeout=timeout)
+    except sqlite3.Error:
+        return set()
+    try:
+        q = "SELECT id FROM issues WHERE id IN (%s)" % ",".join("?" * len(toks))
+        return {r[0] for r in conn.execute(q, toks)}
+    except sqlite3.Error:
+        return set()
+    finally:
+        conn.close()
+
+
+def open_ids(cfg, timeout=1.0):
+    """끝나지 않은(완료·취소 아님) 이슈 번호 집합 · 못 읽으면 None(창 탭 점 수 — 그 탭 줄에서 켜질 번호만 센다)."""
+    db = (cfg or {}).get("db")
+    if not isinstance(db, str) or not os.path.isfile(db):
+        return None
+    try:
+        conn = open_ro(db, timeout=timeout)
+    except sqlite3.Error:
+        return None
+    try:
+        return {r[0] for r in conn.execute("SELECT id FROM issues WHERE status NOT IN (%s)" % ",".join("?" * len(TERMINAL)),
+                                           TERMINAL)}
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
+def _epoch(v):
+    if not isinstance(v, str) or not v.strip():
+        return None
+    try:
+        d = dt.datetime.fromisoformat(v.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        return None                               # Mindshare 는 늘 UTC 꼴로 적는다 — 시간대 없는 값은 믿지 않는다
+    return d.timestamp()
+
+
+def live(cfg, now, wait_max, run_quiet, run_max, timeout=1.0):
+    """장부 기록으로 확실한 「지금」 → {이슈 번호: "w" | "b"}(읽기만 · 못 읽거나 칸이 없으면 빈 사전).
+      w 답 기다림   decisions 의 status='대기'(Mindshare 가 사용자 답을 기다리는 결정 · '보류'는 사용자가 미룬 것이라 뺌) · 물은 지 wait_max 안
+      b 뒤에서 작업 중  runs 의 ended_at 이 비었고 · 일꾼이 실제로 시작했고(worker_started_at · 자리 기다리는 실행은 뺌) · 살아 있음 기록
+                    (heartbeat_at · 60초마다)이 run_quiet 안 · 시작한 지 run_max 안 — 강제 종료된 일꾼은 기록이 멈춰 run_quiet 뒤 꺼진다"""
+    db = (cfg or {}).get("db")
+    if not isinstance(db, str) or not os.path.isfile(db):
+        return {}
+    try:
+        conn = open_ro(db, timeout=timeout)
+    except sqlite3.Error:
+        return {}
+    out = {}
+    try:
+        dcols = {r[1] for r in conn.execute("PRAGMA table_info(decisions)")}
+        if {"issue_id", "status", "created_at"} <= dcols:
+            for r in conn.execute("SELECT issue_id, created_at FROM decisions WHERE status='대기'"):
+                t = _epoch(r[1])
+                if isinstance(r[0], str) and t is not None and 0 <= now - t < wait_max:
+                    out[r[0]] = "w"
+        rcols = {r[1] for r in conn.execute("PRAGMA table_info(runs)")}
+        if {"issue_id", "started_at", "ended_at", "heartbeat_at", "worker_started_at"} <= rcols:
+            for r in conn.execute("SELECT issue_id, started_at, heartbeat_at FROM runs "
+                                  "WHERE ended_at IS NULL AND worker_started_at IS NOT NULL"):
+                s, h = _epoch(r[1]), _epoch(r[2])
+                if isinstance(r[0], str) and s is not None and h is not None and now - s < run_max \
+                        and -60 < now - h < run_quiet and r[0] not in out:
+                    out[r[0]] = "b"
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+    return out
 
 
 def read(cfg, today):

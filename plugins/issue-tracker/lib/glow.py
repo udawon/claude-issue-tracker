@@ -36,9 +36,12 @@
   켜져 있었다 — 기록 끝의 「[Request interrupted by user…」 줄만 남는다. 끄기만 하는 안전장치라 기록 꼴이 바뀌면 10분 규칙으로 돌아간다) · 담당은 제 사건이 10분 없거나 띄운 지 6시간이면 끔 ·
   답 기다림은 24시간(WAIT_MAX)이면 끔 · 끝난(끝남·취소) 이슈는 어떤 표시도 안 붙음(attach).
   PMCC 연결(PM 이슈 파일)이면 결정 장부의 열린 결정·확인(items · kind=wait 는 뺌 · 물은 지 24시간 안)도 답 기다림(ledger_waits).
+  Mindshare 장부 연결이면 장부의 열린 결정(대기 · 24시간 안) = 답 기다림 · 도는 일꾼(runs · 시작함 · 살아 있음 기록 RUN_QUIET 안 · 6시간 안)
+  = 뒤에서 작업 중(connectors/mindshare_ledger.live · feed.glow_view 가 그 탭에만 합침 · 2026-12-15).
 
 「확실하지 않으면 켜지 않는다」(꺼야 할 때 안 꺼지는 것이 가장 나쁜 실패): 이슈 번호를 못 찾으면 아무 줄도 켜지 않는다(이웃 이슈로 짐작
-안 함) · 「진행」 상태 칸만으로는 켜지 않는다(1단계 실측 정밀도 0.139) · 묻는 꼴은 답 끝 세 줄만 보고 「이의 있으시면」 같은 고르기
+안 함) · 연결 탭 번호(Mindshare AB-3 · 이 추적기 IT-12)는 그 세션 폴더 연결 대상에 실제로 있는 번호만 · 그 탭에서만(아래 「연결 탭 번호」) ·
+「진행」 상태 칸만으로는 켜지 않는다(1단계 실측 정밀도 0.139) · 묻는 꼴은 답 끝 세 줄만 보고 「이의 있으시면」 같은 고르기
 말은 뺀다(asks). 이슈를 이름(번호)으로 붙이므로 「○○ 밑으로」 옮겨도 빛이 옮긴 줄을 따라간다(자리 번호 A-1 로 붙이지 않음).
 
 남기는 곳: <기록 자리>/glow.json(600 · 폴더 700). 세션 번호 · 담당 번호는 소금 친 지문(sha256 앞 16자)으로만, 프롬프트 · 답 글 ·
@@ -68,6 +71,7 @@ LOCK = ".glow.lock"
 QUIET = 600                  # 10분: 그 세션 · 담당에 사건이 없으면 끔(1단계 실측: 실제 작업 중 사건 간격 최대 311초 · 5분이면 한 번 끊김)
 AGENT_MAX = 6 * 3600         # 담당은 띄운 지 6시간이면 끔(1단계 추천)
 WAIT_MAX = 24 * 3600         # 답 기다림 상한 24시간(장부 결정 253건 해제 시간 · 12시간이면 밤 질문이 출근 전에 꺼짐 · PM 결정)
+RUN_QUIET = 300              # Mindshare 일꾼 실행(runs)은 살아 있음 기록(heartbeat · 60초마다 · Mindshare runner)이 5분 없으면 끔(강제 종료된 일꾼)
 WAIT_MAX_NOPID = 2 * 3600    # claude 프로그램 번호를 못 찾은 세션(살아 있나를 못 봄)의 답 기다림 상한 — 강제 종료돼도 24시간 주황이 남지 않게
                              # (검증 U1 · 앱 Code 화면은 실행 파일 이름이 claude 라 보통 찾는다 · 못 찾을 때만 · 꺼지는 쪽)
 DROP = 48 * 3600             # 이틀 사건이 없는 세션 기록은 지운다(크기)
@@ -102,11 +106,193 @@ def _issue_re():
 
 
 def first_ref(text):
-    """글 속 첫 이슈 번호 · 없으면 None."""
+    """글 속 첫 이슈 번호(ISS-… · MISC-… — 어느 폴더에서나 같은 이름) · 없으면 None. 연결 탭 번호(AB-3 · IT-12)는 _ref 가 따로 본다."""
     if not text:
         return None
     m = _issue_re().search(str(text)[:SCAN_MAX])
     return m.group(0) if m else None
+
+
+def is_global(ref):
+    """어느 폴더에서나 같은 이름(ISS-… · MISC-…)인가. 아니면 그 세션 폴더의 탭에서만 켜는 연결 탭 번호(AB-3 · IT-12)."""
+    return isinstance(ref, str) and _issue_re().fullmatch(ref) is not None
+
+
+# ─── 연결 탭 번호(2026-12-15 · Mindshare 탭 줄 번호가 AB-3 꼴이라 그 탭에서는 한 줄도 못 켰다) ─────────────────────────
+# Mindshare 장부(AB · AB-3 · CD-12-1)와 이 추적기 기록(IT-12)은 번호가 ISS-… 꼴이 아니고, 짧아서 낱말과 겹친다(ORDER BY 의 BY · DB · JS).
+# 그래서 ① 그 세션 폴더의 연결 대상에 **실제로 있는 번호만**(Ctx.known) ② -숫자 붙은 꼴(AB-3)은 글 어디서나 · 맨 두세 글자(AB)는 Mindshare
+# 명령(머리 낱말이 ms · …/ms · 또는 python -m mindshare.cli)의 인자 자리 — 하위 명령 바로 뒤 첫 낱말 · --옵션 바로 뒤 — 에서만(따옴표 안 ·
+# 주석(#) 뒤 · heredoc 본문 · 사람 말 · 답 · 담당 설명에서는 안 씀) ③ 켜는 곳은 그 폴더 탭뿐(view 의 local) — 다른 폴더 세션 글 속 AB-3 이
+# Mindshare 줄을, Mindshare 세션의 A-1 이 PM 이슈 파일 탭의 자리 번호 줄을 켜지 않는다.
+# 실측(Mindshare 세션 셋을 다시 돌림 · 2026-12-15): 맨 두 글자를 글 어디서나 받으면 그때 열려 있던 두 글자 번호가 영어 약어 · SQL 낱말과 겹쳐
+# 헛켜졌다(한 세션 같은 계열 정확도 0.64) — 명령 인자 자리로 좁히자 0.83. 검증(같은 날): 명령 칸 어디든 「ms」 낱말만 있으면 받던 판은
+# `echo took 30 ms in JS engine` · `ms status # see JD` · `ms list --status open JS` 에서 헛잡았다 → 머리 낱말 · 인자 자리로 좁힘.
+CONN_TOK = re.compile(r"(?<![A-Za-z0-9_])([A-Z]{1,3}(?:-\d{1,4}){0,5})(?![A-Za-z0-9_])")
+CONN_MAX = 16                # 글 하나에서 맞대 볼 낱말 수 상한(장부에 묻는 크기)
+_WORD = re.compile(r'"(?:[^"\\]|\\.)*"|\'[^\']*\'|[^\s"\']+')
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+_BARE = re.compile(r"[A-Z]{2,3}")
+_ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_VERB = re.compile(r"[a-z][a-z-]*")
+_LEAD = ("(", "{", "!", "then", "do", "else", "time", "exec", "command")
+_HEAD_NUM = re.compile(r"^\s*([A-Z]{1,3}(?:-\d{1,4}){0,5})(?![A-Za-z0-9_-])")
+
+
+def _blank(s, a, b):
+    return s[:a] + "".join("\n" if c == "\n" else " " for c in s[a:b]) + s[b:]
+
+
+def _mask(cmd):
+    """같은 길이의 글: heredoc 본문(<<EOF … EOF)과 따옴표 밖 주석(#…줄 끝)을 빈칸으로(위치는 그대로 · 줄바꿈은 남김)."""
+    s = cmd
+    for m in list(_HEREDOC.finditer(s)):
+        nl = s.find("\n", m.end())
+        if nl < 0:
+            continue
+        end, at = len(s), nl + 1
+        while at < len(s):
+            e = s.find("\n", at)
+            e = len(s) if e < 0 else e
+            if s[at:e].strip() == m.group(2):
+                end = e
+                break
+            at = e + 1
+        s = _blank(s, nl + 1, end)
+    out, q, i = list(s), None, 0
+    while i < len(s):
+        c = s[i]
+        if q:
+            if c == "\\" and q == '"':
+                i += 2
+                continue
+            if c == q:
+                q = None
+        elif c in "'\"":
+            q = c
+        elif c == "#" and (i == 0 or s[i - 1].isspace()):
+            e = s.find("\n", i)
+            e = len(s) if e < 0 else e
+            for k in range(i, e):
+                out[k] = " "
+            i = e
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _segments(s):
+    """따옴표 밖의 ; · 줄바꿈 · && · || · | · $( · ` 로 자른 명령 조각 → [(시작 위치, 글)](명령 치환 out=$(ms ask AB …) 안도 새 조각 ·
+    따옴표 안의 ( ; 는 자르지 않는다 — 제목 「점검(초안) 정리」 뒤 --parent AB 를 잃지 않게)."""
+    out, q, a, i, n = [], None, 0, 0, len(s)
+    while i < n:
+        c = s[i]
+        if q:
+            if c == "\\" and q == '"':
+                i += 2
+                continue
+            if c == q:
+                q = None
+            i += 1
+            continue
+        if c in "'\"":
+            q = c
+            i += 1
+            continue
+        cut = 2 if s.startswith(("&&", "||", "$("), i) else 1 if c in ";\n|`" else 0
+        if cut:
+            out.append((a, s[a:i]))
+            i += cut
+            a = i
+            continue
+        i += 1
+    out.append((a, s[a:]))
+    return out
+
+
+def _ms_calls(cmd):
+    """셸 명령 속 Mindshare 호출마다 (하위 명령, [맨 두세 글자 인자 자리]) — 머리 낱말이 ms · …/ms 이거나 python … -m mindshare.cli 인 칸만.
+    인자 자리 = 하위 명령(또는 그 아래 한 단계 · archive page) 바로 뒤 첫 낱말 · --옵션 바로 뒤 낱말(--옵션=값의 값).
+    하위 명령 앞 --옵션은 값 하나를 갖는다(--ledger 경로)."""
+    s = _mask(str(cmd or "")[:SCAN_MAX])
+    calls = []
+    for base, seg in _segments(s):
+        words = [(base + m.start(), m.group(0)) for m in _WORD.finditer(seg)]
+        k = 0
+        while k < len(words) and (words[k][1] in _LEAD or _ENV.match(words[k][1])):
+            k += 1
+        if k >= len(words):
+            continue
+        head = words[k][1].lstrip("({").strip("'\"")
+        end = None
+        if head == "ms" or head.endswith("/ms"):
+            end = k
+        elif os.path.basename(head).startswith("python"):
+            for j in range(k + 1, len(words) - 1):
+                if words[j][1] == "-m" and words[j + 1][1] == "mindshare.cli":
+                    end = j + 1
+                    break
+        if end is None:
+            continue
+        i = end + 1
+        while i < len(words) and words[i][1].startswith("--"):
+            i += 1 if ("=" in words[i][1] or i + 1 >= len(words) or words[i + 1][1].startswith("-")) else 2
+        if i >= len(words) or not _VERB.fullmatch(words[i][1]):
+            continue
+        verb, pos = words[i][1], []
+
+        def bare(w, off=0):
+            t = w[1][off:].rstrip(")")
+            if _BARE.fullmatch(t):
+                pos.append(w[0] + off)
+        first = i + 1                     # 하위 명령의 하위 명령 한 단계(archive page AB · archive shared AB)까지
+        if first < len(words) and _VERB.fullmatch(words[first][1]) and first + 1 < len(words):
+            first += 1
+        if first < len(words):
+            bare(words[first])
+        for j in range(i + 1, len(words)):
+            w = words[j][1]
+            if w.startswith("--") and "=" in w:
+                bare(words[j], w.index("=") + 1)
+            elif w.startswith("--") and j + 1 < len(words):
+                bare(words[j + 1])
+        calls.append((verb, pos))
+    return calls
+
+
+def conn_cands(text, cmd=False):
+    """글 속 연결 탭 번호 후보(차례대로 · 최대 CONN_MAX). -숫자 꼴(AB-3 · IT-12)은 어디서나, 맨 두세 글자(AB)는 cmd=True(Bash ·
+    PowerShell 명령)의 Mindshare 호출 인자 자리에서만(_ms_calls). 맨 한 글자(A)는 안 본다."""
+    s = str(text or "")[:SCAN_MAX]
+    args = {p for _, pos in _ms_calls(s) for p in pos} if cmd else set()
+    out = []
+    for m in CONN_TOK.finditer(s):
+        t = m.group(1)
+        if ("-" in t or m.start(1) in args) and t not in out:
+            out.append(t)
+            if len(out) >= CONN_MAX:
+                break
+    return out
+
+
+def ms_added(cmd, resp):
+    """Mindshare 호출의 add(이슈 만들기)였으면 답 맨 앞 번호(「AB-3 일을 등록했습니다: …」) · 아니면 None. 확인은 부르는 쪽(Ctx.known)."""
+    if not isinstance(cmd, str) or not any(verb == "add" for verb, _ in _ms_calls(cmd)):
+        return None
+    m = _HEAD_NUM.match(str(resp or "")[:200])
+    return m.group(1) if m else None
+
+
+def _conn_ref(ctx, text, cmd=False):
+    cands = conn_cands(text, cmd)
+    if not cands:
+        return None
+    known = ctx.known(cands)
+    return next((t for t in cands if t in known), None) if known else None
+
+
+def _ref(ctx, text, cmd=False):
+    """글 속 첫 이슈: ISS-… · MISC-… 먼저, 없으면 그 세션 폴더 연결 대상에 실제로 있는 첫 연결 탭 번호."""
+    return first_ref(text) or _conn_ref(ctx, text, cmd)
 
 
 def _dump(v):
@@ -335,12 +521,13 @@ def _now(env=None, at=None):
 class Ctx:
     """apply 가 바깥에서 받아야 하는 값(시험이 바꿔 끼운다). 필요할 때만 부른다(도구마다 프로그램 번호를 읽지 않게)."""
 
-    def __init__(self, at, why="", proc=None, folder=None, bg=None):
+    def __init__(self, at, why="", proc=None, folder=None, bg=None, known=None):
         self.at = at
         self.why = why                   # UserPromptSubmit: 사람 말이 아니면 그 까닭(follow.why_machine) · 사람 말 = ""
         self.proc = proc or (lambda: (None, None))     # → (claude 프로그램 번호, 시작 시각)
         self.folder = folder or (lambda: (None, None))  # → (폴더 열쇠, 폴더 이름)
         self.bg = bg or (lambda: False)  # → 사람이 안 보는 자동 작업인가(issues_core.headless)
+        self.known = known or (lambda toks: set())     # → 낱말 목록 중 그 세션 폴더 연결 대상에 실제로 있는 번호(folder_known)
 
 
 def _new_session(db, sk, ctx):
@@ -456,7 +643,7 @@ def apply(db, event, p, ctx):
                     cur = a["issue"]
         elif not ctx.why:                 # 사람 말: 답을 기다리던 것은 모두 끝(답했거나 다른 이야기로 넘어감)
             s["waits"] = {}
-        s["cur"] = cur or first_ref(prompt)
+        s["cur"] = cur or _ref(ctx, prompt)
         s["open"] = at
         s["seen"] = at
         return True
@@ -465,7 +652,7 @@ def apply(db, event, p, ctx):
             return changed
         if s is None:
             s = _new_session(db, sk, ctx)
-        ref = first_ref(_dump(p.get("tool_input"))) or s.get("cur")
+        ref = _ref(ctx, _dump(p.get("tool_input"))) or s.get("cur")
         _touch(s, at)
         if ref and not s.get("bg"):
             s["waits"][ref] = {"at": at, "how": "tool"}
@@ -478,9 +665,17 @@ def apply(db, event, p, ctx):
             changed = True
         if not s.get("tp"):
             changed = _note_transcript(db, s, p) or changed
-        ref = None if name in READ_ONLY_TOOLS else first_ref(_dump(inp))
-        if name == OWN_PREFIX + "issue_new" or (name in ("Bash", "PowerShell") and CLI_NEW.search(str(inp.get("command") or ""))):
+        cmd = inp.get("command") if name in ("Bash", "PowerShell") and isinstance(inp.get("command"), str) else None
+        ref = None
+        if name not in READ_ONLY_TOOLS:   # 명령은 Mindshare 명령 칸의 인자 자리까지 본다(맨 두 글자 AB) · 그 밖 입력은 -숫자 꼴만
+            ref = first_ref(_dump(inp)) or (_conn_ref(ctx, cmd, cmd=True) if cmd else None) or _conn_ref(ctx, _dump(inp))
+        if name == OWN_PREFIX + "issue_new" or (cmd and CLI_NEW.search(cmd)):
             ref = first_ref(_dump(_resp(p))) or ref       # 새로 만든 이슈의 이름은 답에 있다
+        elif cmd:
+            r = _resp(p)
+            made = ms_added(cmd, r.get("stdout") if isinstance(r, dict) else r)   # Bash 답 = {stdout, stderr, …}(훅 입력 · 시험 모양)
+            if made and made in ctx.known([made]):
+                ref = made                # Mindshare add 로 새로 만든 이슈(「AB-3 일을 등록했습니다」 · 새로 만들고 바로 진행하는 줄이 켜지게)
         if name == ASK_TOOL:              # 질문 도구에 답함
             for k in [k for k, w in s["waits"].items() if isinstance(w, dict) and w.get("how") == "tool"]:
                 del s["waits"][k]
@@ -489,7 +684,7 @@ def apply(db, event, p, ctx):
             r = p.get("tool_response") if isinstance(p.get("tool_response"), dict) else {}
             new_id = r.get("agentId") if isinstance(r.get("agentId"), str) else None
             if new_id and (r.get("isAsync") is True or r.get("status") == "async_launched"):
-                issue = first_ref(inp.get("description")) or first_ref(inp.get("prompt"))
+                issue = _ref(ctx, inp.get("description")) or _ref(ctx, inp.get("prompt"))
                 s["agents"][fp(db, new_id)] = {"issue": issue, "at": at, "seen": at}
                 changed = True
         elif name == "SendMessage":
@@ -501,7 +696,7 @@ def apply(db, event, p, ctx):
                     a["seen"], a["at"] = at, at
                     changed = True
                 else:
-                    issue = first_ref(inp.get("summary")) or first_ref(inp.get("message"))
+                    issue = _ref(ctx, inp.get("summary")) or _ref(ctx, inp.get("message"))
                     if issue:
                         s["agents"][hk] = {"issue": issue, "at": at, "seen": at}
                         changed = True
@@ -520,7 +715,7 @@ def apply(db, event, p, ctx):
         if s is None:
             return changed
         msg = p.get("last_assistant_message") if isinstance(p.get("last_assistant_message"), str) else ""
-        ref = first_ref(msg) or s.get("cur")
+        ref = _ref(ctx, msg) or s.get("cur")
         if ref and not s.get("bg") and asks(msg):
             s["waits"][ref] = {"at": at, "how": "ask"}
         s["open"], s["cur"] = None, None
@@ -532,7 +727,7 @@ def apply(db, event, p, ctx):
             for i, is_agent, desc in ents:
                 hk = fp(db, i)
                 if is_agent and hk not in s["agents"]:
-                    issue = first_ref(desc)
+                    issue = _ref(ctx, desc)
                     if issue:             # 띄울 때를 놓친 담당(이 판을 켜기 전에 띄움 등) — 설명에 번호가 있을 때만
                         s["agents"][hk] = {"issue": issue, "at": at, "seen": at}
         s["seen"] = at
@@ -580,17 +775,37 @@ def wants(event, p):
     return False
 
 
-def record(data_dir, event, p, env=None, at=None, why="", proc=None, folder=None, bg=None):
-    """훅 사건 하나를 glow.json 에 적는다 → 적었으면 True. 바뀐 것이 없으면(10초 안에 또 온 도구 등) 파일을 안 쓴다."""
+def _memo(fn):
+    box = []
+
+    def get():
+        if not box:
+            box.append(fn())
+        return box[0]
+    return get
+
+
+def record(data_dir, event, p, env=None, at=None, why="", proc=None, folder=None, bg=None, known=None):
+    """훅 사건 하나를 glow.json 에 적는다 → 적었으면 True. 바뀐 것이 없으면(10초 안에 또 온 도구 등) 파일을 안 쓴다.
+    known(낱말 목록) → 그 세션 폴더 연결 대상에 실제로 있는 번호(기본 folder_known · 시험이 바꿔 끼운다)."""
     env = os.environ if env is None else env
     if not enabled(env) or not wants(event, p):
         return False
-    ctx = Ctx(_now(env, at), why=why or "", proc=proc or (lambda: own_proc()), folder=folder or (lambda: folder_of(p, env)),
-              bg=bg or (lambda: headless(env)))
+    folder = _memo(folder or (lambda: folder_of(p, env)))
+    if known is None:
+        cache = {}
+
+        def known(toks):                  # 한 사건 안에서 같은 낱말 묶음은 한 번만 묻는다(먼저 셈해 보기 · 실제 적기 두 번)
+            k = tuple(toks)
+            if k not in cache:
+                cache[k] = folder_known(data_dir, folder()[0], toks)
+            return cache[k]
+    ctx = Ctx(_now(env, at), why=why or "", proc=proc or (lambda: own_proc()), folder=folder,
+              bg=bg or (lambda: headless(env)), known=known)
     snap = load(data_dir)
     if snap is not None and event not in ("UserPromptSubmit", "Stop", "SessionEnd", "SessionStart"):
-        trial = json.loads(json.dumps(snap))          # 먼저 잠그지 않고 셈해 본다(도구마다 잠그지 않게)
-        if not apply(trial, event, p, Ctx(ctx.at, ctx.why, lambda: (None, None), lambda: (None, None), lambda: False)):
+        trial = json.loads(json.dumps(snap))          # 먼저 잠그지 않고 셈해 본다(도구마다 잠그지 않게) — 번호 확인은 같은 것을 쓴다
+        if not apply(trial, event, p, Ctx(ctx.at, ctx.why, lambda: (None, None), lambda: (None, None), lambda: False, known)):
             return False
     elif snap is None and event in ("SessionEnd", "SessionStart", "Notification", "PostToolUseFailure", "StopFailure"):
         return False                      # 기록이 없으면 끌 것도 없다(세션 시작마다 파일을 만들지 않게)
@@ -628,6 +843,37 @@ def folder_of(p, env):
         return registry.folder_key(root), registry.folder_name(root)
     except Exception:  # noqa: BLE001
         return None, None
+
+
+def folder_known(data_dir, key, toks):
+    """폴더 열쇠의 연결 대상에서 낱말 목록(toks) 가운데 실제로 있는 번호 → 집합. 읽기만 · 못 읽으면 빈 집합(켜지 않는 쪽).
+      Mindshare 장부(mindshare_ledger): issues 표의 번호(닫힌 것 포함 — 「close AB-2」는 AB-2 로 잡혀 끝난 줄이라 안 켜진다 · 다음 낱말로 넘어가
+        엉뚱한 줄을 켜지 않게) · 연결 기억이 없는 폴더·이 추적기 기록(plugin_store): IT-<번호> · 그 밖(PM 이슈 파일 등)은 ISS 꼴만 쓰므로 빈 집합."""
+    toks = [t for t in (toks or []) if isinstance(t, str)][:CONN_MAX]
+    if not toks or not key:
+        return set()
+    try:
+        conn_dir = os.path.join(_HERE, "connect")
+        if conn_dir not in sys.path:
+            sys.path.insert(0, conn_dir)
+        import registry
+        conn = registry.get_by_key(data_dir, key)
+        kind = conn.get("kind") if isinstance(conn, dict) else "plugin_store"
+        cfg = (conn.get("cfg") if isinstance(conn, dict) else None) or {}
+        if kind == "mindshare_ledger":
+            from connectors import mindshare_ledger as ML
+            return ML.known(cfg, toks)
+        if kind == "plugin_store":
+            want = {t for t in toks if re.fullmatch(r"IT-\d{1,6}", t)}
+            if not want:
+                return set()
+            db = registry.read_json(os.path.join(data_dir, "issues.json"), {})
+            have = {"IT-%d" % it["n"] for it in (db.get("issues") or {}).values()
+                    if isinstance(it, dict) and isinstance(it.get("n"), int)}
+            return want & have
+    except Exception:  # noqa: BLE001 — 번호를 못 확인하면 켜지 않는다
+        return set()
+    return set()
 
 
 def headless(env):
@@ -715,10 +961,11 @@ def interrupted(db, tp, since):
 
 
 def view(data_dir, env=None, now=None, alive=None, stopped=None):
-    """→ {"refs": {이슈 번호: a|b|w}, "keys": {폴더 열쇠: {이슈 번호: a|b|w}}}. 꺼야 할 것은 여기서 다 뺀다.
+    """→ {"refs": {이슈 번호: a|b|w}, "keys": {폴더 열쇠: {이슈 번호: a|b|w}}, "local": {폴더 열쇠: {연결 탭 번호: a|b|w}}}. 꺼야 할 것은 여기서 다 뺀다.
+    refs 는 어느 폴더에서나 같은 이름(ISS-… · MISC-…)만 · 연결 탭 번호(AB-3 · IT-12)는 그 세션 폴더의 local 에만(그 탭에서만 켠다).
     stopped(db, tp, since) → 그 차례를 사용자가 Esc 로 멈췄나(기본 interrupted · 시험이 바꿔 끼운다)."""
     env = os.environ if env is None else env
-    out = {"refs": {}, "keys": {}}
+    out = {"refs": {}, "keys": {}, "local": {}}
     if not enabled(env):
         return out
     db = load(data_dir)
@@ -746,9 +993,15 @@ def view(data_dir, env=None, now=None, alive=None, stopped=None):
                     lit.append((ref, "w"))
         key = s.get("key") if isinstance(s.get("key"), str) else ""
         for ref, k in lit:
-            if isinstance(ref, str):
+            if not isinstance(ref, str):
+                continue
+            if is_global(ref):
                 _put(out["refs"], ref, k)
-                _put(out["keys"].setdefault(key, {}), ref, k)
+            elif key:
+                _put(out["local"].setdefault(key, {}), ref, k)
+            else:
+                continue                  # 폴더를 모르는 세션의 연결 탭 번호는 어느 탭에도 안 켠다
+            _put(out["keys"].setdefault(key, {}), ref, k)
     return out
 
 
@@ -790,10 +1043,13 @@ def ledger_waits(path, env=None, now=None):
     return out
 
 
-def merge(v, key, extra):
-    """view 결과에 한 폴더의 덧붙일 표시(장부 답 기다림 등)를 합친다(제자리 · 우선순위 w > a > b)."""
+def merge(v, key, extra, local=False):
+    """view 결과에 한 폴더의 덧붙일 표시(장부 답 기다림 등)를 합친다(제자리 · 우선순위 w > a > b).
+    local=True 면 그 폴더 탭에서만 켜는 연결 탭 번호(Mindshare 장부의 답 기다림 · 일꾼 실행 — feed.glow_view)."""
+    if local and not key:
+        return v
     for ref, k in (extra or {}).items():
-        _put(v["refs"], ref, k)
+        _put(v.setdefault("local", {}).setdefault(key, {}) if local else v["refs"], ref, k)
         _put(v["keys"].setdefault(key or "", {}), ref, k)
     return v
 
@@ -810,7 +1066,11 @@ def attach(v, payload, tab_keys=(), cur=None):
     2026-12-14): 지금 보는 폴더(cur · 안 주면 tab_keys 첫 열쇠)의 답 기다림 줄 수와 그 탭 수 가운데 큰 값 + 다른 폴더 탭의 답 기다림 수 합.
     창이 보는 것(지금 탭의 주황 줄 + 다른 탭의 주황 수)과 같고 지금 탭을 줄과 탭 수로 두 번 세지 않는다. 줄 하나라도 w 이거나 탭 하나라도
     w>0 일 때(창 waitingIn = 띠 파랑)만 0보다 크다."""
-    refs = v.get("refs") or {}
+    if cur is None:
+        cur = tab_keys[0] if tab_keys else ""
+    refs = dict(v.get("refs") or {})
+    for ref, k in ((v.get("local") or {}).get(cur) or {}).items() if cur else ():
+        _put(refs, ref, k)                # 지금 보는 탭 폴더의 연결 탭 번호만(다른 폴더 세션의 AB-3 · A-1 은 이 탭 줄을 안 켠다)
     rows = {}
     for t in payload.get("trees") or []:
         for n in t.get("nodes") or []:
@@ -826,8 +1086,6 @@ def attach(v, payload, tab_keys=(), cur=None):
             c[k] = c.get(k, 0) + 1
         if c:
             tabs[key] = c
-    if cur is None:
-        cur = tab_keys[0] if tab_keys else ""
     here = max(sum(1 for k in rows.values() if k == "w"), (tabs.get(cur) or {}).get("w", 0) if cur else 0)
     waits = here + sum(c.get("w", 0) for key, c in tabs.items() if not (cur and key == cur))
     return {"rows": rows, "tabs": tabs, "waits": int(waits)}

@@ -25,7 +25,8 @@ meta 에 덧붙는 칸: source{kind,label,folder_name,key,pinned,following} · t
   (살아 있나·다음 시각 글)가 바뀌면 지문도 바뀐다. 칸 안에 "sig" 열쇠를 두지 않는다 — 창이 JSON 의 첫 "sig" 를 지문으로 읽는다.
   예약 칸이 깨지면 schedules 만 null(이슈 나무는 그대로).
   glow{rows{마디 번호: a|b|w}, tabs{폴더 열쇠: {a, b, w 수}}, waits 답 기다림 이슈 수(메뉴 막대 「이슈 ●N」 · lib/glow.attach)} — 「지금 일하는 중」 표시(lib/glow · 2026-12-10 ISS-2026-12-03-tracker-active-glow ·
-  a 작업 중 · b 뒤에서 작업 중 · w 답 기다림). 훅이 적은 기록 + PMCC 연결 폴더의 결정 장부로 셈하고, 셈 결과가 바뀌면 지문도 바뀐다
+  a 작업 중 · b 뒤에서 작업 중 · w 답 기다림). 훅이 적은 기록 + PMCC 연결 폴더의 결정 장부 + Mindshare 장부의 열린 결정 · 도는 일꾼(2026-12-15 ·
+  그 탭에서만)으로 셈하고, 셈 결과가 바뀌면 지문도 바뀐다
   (claude 프로그램이 사라지거나 10분 조용하면 기록 파일이 그대로여도 꺼져야 하므로 파일 시각이 아니라 셈 결과로 지문을 만든다).
   깨지면 glow 만 null(이슈 나무는 그대로). 칸 안에 "sig" 열쇠를 두지 않는다(위와 같은 까닭).
 """
@@ -252,11 +253,12 @@ def _ledger_path(src):
 
 class _OpenRefs:
     """탭 점 수에 셀 이슈 번호 거르기(검증 A1 끝 줄: 끝난 이슈가 줄에는 안 켜지는데 다른 탭 점 숫자에는 세어졌다). 그 탭 자료를 통째로 읽지 않고
-    번호 하나씩만 본다: 이 추적기 기록 = issues.json 의 이름 · 끝남/취소가 아니면 열림 / PM 이슈 파일 = issues/<번호>.md 가 살아 있는 폴더에 있고
-    status 가 끝남이 아니면 열림 / 그 밖(Mindshare · GitHub · md · 할 일 파일)은 글 속 번호와 맞출 길이 없어 세지 않는다(줄에도 안 켜지므로)."""
+    번호 하나씩만 본다: 이 추적기 기록 = issues.json 의 이름 · IT-<번호>(2026-12-15) · 끝남/취소가 아니면 열림 / PM 이슈 파일 = issues/<번호>.md 가
+    살아 있는 폴더에 있고 status 가 끝남이 아니면 열림 / Mindshare 장부 = 완료·취소가 아닌 번호(2026-12-15 · 장부를 한 번만 읽음) /
+    그 밖(GitHub · md · 할 일 파일)은 글 속 번호와 맞출 길이 없어 세지 않는다(줄에도 안 켜지므로)."""
 
     def __init__(self, data):
-        self.data, self._store = data, None
+        self.data, self._store, self._ms = data, None, {}
 
     def store(self):
         if self._store is None:
@@ -266,6 +268,8 @@ class _OpenRefs:
                 for it in (db.get("issues") or {}).values():
                     if isinstance(it, dict) and isinstance(it.get("code"), str):
                         st[it["code"]] = it.get("st")
+                    if isinstance(it, dict) and isinstance(it.get("n"), int):
+                        st["IT-%d" % it["n"]] = it.get("st")      # 연결 탭 번호(창 줄 번호 IT-n)
             except Exception:  # noqa: BLE001 — 못 읽으면 아무것도 안 셈(켜지 않는 쪽)
                 st = {}
             self._store = st
@@ -288,11 +292,22 @@ class _OpenRefs:
                 return pmcc_files.IT.norm_status((meta or {}).get("status")) not in pmcc_files.IT.FINISHED
             except Exception:  # noqa: BLE001 — 없음(보관 폴더로 옮김 = 끝남) · 못 읽음 = 세지 않음
                 return False
+        if kind == "mindshare_ledger":
+            db = ((src or {}).get("cfg") or {}).get("db")
+            if not isinstance(db, str):
+                return False
+            if db not in self._ms:
+                try:
+                    from connectors import mindshare_ledger as ML
+                    self._ms[db] = ML.open_ids((src or {}).get("cfg")) or set()
+                except Exception:  # noqa: BLE001 — 못 읽으면 세지 않음
+                    self._ms[db] = set()
+            return ref in self._ms[db]
         return False
 
 
 def glow_view(data: str, sel: dict, env):
-    """→ (「지금 일하는 중」 표시 셈 · 그 지문). 훅이 적은 기록(lib/glow.view) + PMCC 연결 폴더의 결정 장부(보이는 폴더 · 탭).
+    """→ (「지금 일하는 중」 표시 셈 · 그 지문). 훅이 적은 기록(lib/glow.view) + PMCC 연결 폴더의 결정 장부 + Mindshare 장부의 열린 결정 · 도는 일꾼(보이는 폴더 · 탭).
     깨지면 (None, "x") — 표시만 빠지고 나무는 그대로(예약 칸과 같은 원칙)."""
     try:
         lib = os.path.dirname(_HERE)
@@ -312,6 +327,10 @@ def glow_view(data: str, sel: dict, env):
             path = _ledger_path(src)
             if path:
                 glow.merge(v, key, glow.ledger_waits(path, env=env))
+            if isinstance(src, dict) and src.get("kind") == "mindshare_ledger" and glow.enabled(env):
+                from connectors import mindshare_ledger as ML      # 장부의 열린 결정(답 기다림) · 도는 일꾼(뒤에서 작업 중) — 그 탭에서만
+                glow.merge(v, key, ML.live(src.get("cfg"), glow._now(env), glow.WAIT_MAX, glow.RUN_QUIET, glow.AGENT_MAX),
+                           local=True)
             srcs[key] = src
         refs = _OpenRefs(data)            # 탭 점 수 = 그 탭에서 줄로 켜질 이슈만(끝난 이슈 · 그 탭과 안 맞는 번호는 안 셈)
         for key in list(v["keys"]):
