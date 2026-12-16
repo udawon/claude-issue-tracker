@@ -126,6 +126,35 @@ class CandsShape(unittest.TestCase):
         self.assertEqual(glow.conn_cands("(cd x; ms link AB)", cmd=True), ["AB"])
         self.assertEqual(glow.conn_cands("ms link none --current", cmd=True), [])
 
+    def test_mindshare_called_through_a_variable_or_function(self):
+        """검증(2026-12-15 R2): 같은 명령 안에서 변수 · 함수로 감싸 부른 Mindshare 호출의 맨 두 글자 번호를 놓쳤다(꺼지는 쪽).
+        그 명령 안에서 값이 Mindshare 호출 머리인 변수 · 몸이 Mindshare 호출인 함수만 머리로 본다(2026-12-16)."""
+        self.assertEqual(glow.conn_cands("M=/x/.venv/bin/ms; $M link AB --current", cmd=True), ["AB"], "값이 …/ms 인 변수")
+        self.assertEqual(glow.conn_cands("P=.venv/bin/python; L=/x/book.sqlite; $P -m mindshare.cli --project $PWD --ledger $L note AB",
+                                         cmd=True), ["AB"], "파이썬 경로 변수 + -m mindshare.cli")
+        self.assertEqual(glow.conn_cands('M=".venv/bin/python -P -m mindshare.cli --ledger /x"; $M decide AB "q" "a" --options "a|b"',
+                                         cmd=True), ["AB"], "값에 -m mindshare.cli 가 든 변수")
+        self.assertEqual(glow.conn_cands('M=/x/python; A="-m mindshare.cli --ledger /x"; $M $A ask AB "q" --options "a|b"', cmd=True),
+                         ["AB"], "파이썬 변수 뒤 -m mindshare.cli 가 든 변수")
+        self.assertEqual(glow.conn_cands('M() { .venv/bin/python -m mindshare.cli --ledger /x "$@"; }; M ask AB "q"', cmd=True), ["AB"],
+                         "몸이 Mindshare 호출인 함수")
+        self.assertEqual(glow.conn_cands('M=(./.venv/bin/python -P -m mindshare.cli --ledger /x); "${M[@]}" decide AB "q" "a"', cmd=True),
+                         ["AB"], "배열 변수")
+        self.assertEqual(glow.conn_cands('L="--project . --ledger /x"; .venv/bin/python -m mindshare.cli $L link AB --current', cmd=True),
+                         ["AB"], "하위 명령 앞의 변수(옵션 묶음)")
+        self.assertEqual(glow.conn_cands('A() { .venv/bin/python -m mindshare.cli --ledger /x add --parent AB "$@"; }; A s "t"', cmd=True),
+                         ["AB"], "함수 몸 안의 호출 인자")
+
+    def test_variables_and_functions_that_are_not_mindshare(self):
+        self.assertEqual(glow.conn_cands('M=/x/python; $M -c "print(1)" AB', cmd=True), [], "파이썬이지만 mindshare.cli 가 아님")
+        self.assertEqual(glow.conn_cands("X=hello; $X link AB", cmd=True), [], "Mindshare 가 아닌 값")
+        self.assertEqual(glow.conn_cands("F() { echo hi; }; F link AB", cmd=True), [], "몸이 Mindshare 호출이 아닌 함수")
+        self.assertEqual(glow.conn_cands("M=/x/ms; echo $M link AB", cmd=True), [], "머리가 echo")
+        self.assertEqual(glow.conn_cands("$M link AB", cmd=True), [], "이 명령 안에서 값을 모르는 변수")
+        self.assertEqual(glow.conn_cands("cat <<'EOF' > n.sh\nM=/x/ms\nEOF\n$M link AB", cmd=True), [], "heredoc 본문 속 대입은 안 셈")
+        self.assertEqual(glow.conn_cands("echo 'M=/x/ms'; $M link AB", cmd=True), [], "따옴표 안 대입은 안 셈")
+        self.assertEqual(glow.conn_cands("M=/x/ms; $M list --status open JS", cmd=True), [], "변수로 불러도 인자 자리 규칙은 같다")
+
     def test_mindshare_add_answer_gives_the_new_number(self):
         self.assertEqual(glow.ms_added(MS_PRE + ' add "초안" --parent AB --slug draft', "AB-3 일을 등록했습니다: 초안\n열린 큰 일: AD"), "AB-3")
         self.assertEqual(glow.ms_added(MS_PRE + ' add "새 일" --main --slug new-main', "AC 일을 등록했습니다: 새 일"), "AC")

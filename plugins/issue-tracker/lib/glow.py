@@ -141,6 +141,14 @@ _ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _VERB = re.compile(r"[a-z][a-z-]*")
 _LEAD = ("(", "{", "!", "then", "do", "else", "time", "exec", "command")
 _HEAD_NUM = re.compile(r"^\s*([A-Z]{1,3}(?:-\d{1,4}){0,5})(?![A-Za-z0-9_-])")
+# 같은 명령 안에서 Mindshare 를 변수 · 함수로 감싸 부르는 꼴(검증 2026-12-15 R2 · 실제 기록에서 놓친 꼴 그대로 · 2026-12-16):
+#   M=…/ms; $M link AB · P=…/python; $P -m mindshare.cli … note AB · M="… -m mindshare.cli …"; $M decide AB · M=…/python; A="-m mindshare.cli …";
+#   $M $A ask AB · M() { … -m mindshare.cli … "$@"; }; M ask AB · M=(… -m mindshare.cli …); "${M[@]}" decide AB · … -m mindshare.cli $L link AB
+# 그 명령 조각 첫머리의 대입 · 함수 정의만 본다(따옴표 · heredoc 본문 · 주석 속 대입은 안 봄 · 앞 명령에서 정한 변수는 모름 — 모르면 안 켬).
+_VARREF = re.compile(r'"?\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:\[[@*]\])?\}|([A-Za-z_][A-Za-z0-9_]*))"?')
+_ASSIGN_AT = re.compile(r"""\s*(?:(?:export|local|readonly)\s+)?([A-Za-z_][A-Za-z0-9_]*)="""
+                        r"""(\((?:[^()"']|"(?:[^"\\]|\\.)*"|'[^']*')*\)|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|()<>`"']*)""")
+_FUNC_AT = re.compile(r"\s*(?:function\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(\s*\))?|([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\))\s*\{", re.S)
 
 
 def _blank(s, a, b):
@@ -214,13 +222,44 @@ def _segments(s):
     return out
 
 
+def _call_kind(text, var, fun):
+    """대입 값 · 함수 몸이 Mindshare 호출을 가리키나 → "head"(그 자체가 호출 머리: ms · …/ms · Mindshare 함수 · 그런 변수) ·
+    "cli"(-m mindshare.cli 가 들어 있음: 파이썬 경로까지 든 호출 머리이거나 파이썬 변수 뒤에 붙이는 묶음) · None."""
+    ws = str(text or "").split()
+    if not ws:
+        return None
+    h = ws[0].strip("'\"")
+    r = _VARREF.fullmatch(ws[0])
+    if h == "ms" or h.endswith("/ms") or fun.get(h) or (r and var.get(r.group(1) or r.group(2))):
+        return "head"
+    if any(ws[i] == "-m" and ws[i + 1] == "mindshare.cli" for i in range(len(ws) - 1)):
+        return "cli"
+    return None
+
+
 def _ms_calls(cmd):
-    """셸 명령 속 Mindshare 호출마다 (하위 명령, [맨 두세 글자 인자 자리]) — 머리 낱말이 ms · …/ms 이거나 python … -m mindshare.cli 인 칸만.
+    """셸 명령 속 Mindshare 호출마다 (하위 명령, [맨 두세 글자 인자 자리]) — 머리 낱말이 ms · …/ms 이거나 python … -m mindshare.cli 인 칸만
+    (같은 명령 안에서 그것을 값 · 몸으로 정한 변수 · 함수로 부른 칸 포함 · _VARREF 위 설명).
     인자 자리 = 하위 명령(또는 그 아래 한 단계 · archive page) 바로 뒤 첫 낱말 · --옵션 바로 뒤 낱말(--옵션=값의 값).
-    하위 명령 앞 --옵션은 값 하나를 갖는다(--ledger 경로)."""
+    하위 명령 앞 --옵션은 값 하나를 갖는다(--ledger 경로) · 하위 명령 앞 변수($L — 옵션 묶음)는 건너뛴다."""
     s = _mask(str(cmd or "")[:SCAN_MAX])
-    calls = []
+    calls, var, fun = [], {}, {}
     for base, seg in _segments(s):
+        fm = _FUNC_AT.match(seg)
+        if fm:                            # 함수 정의: 몸의 첫 명령이 Mindshare 호출이면 그 이름을 호출 머리로 · 몸 자체도 호출로 본다
+            fun[fm.group(1) or fm.group(2)] = _call_kind(seg[fm.end():], var, fun) is not None
+            base, seg = base + fm.end(), seg[fm.end():]
+        else:
+            at = 0
+            while True:                   # 조각 첫머리의 대입(여럿 · export 포함)
+                am = _ASSIGN_AT.match(seg, at)
+                if not am or am.end() == at:
+                    break
+                v = am.group(2)
+                if len(v) >= 2 and v[0] in "\"'(":
+                    v = v[1:-1]
+                var[am.group(1)] = _call_kind(v, var, fun)
+                at = am.end()
         words = [(base + m.start(), m.group(0)) for m in _WORD.finditer(seg)]
         k = 0
         while k < len(words) and (words[k][1] in _LEAD or _ENV.match(words[k][1])):
@@ -228,18 +267,27 @@ def _ms_calls(cmd):
         if k >= len(words):
             continue
         head = words[k][1].lstrip("({").strip("'\"")
+        r = _VARREF.fullmatch(words[k][1])
+        vname = (r.group(1) or r.group(2)) if r else None
         end = None
-        if head == "ms" or head.endswith("/ms"):
+        if head == "ms" or head.endswith("/ms") or fun.get(head) or (vname and var.get(vname)):
             end = k
-        elif os.path.basename(head).startswith("python"):
-            for j in range(k + 1, len(words) - 1):
-                if words[j][1] == "-m" and words[j + 1][1] == "mindshare.cli":
+        elif vname or os.path.basename(head).startswith("python"):
+            for j in range(k + 1, len(words)):
+                rj = _VARREF.fullmatch(words[j][1])
+                if words[j][1] == "-m" and j + 1 < len(words) and words[j + 1][1] == "mindshare.cli":
                     end = j + 1
+                    break
+                if rj and var.get(rj.group(1) or rj.group(2)) == "cli":
+                    end = j
                     break
         if end is None:
             continue
         i = end + 1
-        while i < len(words) and words[i][1].startswith("--"):
+        while i < len(words) and (words[i][1].startswith("--") or _VARREF.fullmatch(words[i][1])):
+            if not words[i][1].startswith("--"):
+                i += 1
+                continue
             i += 1 if ("=" in words[i][1] or i + 1 >= len(words) or words[i + 1][1].startswith("-")) else 2
         if i >= len(words) or not _VERB.fullmatch(words[i][1]):
             continue
