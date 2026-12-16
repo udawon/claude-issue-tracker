@@ -190,7 +190,7 @@ Git Bash 를 찾지 못하는 컴퓨터에서는 Claude Code 가 훅을 PowerShe
 | 켜기 | 따로 할 것이 없습니다. `claude` 를 열면 창이 안 떠 있을 때 저절로 뜹니다 |
 | 다시 켜기 | Claude Code 에서 `/issue-tracker:window` 를 입력합니다. 이미 떠 있으면 앞으로 꺼냅니다 |
 | 닫기 | 창 왼쪽 위의 빨간 닫기 단추를 누릅니다. 다음에 `claude` 를 열면 다시 뜹니다 |
-| 새 판을 받은 뒤 | 창을 빨간 닫기 단추로 닫고 `/issue-tracker:window` 로 다시 엽니다(떠 있던 창은 옛 판으로 계속 돕니다) |
+| 새 판을 받은 뒤 | 창을 빨간 닫기 단추로 닫고 새 대화(`claude`)를 엽니다. 창이 새 판으로 저절로 뜹니다(안 뜨면 그 새 대화에서 `/issue-tracker:window`). 떠 있던 창은 옛 판으로 계속 돌고, 새 판을 받기 전부터 열려 있던 대화에서 `/issue-tracker:window` 를 부르면 옛 판 창이 다시 뜹니다 |
 | 저절로 뜨지 않게 | 환경 변수 `ISSUE_TRACKER_WINDOW` 를 `0` 으로 둡니다(아래). `/issue-tracker:window` 로는 그래도 뜹니다 |
 
 - Claude 데스크톱 앱의 **Code 화면**에서도 같습니다. 같은 플러그인과 같은 기록을 쓰고, 창은 Code 화면에서 말을 건 폴더도 따라갑니다. 다만 Code 화면에서 창이 뜨는 것은 아직 직접 확인하지 못했습니다.

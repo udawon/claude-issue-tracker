@@ -647,6 +647,20 @@ class WindowFilesAndDocs(unittest.TestCase):
                 self.assertIn(word, doc, word)
         self.assertIn("이슈 창", top)
 
+    def test_new_version_reopen_order_needs_a_new_conversation(self):
+        """새 판을 받은 뒤 창 다시 열기(재검증 2026-12-15 R4): /issue-tracker:window 는 그 대화의 도구 서버가 자기 판 폴더의 창 파일을 띄운다
+        (window_launch.PLUGIN_ROOT) — 새 판을 받기 전부터 열려 있던 대화에서 부르면 옛 판 창이 다시 뜬다. 순서 = 창 닫기 → 새 대화 → (안 뜨면) 그 새 대화에서."""
+        self.assertEqual(wl().PLUGIN_ROOT, os.path.dirname(os.path.dirname(os.path.abspath(wl().__file__))), "창 파일은 그 판 폴더의 것")
+        readme = self.read(PLUGIN, "README.md")
+        guide = self.read(os.path.dirname(os.path.dirname(PLUGIN)), "docs", "install.md")
+        for name, doc in (("README", readme), ("install", guide)):
+            lines = [l for l in doc.splitlines() if "새 판을 받은 뒤" in l and "창" in l and "닫" in l]
+            self.assertEqual(len(lines), 1, name)
+            line = lines[0]
+            self.assertIn("새 대화", line, name)
+            self.assertLess(line.index("닫"), line.index("새 대화"), "%s: 창을 먼저 닫고 새 대화를 연다" % name)
+            self.assertIn("옛 판 창", line, "%s: 새 판 전부터 열린 대화에서 부르면 옛 판 창이 뜬다는 경고" % name)
+
 
 
 class MoveCount(unittest.TestCase):
