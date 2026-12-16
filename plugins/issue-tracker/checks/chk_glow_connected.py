@@ -8,7 +8,9 @@ ISS-2026-12-03-tracker-active-glow(2026-12-15): Mindshare 탭 줄 번호(AB-3 �
             자리(하위 명령 바로 뒤 · --옵션 바로 뒤)에서만 · 따옴표 안 · 주석 뒤 · heredoc 본문 · 맨 한 글자는 안 봄(검증 2026-12-15 표본 그대로)
   Known*    그 세션 폴더 연결 대상에 실제로 있는 번호만(낱말과 겹치는 DB · BY · DM 을 안 켠다) · 없는 낱말은 앞 이슈를 지우지 않는다
   Scope*    연결 탭 번호는 그 세션 폴더 탭에서만 켠다(PMCC 세션 글의 AB-3 · Mindshare 세션의 A-1 이 남의 탭 줄을 안 켠다)
-  Ledger*   Mindshare 장부: 열린 결정(대기 · 24시간) = 답 기다림 · 도는 일꾼(시작함 · 살아 있음 기록 5분 안 · 6시간 안) = 뒤에서 작업 중
+  Ledger*   Mindshare 장부: 열린 결정(대기 · 24시간) = 답 기다림 · 도는 일꾼(시작함 · 살아 있음 기록 5분 안 · 6시간 안) = 뒤에서 작업 중 ·
+            결정을 물은 뒤 그 이슈(같은 이슈 · 조상 · 자손)에 연결된 사용자 말이 장부에 있고 2시간이 지났으면 답 기다림을 끔(대화로 답하고
+            장부에 안 적힌 결정의 안전망 · 2026-12-16 · 형제 · 연결 안 된 말 · 물은 것보다 먼저 한 말 · 폰으로 다시 보내기 전 말은 안 셈)
   Feed*     창 자료(meta.glow.rows)에 Mindshare 탭 줄이 실린다 · 다른 탭 점 수 · 실제 훅(연결 기억 + 장부로 번호 확인)
 """
 from __future__ import annotations
@@ -240,20 +242,29 @@ class ScopeByFolder(_Data):
 
 
 # ─── 번호 확인(실제 연결 기억 · 장부) ─────────────────────────────────────
-def make_ledger(path, now, issues=(), decisions=(), runs=(), old=False):
+def make_ledger(path, now, issues=(), decisions=(), runs=(), old=False, said=None):
+    """decisions: (이슈, 상태, 물은 지 초[, 폰으로 다시 보낸 지 초]) · said: None = 사용자 말 표 없음(옛 장부) · [(말한 지 초, 연결 이슈 또는 None)]."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     c = sqlite3.connect(path)
     c.executescript("""
     CREATE TABLE issues(id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, status TEXT, created_at TEXT, last_activity_at TEXT,
       closed_at TEXT, split_at TEXT);
-    CREATE TABLE decisions(id TEXT PRIMARY KEY, issue_id TEXT, status TEXT, created_at TEXT, answered_at TEXT);
+    CREATE TABLE decisions(id TEXT PRIMARY KEY, issue_id TEXT, status TEXT, created_at TEXT, answered_at TEXT, sent_at TEXT);
     """ + ("CREATE TABLE runs(id TEXT PRIMARY KEY, issue_id TEXT, started_at TEXT, ended_at TEXT);" if old else
-           "CREATE TABLE runs(id TEXT PRIMARY KEY, issue_id TEXT, started_at TEXT, worker_started_at TEXT, ended_at TEXT, heartbeat_at TEXT);"))
+           "CREATE TABLE runs(id TEXT PRIMARY KEY, issue_id TEXT, started_at TEXT, worker_started_at TEXT, ended_at TEXT, heartbeat_at TEXT);")
+        + ("" if said is None else "CREATE TABLE won_messages(id TEXT PRIMARY KEY, source TEXT, text TEXT, received_at TEXT, "
+                                   "linked_issue_id TEXT, link_kind TEXT);"))
     for i, (iid, parent, status) in enumerate(issues):
         c.execute("INSERT INTO issues VALUES (?,?,?,?,?,?,?,?)", (iid, parent, "지어낸 일 %d" % i, status, iso(now - 86400),
                                                                  iso(now - 60), iso(now - 60) if status in ("완료", "취소") else None, None))
-    for i, (iid, status, age) in enumerate(decisions):
-        c.execute("INSERT INTO decisions VALUES (?,?,?,?,?)", ("D%d" % i, iid, status, iso(now - age), None))
+    for i, d in enumerate(decisions):
+        iid, status, age = d[:3]
+        sent = iso(now - d[3]) if len(d) > 3 and d[3] is not None else None
+        c.execute("INSERT INTO decisions VALUES (?,?,?,?,?,?)", ("D%d" % i, iid, status, iso(now - age), None, sent))
+    for i, (ago, linked) in enumerate(said or ()):
+        c.execute("INSERT INTO won_messages VALUES (?,?,?,?,?,?)", ("cli:s:%d" % i, "cli", "지어낸 말 %d" % i,
+                                                                    iso(now - ago) if isinstance(ago, (int, float)) else ago,
+                                                                    linked, "이슈" if linked else "none"))
     for i, r in enumerate(runs):
         if old:
             c.execute("INSERT INTO runs VALUES (?,?,?,?)", ("R%d" % i, r[0], iso(now - r[1]), None))
@@ -335,6 +346,79 @@ class LedgerLive(_Data):
         self.assertEqual(glow.folder_known(self.data, None, ["AB-3"]), set())
 
 
+H = 3600
+FAMILY = [("AB", None, "대기"), ("AB-1", "AB", "대기"), ("AB-1-2", "AB-1", "대기"), ("AB-3", "AB", "대기"), ("AB-4", "AB", "대기"),
+          ("EF", None, "대기"), ("GH", None, "대기"), ("GH-1", "GH", "대기"), ("CD", None, "대기")]
+
+
+class LedgerChatAnswer(_Data):
+    """사용자가 대화로 답했는데 장부에 답이 안 적힌 열린 결정(2026-12-16) — 장부의 사용자 말 기록(won_messages)에 그 결정 이슈(같은 이슈 ·
+    조상 · 자손)로 연결된 말이 결정을 물은 뒤(폰으로 다시 보냈으면 그 뒤) 있고, 그 말에서 SAID_GRACE(2시간)가 지났으면 끈다.
+    보통은 Claude 가 같은 차례 안에 장부에 답을 적어 몇 초 만에 꺼지므로, 이것은 적지 않았을 때의 안전망이다."""
+
+    def setUp(self):
+        super().setUp()
+        self.db = os.path.join(self.tmp, "ms", "book.sqlite")
+
+    def live(self, now=T0):
+        from connectors import mindshare_ledger as ML
+        return ML.live({"db": self.db}, now, glow.WAIT_MAX, glow.RUN_QUIET, glow.AGENT_MAX, said_grace=glow.SAID_GRACE)
+
+    def test_grace_is_two_hours(self):
+        self.assertEqual(glow.SAID_GRACE, 2 * H, "실측(대화로 답한 결정 368건): 답 뒤 장부에 적기까지 최댓값 845초 · 2시간이면 엉뚱하게 꺼짐 2.7%")
+
+    def test_said_about_that_issue_turns_wait_off_after_grace(self):
+        make_ledger(self.db, T0, issues=FAMILY, decisions=[("AB-1", "대기", 3 * H), ("CD", "대기", 3 * H)],
+                    said=[(2.5 * H, "AB-1"), (0.5 * H, "CD")])
+        self.assertEqual(self.live(), {"CD": "w"}, "AB-1 은 말한 지 2시간 넘음 → 끔 · CD 는 말한 지 30분(아직 적는 중일 수 있음) → 켬")
+        self.assertEqual(self.live(T0 + 2 * H), {}, "CD 도 말한 지 2시간 30분")
+
+    def test_family_counts_but_siblings_and_unlinked_do_not(self):
+        make_ledger(self.db, T0, issues=FAMILY,
+                    decisions=[("AB-1", "대기", 3 * H), ("GH-1", "대기", 3 * H), ("AB-3", "대기", 3 * H), ("EF", "대기", 3 * H)],
+                    said=[(2.5 * H, "AB-1-2"), (2.5 * H, "GH"), (2.5 * H, "AB-4"), (2.5 * H, None)])
+        self.assertEqual(self.live(), {"AB-3": "w", "EF": "w"},
+                         "자손(AB-1-2) · 조상(GH)에 연결된 말은 그 결정의 말 · 형제(AB-4) · 연결 안 된 말은 다른 이야기")
+
+    def test_words_before_the_question_do_not_count(self):
+        make_ledger(self.db, T0, issues=FAMILY, decisions=[("AB-1", "대기", 3 * H)], said=[(4 * H, "AB-1")])
+        self.assertEqual(self.live(), {"AB-1": "w"}, "물은 것보다 먼저 한 말은 답이 아니다")
+
+    def test_resent_question_counts_from_the_resend(self):
+        make_ledger(self.db, T0, issues=FAMILY, decisions=[("AB-1", "대기", 6 * H, 3 * H), ("CD", "대기", 6 * H, 5 * H)],
+                    said=[(4 * H, "AB-1"), (4 * H, "CD")])
+        self.assertEqual(self.live(), {"AB-1": "w"}, "말 뒤에 폰으로 다시 보낸 결정(AB-1)은 다시 물은 것 · CD 는 보낸 뒤에 말함 → 끔")
+
+    def test_new_question_after_the_words_lights_again(self):
+        make_ledger(self.db, T0, issues=FAMILY, decisions=[("AB-1", "대기", 6 * H), ("AB-1", "대기", 1 * H), ("CD", "대기", 6 * H)],
+                    said=[(4 * H, "AB-1"), (4 * H, "CD")])
+        self.assertEqual(self.live(), {"AB-1": "w"}, "같은 이슈에 말 뒤 새로 물은 결정은 켬 · 옛 결정(CD)은 끔")
+
+    def test_without_said_record_or_zone_the_old_rule_stays(self):
+        make_ledger(self.db, T0, issues=FAMILY, decisions=[("AB-1", "대기", 3 * H)])
+        self.assertEqual(self.live(), {"AB-1": "w"}, "사용자 말 표가 없는 장부는 예전대로(장부 해제 · 24시간)")
+        os.unlink(self.db)
+        naive = dt.datetime.fromtimestamp(T0 - 2.5 * H, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        make_ledger(self.db, T0, issues=FAMILY, decisions=[("AB-1", "대기", 3 * H)], said=[(naive, "AB-1"), (-3 * H, "AB-1")])
+        self.assertEqual(self.live(), {"AB-1": "w"}, "시간대 없는 시각 · 앞으로의 시각은 믿지 않는다")
+
+    def test_said_lookup_failure_keeps_the_old_rule_and_workers(self):
+        """사용자 말 찾기(재귀 질의)가 실패하면(옛 SQLite 등) 그 결정은 예전 규칙 · 일꾼 빛까지 잃지 않는다."""
+        from connectors import mindshare_ledger as ML
+        make_ledger(self.db, T0, issues=FAMILY, decisions=[("AB-1", "대기", 3 * H)], runs=[("CD", 600, True, False, 60)],
+                    said=[(2.5 * H, "AB-1")])
+        self.assertEqual(self.live(), {"CD": "b"})
+        real = ML._said_times
+
+        def broken(conn, issue):
+            raise sqlite3.OperationalError("no such table: up")
+        ML._said_times = broken
+        try:
+            self.assertEqual(self.live(), {"AB-1": "w", "CD": "b"})
+        finally:
+            ML._said_times = real
+
+
 # ─── 창 자료 입구 · 실제 훅 ─────────────────────────────────────────────
 def hook_env(data, **kw):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ISSUE_TRACKER"))}
@@ -411,6 +495,15 @@ class FeedMindshareTab(_Data):
         g = glow.attach(v, other, [sel["key"], self.key], cur=sel["key"])
         self.assertEqual(g["rows"], {}, "다른 탭의 같은 글자 줄(자리 번호 AB-1 · CD)은 안 켠다")
         self.assertEqual(g["tabs"].get(self.key), {"w": 1, "b": 1}, "Mindshare 탭 점 수에는 센다")
+
+    def test_chat_answer_turns_the_ledger_wait_off_in_the_window(self):
+        """창 자료 입구가 안전망 시간(SAID_GRACE)을 장부 읽기에 넘기는가 — 대화로 답하고 장부에 안 적힌 결정이 24시간 남지 않게."""
+        os.unlink(self.db)
+        make_ledger(self.db, T0, issues=[("AB", None, "대기"), ("AB-1", "AB", "대기"), ("CD", None, "대기")],
+                    decisions=[("AB-1", "대기", 3 * H), ("CD", "대기", 3 * H)], said=[(2.5 * H, "AB"), (2.5 * H, None)])
+        p = feed(self.data, self.root, T0)
+        self.assertEqual(p["meta"]["glow"]["rows"], {"CD": "w"}, "AB-1 은 부모 AB 에 연결된 말 뒤 2시간 넘음 → 끔 · CD 는 연결 안 된 말뿐 → 켬")
+        self.assertEqual(p["meta"]["glow"]["waits"], 1)
 
     def test_real_hook_checks_numbers_through_connection_and_ledger(self):
         env = dict(CLAUDE_PROJECT_DIR=self.root)

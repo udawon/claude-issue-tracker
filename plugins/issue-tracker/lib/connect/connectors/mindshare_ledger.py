@@ -178,9 +178,25 @@ def _epoch(v):
     return d.timestamp()
 
 
-def live(cfg, now, wait_max, run_quiet, run_max, timeout=1.0):
+_FAMILY_SAID = """WITH RECURSIVE
+  up(id, n) AS (SELECT ?, 0 UNION SELECT i.parent_id, up.n + 1 FROM issues i JOIN up ON i.id = up.id
+                WHERE i.parent_id IS NOT NULL AND up.n < 32),
+  dn(id) AS (SELECT ? UNION SELECT i.id FROM issues i JOIN dn ON i.parent_id = dn.id)
+SELECT received_at FROM won_messages WHERE linked_issue_id IN (SELECT id FROM up UNION SELECT id FROM dn)"""
+
+
+def _said_times(conn, issue):
+    """그 이슈 가족(같은 이슈 · 조상 · 자손 — parent_id)에 연결된 사용자 말 시각 목록(시간대 있는 것만). 형제 이슈 · 연결 안 된 말
+    (link 없음 · none)은 다른 이야기라 안 셈."""
+    return [t for t in (_epoch(r[0]) for r in conn.execute(_FAMILY_SAID, (issue, issue))) if t is not None]
+
+
+def live(cfg, now, wait_max, run_quiet, run_max, timeout=1.0, said_grace=None):
     """장부 기록으로 확실한 「지금」 → {이슈 번호: "w" | "b"}(읽기만 · 못 읽거나 칸이 없으면 빈 사전).
-      w 답 기다림   decisions 의 status='대기'(Mindshare 가 사용자 답을 기다리는 결정 · '보류'는 사용자가 미룬 것이라 뺌) · 물은 지 wait_max 안
+      w 답 기다림   decisions 의 status='대기'(Mindshare 가 사용자 답을 기다리는 결정 · '보류'는 사용자가 미룬 것이라 뺌) · 물은 지 wait_max 안 ·
+                    said_grace 를 주면: 물은 뒤(폰으로 다시 보냈으면 그 뒤 · sent_at) 그 이슈 가족에 연결된 사용자 말(won_messages · Mindshare
+                    턴 끝 훅이 사용자 말마다 이슈에 연결해 적는다)이 있고 그 말에서 said_grace 가 지났으면 끈다 — 대화로 답했는데 Claude 가 장부에
+                    답을 안 적은 결정이 wait_max 까지 남지 않게(2026-12-16). 말 뒤 새로 물은 결정은 제 시각으로 다시 켠다
       b 뒤에서 작업 중  runs 의 ended_at 이 비었고 · 일꾼이 실제로 시작했고(worker_started_at · 자리 기다리는 실행은 뺌) · 살아 있음 기록
                     (heartbeat_at · 60초마다)이 run_quiet 안 · 시작한 지 run_max 안 — 강제 종료된 일꾼은 기록이 멈춰 run_quiet 뒤 꺼진다"""
     db = (cfg or {}).get("db")
@@ -194,10 +210,26 @@ def live(cfg, now, wait_max, run_quiet, run_max, timeout=1.0):
     try:
         dcols = {r[1] for r in conn.execute("PRAGMA table_info(decisions)")}
         if {"issue_id", "status", "created_at"} <= dcols:
-            for r in conn.execute("SELECT issue_id, created_at FROM decisions WHERE status='대기'"):
+            asked = {}
+            for r in conn.execute("SELECT issue_id, created_at, %s FROM decisions WHERE status='대기'"
+                                  % ("sent_at" if "sent_at" in dcols else "NULL")):
                 t = _epoch(r[1])
                 if isinstance(r[0], str) and t is not None and 0 <= now - t < wait_max:
-                    out[r[0]] = "w"
+                    asked.setdefault(r[0], []).append(max(t, _epoch(r[2]) or t))
+            check = False                 # 사용자 말 표 · 부모 칸이 없는 장부는 예전 규칙(장부 해제 · wait_max)
+            if asked and said_grace is not None:
+                mcols = {r[1] for r in conn.execute("PRAGMA table_info(won_messages)")}
+                icols = {r[1] for r in conn.execute("PRAGMA table_info(issues)")}
+                check = {"received_at", "linked_issue_id"} <= mcols and {"id", "parent_id"} <= icols
+            for issue, times in asked.items():
+                if check:
+                    try:
+                        heard = _said_times(conn, issue)
+                    except sqlite3.Error:      # 재귀 질의를 못 하는 옛 SQLite 등 — 그 결정은 예전 규칙(일꾼 빛까지 잃지 않게)
+                        heard = []
+                    if all(any(a < m <= now - said_grace for m in heard) for a in times):
+                        continue          # 그 이슈의 열린 결정 모두 — 물은 뒤 그 이슈 이야기를 들은 지 said_grace 가 지남
+                out[issue] = "w"
         rcols = {r[1] for r in conn.execute("PRAGMA table_info(runs)")}
         if {"issue_id", "started_at", "ended_at", "heartbeat_at", "worker_started_at"} <= rcols:
             for r in conn.execute("SELECT issue_id, started_at, heartbeat_at FROM runs "

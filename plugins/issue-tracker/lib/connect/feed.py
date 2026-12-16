@@ -329,8 +329,8 @@ def glow_view(data: str, sel: dict, env):
                 glow.merge(v, key, glow.ledger_waits(path, env=env))
             if isinstance(src, dict) and src.get("kind") == "mindshare_ledger" and glow.enabled(env):
                 from connectors import mindshare_ledger as ML      # 장부의 열린 결정(답 기다림) · 도는 일꾼(뒤에서 작업 중) — 그 탭에서만
-                glow.merge(v, key, ML.live(src.get("cfg"), glow._now(env), glow.WAIT_MAX, glow.RUN_QUIET, glow.AGENT_MAX),
-                           local=True)
+                glow.merge(v, key, ML.live(src.get("cfg"), glow._now(env), glow.WAIT_MAX, glow.RUN_QUIET, glow.AGENT_MAX,
+                                            said_grace=glow.SAID_GRACE), local=True)
             srcs[key] = src
         refs = _OpenRefs(data)            # 탭 점 수 = 그 탭에서 줄로 켜질 이슈만(끝난 이슈 · 그 탭과 안 맞는 번호는 안 셈)
         for key in list(v["keys"]):
