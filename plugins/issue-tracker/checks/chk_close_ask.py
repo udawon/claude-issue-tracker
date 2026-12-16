@@ -22,7 +22,7 @@
   Server      도구: issue_organize(closing=true) 로 지금 후보를 묻는 글 · keep · issue_update(ready) · 정리가 끝나면 후보 물음을 이어 붙임 ·
               자동 작업은 거절 · 도구 설명 4096자 안
   Cli         터미널: organize --closing · organize --keep · set --ready
-  Docs        판 0.12.0 · 바뀐 점 세 줄(120자 안 · 줄표 없음) · README 에 끄는 값과 절
+  Docs        판 0.12.0 이상 · 0.12.0 절의 바뀐 점 세 줄(120자 안 · 줄표 없음) · README 에 끄는 값과 절
 지어낸 폴더 · 제목 · 문장만 쓴다.
 """
 from __future__ import annotations
@@ -784,8 +784,9 @@ class TextMatches(unittest.TestCase):
 
 class Docs(unittest.TestCase):
     def test_version_changes_and_readme(self):
+        import update_check as U
         man = json.loads(F.read(os.path.join(PLUGIN, ".claude-plugin", "plugin.json")))
-        self.assertEqual(man["version"], "0.12.0")
+        self.assertGreaterEqual(U.parse_version(man["version"]), U.parse_version("0.12.0"))   # 다음 판이 올라도 0.12.0 절은 그대로 본다
         log = F.read(os.path.join(PLUGIN, "CHANGELOG.md"))
         sec = log.split("## 0.12.0", 1)[1].split("\n## ", 1)[0]
         lines = [l[2:] for l in sec.splitlines() if l.startswith("- ")]
