@@ -1090,7 +1090,7 @@ function gwChip(k,inh,text){if(!k)return null;var c=el('span','gwc k-'+k+(inh?' 
   if(!inh&&k==='a')c.classList.add('br');return c;}
 function gwChips(gl){var o=[],own=gl&&gl.own,bl=gl&&gl.below;if(own)o.push(gwChip(own,false,null));if(bl&&gwTop(bl))o.push(gwChip(gwTop(bl),true,gwBelowText(bl)));return o;}
 /* ⟦작업 중 숨쉬기⟧ 숨쉬는 칸(.gwc.br)의 옅은 원 투명도(--bo)를 초당 GW_HZ 번 같은 값(⟦빛 판단⟧ gwBreath)으로 바꾼다. 숨쉬는 칸이 없거나 · 움직임 줄이기거나 ·
-   창이 안 보이면(웹 보기가 document.hidden 으로 알릴 때 · 띠로 접음은 2026-12-16 실제 창으로 확인 · Dock 은 미확인) 시계를 멈춘다(gwTickOn). 시계가 돌 때마다 칸을 다시 찾으므로
+   창이 안 보이면(웹 보기가 document.hidden 으로 알릴 때 · 띠로 접음 · Dock 으로 내림은 2026-12-16 실제 창으로 확인 · 전체 화면 앱에 가려짐 · 다른 데스크톱은 미확인) 시계를 멈춘다(gwTickOn). 시계가 돌 때마다 칸을 다시 찾으므로
    접기·펼치기로 줄이 바뀌어도 따라간다. 목록을 다 그린 뒤(lDraw · render)와 보임 · 움직임 줄이기가 바뀔 때도 부른다 — 새 칸에 지금 값을 바로 넣어
    다음 시계까지 가장 밝은 모양으로 번쩍이지 않게. 움직임 줄이기면 값을 지워 가장 밝은 모양(CSS 기본값 1 · html.rm 도 1 로 고정) */
 var GW_TICK=null;

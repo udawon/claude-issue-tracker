@@ -1144,13 +1144,22 @@ function Gd(){var v={};this.v=v;this.style={setProperty:function(k,x){v[k]=Strin
 var GDS=[];document.querySelectorAll=function(sel){return sel==='.gwc.br .gd'?GDS:[];};document.hidden=false;
 function live(){return TIMERS.filter(function(t){return t.on;}).map(function(t){return t.ms;});}
 function vals(){return GDS.map(function(g){return g.v['--bo']===undefined?null:g.v['--bo'];});}
+function fire(){TIMERS.filter(function(t){return t.on;}).forEach(function(t){t.f();});}   /* 시계가 한 번 돈다(도는 시계 함수 그대로) */
+/* 실제 목록 그리기(lDraw) · 다시 그리기(render)가 만든 칸을 시계가 찾게: 가짜 화면 요소에 style 을 달고, 시계는 그 몸통 안의 숨쉬는 점을 찾는다 */
+function Sty(){var v={};this.v=v;this.setProperty=function(k,x){v[k]=String(x);};this.removeProperty=function(k){delete v[k];};}
+Object.defineProperty(Nd.prototype,'style',{get:function(){return this._st||(this._st=new Sty());}});
+function brDots(n,out){out=out||[];if(has(n,'gwc')&&has(n,'br'))n.children.forEach(function(c){if(has(c,'gd'))out.push(c);});
+  else n.children.forEach(function(c){brDots(c,out);});return out;}
+function useBody(b){document.querySelectorAll=function(sel){return sel==='.gwc.br .gd'?brDots(b):[];};return b;}
+function bo(b){return brDots(b).map(function(g){var x=g.style.v['--bo'];return x===undefined?null:x;});}
 """
 
 
 @unittest.skipUnless(os.path.exists(OSASCRIPT), "맥 기본 JavaScript(osascript)가 없는 기계")
 class BreatheWhileWorking(unittest.TestCase):
     """「작업 중」 자기 줄은 켜져 있는 동안 계속 숨쉰다(.br · 시간이 지나도 · 다시 그려도). 숨쉬기는 CSS 애니메이션이 아니라 초당 GW_HZ 번
-    바꾸는 투명도이고, 숨쉬는 칸이 없거나 · 움직임 줄이기거나 · 창이 안 보이면 시계를 멈춘다. 실제 줄 그리기(lRow)와 시계(gwSync)를
+    바꾸는 투명도이고, 숨쉬는 칸이 없거나 · 움직임 줄이기거나 · 창이 안 보이면 시계를 멈춘다(시계가 돌 때마다 스스로 다시 본다).
+    목록 그리기(lDraw) · 다시 그리기(render)는 다 그린 뒤에 시계를 맞춘다. 실제 줄 그리기(lRow) · lDraw · render 와 시계(gwSync)를
     작은 가짜 화면 요소 · 가짜 시계로 그대로 돌린다."""
 
     @classmethod
@@ -1165,10 +1174,13 @@ class BreatheWhileWorking(unittest.TestCase):
         f = src.find("\n", e)
         g = src.rfind("\n", 0, src.index("⟦화면 판단 시작⟧")) + 1
         h = src.find("\n", src.index("⟦화면 판단 끝⟧"))
+        rd = src[src.index("Sticky.prototype.render=function"):src.index("/* ── 목록 ── */")]          # 다시 그리기
+        ld = src[src.index("Sticky.prototype.isFolded=function"):src.index("Sticky.prototype.adapt=function")]   # 접힘 판단 + 목록 그리기
         prelude = ("var FORG={'잊혀져가는':1,'잊혀진':1};var ORDER=['끝남','진행','보류','잊혀져가는','잊혀진','파일 없음'];"
                    "var SCLS={'끝남':'done','진행':'run','보류':'hold','잊혀져가는':'fade','잊혀진':'gone','파일 없음':'ghost'};"
                    "var CAP=3;function tw(t,s,w){return t.length*s*0.6;}\n")
-        cls.prog_head = prelude + NR.FAKE_DOM + src[a:b] + "\n" + src[g:h] + "\n" + src[c:d] + "\n" + src[e:f] + "\n" + BREATH_DRIVER
+        cls.prog_head = (prelude + NR.FAKE_DOM + src[a:b] + "\n" + src[g:h] + "\n" + src[c:d] + "\n" + src[e:f] + "\n" + rd + "\n" + ld + "\n"
+                         + BREATH_DRIVER)
         cls.src = src
 
     def js(self, expr):
@@ -1225,6 +1237,52 @@ class BreatheWhileWorking(unittest.TestCase):
         self.assertEqual(o["back"], [[ms], ["0.25", "0.25", "0.25"]], "다시 보이면 지금 값으로 이어 간다")
         self.assertEqual(o["rm"], [[], [None, None, None]], "움직임 줄이기면 시계를 멈추고 값을 지운다(가장 밝은 모양)")
         self.assertEqual(o["none"], [], "숨쉬는 칸이 없으면 시계를 멈춘다")
+
+    def test_the_clock_stops_itself_when_nothing_is_left_to_breathe(self):
+        """시계가 돌 때마다 스스로 다시 본다 — gwSync 를 안 부르는 길로 칸이 사라지거나 · 보임 바뀜 알림 없이 안 보이게 되거나 ·
+        움직임 줄이기가 켜져도 다음 시계에서 멈춘다(늘 떠 있는 창이라 하루 종일 혼자 도는 시계가 가장 나쁜 실패)."""
+        o = self.js("(function(){var r={};GDS=[new Gd()];NOW=0;gwSync();"
+                    "NOW=1600;fire();r.ok=[live(),vals()];"
+                    "GDS=[];fire();r.gone=live();"
+                    "GDS=[new Gd()];gwSync();document.hidden=true;fire();r.hidden=live();"
+                    "document.hidden=false;gwSync();RMV=true;fire();r.rm=[live(),vals()];return r;})()")
+        ms = 1000 // self.js("GW_HZ")
+        self.assertEqual(o["ok"], [[ms], ["0.25"]], "칸이 있고 보이면 시계가 지금 값을 칠한다")
+        self.assertEqual(o["gone"], [], "칸이 다른 길로 사라져도 다음 시계에서 멈춘다")
+        self.assertEqual(o["hidden"], [], "창이 안 보이게 되면 다음 시계에서 멈춘다(보임 바뀜 알림을 놓쳐도)")
+        self.assertEqual(o["rm"], [[], [None]], "움직임 줄이기가 켜지면 다음 시계에서 멈추고 값을 지운다")
+
+    def test_the_list_sets_the_clock_after_drawing(self):
+        """목록 그리기(lDraw)는 줄을 다 그린 뒤 시계를 맞춘다 — 그리기 앞에서 맞추면 새 칸이 다음 시계까지 비고, 시계가 멈춰 있었으면
+        새로 드러난 「작업 중」 줄이 다음 자료 읽기(최대 10초)까지 숨쉬지 않는다."""
+        o = self.js("(function(){var r={},s=Object.create(Sticky.prototype),b=useBody(el('div'));"
+                    "s.lv='da';s.body=b;s.st={finOpen:false,allOpen:true,userFold:{},folded:{},unfolded:{},opened:{}};"
+                    "var show=function(rows){var t=T(rows);s.T=t;s.M=model(t);s.gwTake(t);s.lDraw();};"
+                    "NOW=1600;show({'IT-2':'a','IT-3':'b'});r.first=[live(),bo(b)];"
+                    "NOW=0;show({'IT-2':'a','IT-3':'a'});r.again=[live(),bo(b)];"
+                    "show({'IT-3':'b'});r.gone=[live(),bo(b)];return r;})()")
+        ms = 1000 // self.js("GW_HZ")
+        self.assertEqual(o["first"], [[ms], ["0.25"]], "다 그린 뒤 새 숨쉬는 칸에 지금 값 · 시계를 켠다")
+        self.assertEqual(o["again"], [[ms], ["1", "1"]], "다시 그린 칸 모두 곧바로 지금 값 · 시계는 하나")
+        self.assertEqual(o["gone"], [[], []], "다시 그린 목록에 숨쉬는 칸이 없으면 시계를 멈춘다")
+
+    def test_switching_views_sets_the_clock_after_drawing(self):
+        """다시 그리기(render)도 다 그린 뒤 시계를 맞춘다 — 방사형으로 바꾸면 멈추고, 목록으로 돌아오면 새 칸에 곧바로 지금 값.
+        목록(lFit) · 방사형(rRender) 그리기와 그 밖의 칸 그리기는 작은 대역으로 바꾼다(render 자신의 순서만 본다)."""
+        o = self.js("(function(){var r={},s=Object.create(Sticky.prototype),b=useBody(el('div')),lit=true;"
+                    "s.lv='da';s.view='list';s.T={meta:null,trees:[],finished_trees:[]};s.body=b;s.tool=el('div');s.fl=el('span');s.strip=el('div');"
+                    "['hidePop','drawLegend','drawWarn','drawTabs','drawSched'].forEach(function(k){s[k]=function(){};});"
+                    "s.lFit=function(){b.textContent='';if(lit)b.appendChild(gwChip('a',false,null));};"
+                    "s.rRender=function(){b.textContent='';};"
+                    "NOW=1600;s.render(false,null);r.list=[live(),bo(b)];"
+                    "s.view='radial';s.render(false,null);r.radial=live();"
+                    "s.view='list';NOW=0;s.render(false,null);r.back=[live(),bo(b)];"
+                    "lit=false;s.render(false,null);r.none=live();return r;})()")
+        ms = 1000 // self.js("GW_HZ")
+        self.assertEqual(o["list"], [[ms], ["0.25"]], "목록을 다 그린 뒤 시계를 켜고 지금 값")
+        self.assertEqual(o["radial"], [], "방사형으로 바꾸면 숨쉬는 칸이 없어 시계가 멈춘다")
+        self.assertEqual(o["back"], [[ms], ["1"]], "목록으로 돌아오면 새 칸에 곧바로 지금 값")
+        self.assertEqual(o["none"], [], "다시 그린 목록에 숨쉬는 칸이 없으면 멈춘다")
 
     def test_no_endless_css_animation_and_the_still_shape_is_the_brightest(self):
         css = self.src[self.src.index("⟦작업 중 표시 CSS⟧"):self.src.index("</style>")]
